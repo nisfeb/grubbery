@@ -139,6 +139,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   // the gear: Settings, a menu of the ship's own controls, and the ship
   function openSettings() {
     setMenu();
+    document.getElementById('pref-solo').checked = !prefs['hide-solo-suites'];
     document.getElementById('profile-backdrop').classList.add('open');
     document.getElementById('prof-copied').textContent = '';
     fetch('/apps/grubbery/profile.json')
@@ -280,6 +281,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   bellFetch();
 
   var tilesDiv = document.getElementById('tiles');
+  // the strip of desks and the "inside X" line live ABOVE the scrolling
+  // grid, so they stay put while that desk's apps scroll
+  var tilesTop = document.getElementById('tiles-top');
   var editBack = document.getElementById('edit-backdrop');
   var editTitle = document.getElementById('edit-title');
   var editJson = document.getElementById('edit-json');
@@ -327,7 +331,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     ttl.className = 'tile-title';
     ttl.textContent = t.title || '';
     lbl.appendChild(ttl);
-    if (!t.root) {
+    // a classic app's docket tile has no root either, but it is no pin
+    if (!t.root && t.source !== 'docket') {
       var pin = document.createElement('span');
       pin.className = 'tile-pin';
       pin.title = 'pinned link';
@@ -359,11 +364,217 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return d;
   }
 
+  // suites: a desk is a thing in the launcher, not just a source of loose
+  // tiles. One card per installed desk, drawn from the tile.json at the
+  // root of its /code — the same card a peer sees of it in our storefront
+  // — and clicking it opens the tiles that desk installed, in a row
+  // beneath it. A desk whose apps are not up yet still gets a card, which
+  // is how you find out you installed something that never started.
+  var deskCards = [];
+  var openSuite = null;
+  // launcher preferences, kept on the ship (see +read-launcher). The page
+  // never holds the defaults: what the endpoint answers IS the setting.
+  var prefs = {};
+  function loadPrefs() {
+    return fetch('/apps/grubbery/launcher.json')
+      .then(function(r) { return r.json(); })
+      .then(function(p) { prefs = p || {}; })
+      .catch(function() { prefs = {}; });
+  }
+  function savePref(key, val) {
+    prefs[key] = val;
+    var body = {}; body[key] = val;
+    fetch('/grubbery/tiles/launcher', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    }).then(function() { paintTiles(); });
+    paintTiles();
+  }
+  // a desk that ships exactly one app is that app; its tile is already in
+  // the grid. A desk with none still shows — that is the only place the
+  // launcher tells you something you installed is not running.
+  function suitesShown() {
+    if (!prefs['hide-solo-suites']) return deskCards;
+    return deskCards.filter(function(d) { return kidsOf(d).length !== 1; });
+  }
+  // a desk tile's root is /apps/shell/desks/<desk>/desk/data/<instance>
+  function suiteOf(t) {
+    var m = /^\/apps\/shell\/desks\/([^/]+)\//.exec(t.root || '');
+    return m ? m[1] : null;
+  }
+  function buildSuite(d, kids) {
+    var card = document.createElement('div');
+    // has-img is what every image-tile rule keys on, the label's scrim
+    // included — without it a desk's artwork gets no scrim and its title
+    // reads as whatever the picture happens to be behind the text
+    card.className = d.icon ? 'tile suite-card has-img' : 'tile suite-card';
+    var bg = document.createElement('div');
+    bg.className = 'tile-bg';
+    bg.style.background = d.color || '#333';
+    card.appendChild(bg);
+    if (d.icon) {
+      var img = document.createElement('img');
+      img.className = 'tile-img';
+      img.src = d.icon;
+      // .tile.has-img:not(.loaded) is hidden, so the card must be told
+      // its image arrived — or failed — or it never shows at all
+      img.onload = function() { card.classList.add('loaded'); };
+      img.onerror = function() { this.style.display = 'none'; card.classList.add('loaded'); };
+      card.appendChild(img);
+    }
+    var lbl = document.createElement('div');
+    lbl.className = 'tile-label';
+    var ttl = document.createElement('div');
+    ttl.className = 'tile-title';
+    ttl.textContent = d.title || d.name;
+    lbl.appendChild(ttl);
+    var desc = document.createElement('div');
+    desc.className = 'tile-desc';
+    desc.textContent = d.info || (kids.length ? kids.length + (kids.length === 1 ? ' app' : ' apps')
+                                              : 'nothing running yet');
+    lbl.appendChild(desc);
+    card.appendChild(lbl);
+    var acts = document.createElement('div');
+    acts.className = 'tile-actions';
+    var mg = document.createElement('button');
+    mg.className = 'tile-edit';
+    mg.textContent = 'view';
+    mg.onclick = function(e) {
+      e.preventDefault();
+      e.stopPropagation();
+      viewSuite(d, kids);
+    };
+    acts.appendChild(mg);
+    card.appendChild(acts);
+    card.onclick = function() {
+      openSuite = (openSuite === d.name) ? null : d.name;
+      // a different desk's apps start at the top, not wherever the last
+      // desk's list happened to be scrolled to
+      tilesDiv.scrollTop = 0;
+      paintTiles();
+    };
+    return card;
+  }
+  function kidsOf(d) {
+    return allTiles.filter(function(t) { return !t.hidden && suiteOf(t) === d.name; });
+  }
+  // suite cards are CACHED, like grid tiles: a rebuilt card re-creates its
+  // <img>, and .tile.has-img:not(.loaded) hides a tile until the image
+  // fires onload — so rebuilding the row on every click made the whole row
+  // collapse and re-expand. Built once, reused, only the outline changes.
+  var suiteEls = {};
+  var stripScroll = 0;
+  function suiteSig(d, kids) {
+    return [d.title, d.info, d.color, d.icon, kids.length].join('\u0000');
+  }
+  function getSuiteEl(d, kids) {
+    var c = suiteEls[d.name], sig = suiteSig(d, kids);
+    if (c && c.sig === sig) return c.el;
+    var el = buildSuite(d, kids);
+    suiteEls[d.name] = { el: el, sig: sig };
+    return el;
+  }
+  // nothing open: the desks are an ordinary grid of tiles, like any other
+  // tab. Open one and they become a row along the top — same tiles, same
+  // size, scrolled sideways — with its apps in the grid below. Clicking
+  // the open one again closes it and the grid comes back.
+  function paintSuites() {
+    while (tilesDiv.firstChild) tilesDiv.removeChild(tilesDiv.firstChild);
+    if (!suitesShown().length) {
+      tilesDiv.appendChild(emptyNote(deskCards.length
+        ? 'every desk here ships a single app \u2014 see Apps, or show them in Settings'
+        : 'no desks installed'));
+      return;
+    }
+    var shown = suitesShown();
+    var open = shown.filter(function(d) { return d.name === openSuite; })[0];
+    if (!open) {
+      openSuite = null;
+      shown.forEach(function(d) {
+        var el = getSuiteEl(d, kidsOf(d));
+        el.classList.remove('sel');
+        tilesDiv.appendChild(el);
+      });
+      return;
+    }
+    var strip = document.createElement('div');
+    strip.className = 'suite-strip';
+    shown.forEach(function(d) {
+      var card = getSuiteEl(d, kidsOf(d));
+      card.classList.toggle('sel', d.name === open.name);
+      strip.appendChild(card);
+    });
+    // the row keeps where it was scrolled to: switching suites must not
+    // slide the desks out from under the pointer
+    strip.onscroll = function() { stripScroll = strip.scrollLeft; };
+    tilesTop.appendChild(strip);
+    strip.scrollLeft = stripScroll;
+    // say where you are: the grid below is one desk's apps, not the
+    // launcher's, and nothing else on the page says so
+    var line = document.createElement('div');
+    line.className = 'suite-inside';
+    var lbl = document.createElement('span');
+    lbl.className = 'suite-inside-label';
+    lbl.appendChild(document.createTextNode('inside '));
+    var nm = document.createElement('b');
+    nm.textContent = open.title || open.name;
+    lbl.appendChild(nm);
+    if (open.info) lbl.appendChild(document.createTextNode(' \u00b7 ' + open.info));
+    line.appendChild(lbl);
+    tilesTop.appendChild(line);
+    var kids = kidsOf(open);
+    if (!kids.length) {
+      var e = document.createElement('div');
+      e.className = 'empty';
+      e.textContent = (open.title || open.name) +
+        ' has no running apps \u2014 check its permissions, or open the desk';
+      tilesDiv.appendChild(e);
+      return;
+    }
+    kids.forEach(function(t) { tilesDiv.appendChild(getTileEl(t)); });
+  }
+
+  // clicking away closes the open suite: anywhere that is not a tile and
+  // not the row itself, so the gaps and the page around the grid all work
+  // and clicking an app in it still opens the app.
+  document.addEventListener('click', function(e) {
+    if (!openSuite || tileTab !== 'suite') return;
+    if (!e.target.closest) return;
+    if (e.target.closest('.tile, .suite-strip')) return;
+    // an overlay sits on top of the grid rather than being part of it, so a
+    // click inside one — the tile card, a dialog, the desks panel — is not a
+    // click away from the open suite. That includes the backdrop itself,
+    // which dismisses the overlay and nothing behind it.
+    if (e.target.closest('#edit-backdrop, #get-backdrop, .dlg-back')) return;
+    openSuite = null;
+    paintTiles();
+  });
+
   // hidden tiles are kept entirely out of the home grid. A header "Hidden · N"
   // button switches the grid to a hidden-only view, where each tile's view
   // modal offers "unhide". The button hides itself when nothing is hidden.
   var showingHidden = false;
   var allTiles = [];
+  // 'loading' until the first tiles.json lands, so an empty grid during the
+  // fetch shows a spinner rather than claiming the tab is empty. A reload
+  // with tiles already on screen stays 'ready': the old grid keeps showing
+  // while the new data is in flight.
+  var tilesState = 'loading';   // loading | ready | failed
+  // what an empty grid shows, which depends on why it is empty
+  function emptyNote(msg) {
+    var d = document.createElement('div');
+    d.className = 'empty';
+    if (tilesState === 'loading') {
+      d.className = 'empty spinning';
+      d.appendChild(document.createElement('div')).className = 'spinner';
+    } else if (tilesState === 'failed') {
+      d.textContent = 'failed to load tiles';
+    } else {
+      d.textContent = msg;
+    }
+    return d;
+  }
   // which launcher tab is showing. A tile with no kind reads as 'other',
   // so an app that never declared one lands in the junk drawer.
   var tileTab = 'app';
@@ -406,6 +617,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return el;
   }
   function paintTiles() {
+    while (tilesTop.firstChild) tilesTop.removeChild(tilesTop.firstChild);
+    var tabsEl = document.getElementById('tile-tabs');
+    if (tileTab === 'suite' && !showingHidden) {
+      if (tabsEl) tabsEl.style.display = '';
+      paintSuites();
+      updateHiddenBtn(allTiles.filter(function(t) { return t.hidden; }).length);
+      return;
+    }
     var visible = allTiles.filter(function(t) { return !t.hidden; });
     var hidden = allTiles.filter(function(t) { return t.hidden; });
     if (showingHidden && !hidden.length) showingHidden = false;
@@ -426,11 +645,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     // '' would delete them and force an image reload next time).
     while (tilesDiv.firstChild) tilesDiv.removeChild(tilesDiv.firstChild);
     if (!list.length) {
-      var empty = document.createElement('div');
-      empty.className = 'empty';
-      empty.textContent = showingHidden ? 'no hidden tiles'
-        : (tileTab === 'other' ? 'nothing here' : 'no ' + tileTab + ' tiles yet');
-      tilesDiv.appendChild(empty);
+      tilesDiv.appendChild(emptyNote(showingHidden ? 'no hidden tiles'
+        : (tileTab === 'other' ? 'nothing here' : 'no ' + tileTab + ' tiles yet')));
     } else {
       list.forEach(function(t) { tilesDiv.appendChild(getTileEl(t)); });
       if (loadingTile && !showingHidden) tilesDiv.appendChild(loadingTile);
@@ -455,27 +671,43 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     idle(step);
   }
   function renderTiles(tiles) {
+    tilesState = 'ready';
     tileData = {};
     tiles.forEach(function(t) { tileData[t.name] = t; });
     allTiles = tiles;
     tileEls = {};  // fresh data: drop cached nodes so edits/new tiles rebuild
+    suiteEls = {};
     paintTiles();
     prewarmTiles();
   }
 
   function loadTiles() {
+    // a reload with tiles already up keeps showing them; only a cold load
+    // has nothing to show and needs the spinner -- and it has to paint now,
+    // because otherwise the first paint is the one that lands with the data
+    // and the spinner never appears
+    if (!allTiles.length) { tilesState = 'loading'; paintTiles(); }
     Promise.all([
+      loadPrefs(),
       fetch('/grubbery/tiles/tiles.json').then(function(r) { return r.json(); }),
       // a failed read must not cost us the tiles: no warnings is the safe
       // way to be wrong here, since the grid still works without them
-      unansweredAsks().catch(function() { return []; })
+      unansweredAsks().catch(function() { return []; }),
+      // the desks, for the Suites tab. Same rule: losing them costs the
+      // suites view, not the grid
+      fetch('/grubbery/tiles/desks/list').then(function(r) { return r.json(); })
+        .catch(function() { return []; })
     ])
       .then(function(res) {
         needsGrant = {};
-        (res[1] || []).forEach(function(a) { needsGrant[a.app] = true; });
-        renderTiles(res[0]);
+        (res[2] || []).forEach(function(a) { needsGrant[a.app] = true; });
+        deskCards = (res[3] || []).filter(function(d) { return d.name !== 'grubbery.desk'; });
+        renderTiles(res[1]);
       })
-      .catch(function() { tilesDiv.innerHTML = '<div class="empty">failed to load tiles</div>'; });
+      .catch(function() {
+        tilesState = allTiles.length ? 'ready' : 'failed';
+        paintTiles();
+      });
   }
 
   // the modal has three faces: a read-only card ('view'), a fields form
@@ -636,6 +868,54 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (t.hidden) row('Shown', text('hidden from the home grid'));
   }
 
+  // the same modal a tile uses, filled from a desk. A desk is not a tile:
+  // nothing here is editable, hideable or deletable, so the three header
+  // buttons stay down and the desk itself is reached from a row.
+  function viewSuite(d, kids) {
+    editTitle.textContent = d.title || d.name;
+    editStatus.textContent = '';
+    show('edit-edit', false);
+    show('edit-uninstall', false);
+    show('edit-hide', false);
+    var pv = document.getElementById('edit-preview');
+    pv.style.background = d.color || '#333';
+    var old = pv.querySelector('img');
+    if (old) old.remove();
+    if (d.icon) {
+      var im = document.createElement('img');
+      im.src = d.icon;
+      im.onerror = function() { this.remove(); };
+      pv.insertBefore(im, pv.firstChild);
+    }
+    document.getElementById('edit-preview-title').textContent = d.title || d.name;
+    var dl = document.getElementById('edit-fields');
+    dl.innerHTML = '';
+    function row(label, node) {
+      var dt = document.createElement('dt');
+      dt.textContent = label;
+      var dd = document.createElement('dd');
+      dd.appendChild(node);
+      dl.appendChild(dt);
+      dl.appendChild(dd);
+    }
+    if (d.info) row('About', document.createTextNode(d.info));
+    row('Kind', document.createTextNode('Suite'));
+    var dcode = document.createElement('code');
+    dcode.textContent = d.name;
+    row('Desk', dcode);
+    row('Apps', document.createTextNode(kids.length
+      ? kids.length + (kids.length === 1 ? ' app' : ' apps') + ' \u2014 ' +
+        kids.map(function(t) { return t.title || t.name; }).join(', ')
+      : 'nothing running yet'));
+    if (d.url && safeUrl(d.url)) {
+      var a = document.createElement('a');
+      a.href = d.url;
+      a.textContent = 'open the desk';
+      row('Opens', a);
+    }
+    editBack.classList.add('open');
+  }
+
   function viewTile(el, name) {
     var t = tileData[name];
     if (!t) return;
@@ -668,6 +948,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     // hide / unhide this tile from the home grid (a user preference, stored
     // ship-side in hidden-tiles.json — any tile can be toggled)
     var hb = document.getElementById('edit-hide');
+    // a suite's card puts this down; a tile's always offers it
+    show('edit-hide', true);
     hb.textContent = t.hidden ? 'unhide' : 'hide';
     hb.onclick = function() {
       editBack.classList.remove('open');
@@ -680,12 +962,68 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     editBack.classList.add('open');
   }
 
+  // An in-page stand-in for window.prompt, confirm and alert. Embedded web
+  // views (an app's WebView) often leave those unimplemented: prompt()
+  // comes back null and confirm() false without showing anything, so
+  // every remove here silently did nothing. Resolves with the typed text
+  // (null on cancel) when opts.input, otherwise true or false; a notice
+  // (opts.notice) has one button and resolves true.
+  function dialog(msg, opts) {
+    opts = opts || {};
+    return new Promise(function(resolve) {
+      var back = document.createElement('div');
+      back.className = 'dlg-back';
+      var box = document.createElement('div');
+      box.className = 'dlg';
+      var text = document.createElement('div');
+      text.className = 'dlg-msg';
+      text.textContent = msg;
+      box.appendChild(text);
+      var inp = null;
+      if (opts.input) {
+        inp = document.createElement('input');
+        inp.className = 'dlg-in';
+        inp.type = 'text';
+        inp.autocomplete = 'off';
+        inp.setAttribute('autocapitalize', 'off');
+        box.appendChild(inp);
+      }
+      var cancelled = opts.notice ? true : (inp ? null : false);
+      function done(v) { back.remove(); resolve(v); }
+      var row = document.createElement('div');
+      row.className = 'dlg-row';
+      if (!opts.notice) {
+        var no = document.createElement('button');
+        no.className = 'dlg-btn';
+        no.textContent = 'Cancel';
+        no.onclick = function() { done(cancelled); };
+        row.appendChild(no);
+      }
+      var ok = document.createElement('button');
+      ok.className = 'dlg-btn ' + (opts.danger ? 'dlg-danger' : 'dlg-ok');
+      ok.textContent = opts.ok || 'OK';
+      ok.onclick = function() { done(inp ? inp.value : true); };
+      row.appendChild(ok);
+      box.appendChild(row);
+      back.appendChild(box);
+      back.onclick = function(e) { if (e.target === back) done(cancelled); };
+      box.onkeydown = function(e) {
+        if (e.key === 'Enter') ok.click();
+        if (e.key === 'Escape') done(cancelled);
+      };
+      document.body.appendChild(back);
+      (inp || ok).focus();
+    });
+  }
+
   function deleteTile(name) {
     var el = document.querySelector('[data-tile="' + name + '"]');
     var title = el ? (el.querySelector('.tile-title') || {}).textContent || name : name;
-    if (!confirm('Delete ' + title + '?')) return;
-    fetch(API + '/cull/' + BALL + '/tiles/' + name + '/tile.json', {method: 'DELETE'})
-      .then(function() { loadTiles(); });
+    dialog('Delete ' + title + '?', { ok: 'Delete', danger: true }).then(function(yes) {
+      if (!yes) return;
+      fetch(API + '/cull/' + BALL + '/tiles/' + name + '/tile.json', {method: 'DELETE'})
+        .then(function() { loadTiles(); });
+    });
   }
 
   document.getElementById('edit-close').onclick = function() {
