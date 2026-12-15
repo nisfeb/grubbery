@@ -21,7 +21,7 @@ function poke(body, cb) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
-  }).then(function(r) { if (cb) cb(r.ok); });
+  }).then(function(r) { if (cb) cb(r.ok); }).catch(function() { if (cb) cb(false); });
 }
 
 function esc(s) {
@@ -44,6 +44,10 @@ function render() {
   var sorted = notes.slice().sort(function(a, b) {
     return (b.created_ms || 0) - (a.created_ms || 0);
   });
+  var ackAllBtn = document.getElementById('ack-all');
+  if (ackAllBtn) ackAllBtn.style.display = sorted.some(function(n) { return n.mack == null; }) ? '' : 'none';
+  var clearReadBtn = document.getElementById('clear-read');
+  if (clearReadBtn) clearReadBtn.style.display = sorted.some(function(n) { return n.mack != null; }) ? '' : 'none';
   if (!sorted.length) {
     el.innerHTML = '<div class="empty">nothing here — a quiet ship</div>';
     return;
@@ -106,6 +110,23 @@ document.getElementById('ack-all').onclick = function() {
     });
   });
 };
+
+var clearReadEl = document.getElementById('clear-read');
+if (clearReadEl) {
+  clearReadEl.onclick = function() {
+    var read = notes.filter(function(n) { return n.mack != null; });
+    if (!read.length) return;
+    var i = 0;
+    function next() {
+      if (i >= read.length) {
+        setTimeout(fetchInbox, 400);
+        return;
+      }
+      poke({ action: 'clear', id: read[i++].id }, next);
+    }
+    next();
+  };
+}
 
 fetchInbox();
 
