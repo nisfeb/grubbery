@@ -50,7 +50,7 @@
 ::  page at /grubbery/explorer over the tree at /grubbery/ball, the gmux
 ::  sessions under /explorer/sessions, snaps under /explorer/snaps
 /<  explorer       /lib/shell/explorer.hoon
-::  tiles: launcher tile classification (Apps vs Boiler Room / Utilities)
+::  tiles: launcher tile classification (Apps vs Utilities)
 /<  tile-cat       /lib/shell/tiles.hoon
 /<  uninstall      /lib/shell/uninstall.hoon
 ::  docket: parse a classic desk's desk.docket-0 into a launcher tile,
@@ -1799,7 +1799,6 @@
       (published 'armillary' 'Armillary' 'nisfeb/armillary' 'main')
       (published 'orrery' 'Orrery' 'nisfeb/orrery' 'main')
       [%github 'gw-suite' 'Groundwire Suite' 'gwbtc/gw-suite' 'main' [%desk ~] %offer]
-      [%github 'hatchery' 'Hatchery' 'gwbtc/hatchery' 'main' [%desk ~] %offer]
   ==
 ::  deploy-json: the deploy spec as the repo's config.json carries it
 ::  (and the forge copies into the repo clanker's config for repo_deploy)
@@ -3187,8 +3186,8 @@
       image=@t
       href=@t
       ::  which launcher section the tile sits in: 'app' (primary apps)
-      ::  or 'utility' (Boiler Room / system utilities). Undeclared tiles
-      ::  default to 'app' unless their slug is in +boiler-room-desks:tile-cat.
+      ::  or 'utility' (Utilities / system infrastructure). Undeclared tiles
+      ::  default to 'app' unless their slug is in +utility-desks:tile-cat.
       kind=@t
       ::  system-owned: a tile the shell itself ships and the loader keeps
       ::  current (%over), not a user's pinned link. The card shows its
@@ -4661,8 +4660,8 @@
   ?:(?=(%& -.parsed) p.parsed ~)
 ::  +docket-tile: a classic app's docket as a launcher tile. The href is
 ::  /apps/<base>/ for a globbed app, or the %site path verbatim; known
-::  infrastructure desks (Trunk, Nebula, Terminal, etc.) route to the
-::  Boiler Room ('utility'), while primary apps stay in 'app'.
+::  infrastructure desks (Trunk, Gevolut, Nebula, Terminal, etc.) route
+::  to Utilities ('utility'), while primary apps stay in 'app'.
 ++  docket-tile
   |=  [dk=@ta =docket:dock]
   ^-  tile

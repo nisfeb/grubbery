@@ -1000,13 +1000,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return d;
   }
   // Which launcher section is showing: 'app' (primary apps), 'suite'
-  // (non-empty multi-app desks), or 'utility' (Boiler Room: foundational
+  // (non-empty multi-app desks), or 'utility' (Utilities: foundational
   // infrastructure and system utilities). Any tile whose kind is not
   // explicitly an infrastructure/utility kind lands in 'app' so primary
   // third-party apps never vanish into a junk drawer.
-  var BOILER_KINDS = {
+  var UTILITY_KINDS = {
     utility: true,
-    'boiler-room': true,
     infra: true,
     infrastructure: true,
     system: true
@@ -1015,7 +1014,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function kindOf(t) { return (t && t.kind) || 'app'; }
   function tabOf(t) {
     var k = String(kindOf(t)).toLowerCase();
-    return BOILER_KINDS[k] ? 'utility' : 'app';
+    return UTILITY_KINDS[k] ? 'utility' : 'app';
   }
   function syncTabButtons() {
     Array.prototype.forEach.call(document.querySelectorAll('#tile-tabs .ttab'), function(b) {
@@ -1109,7 +1108,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     });
   }
   function tabSectionLabel(tab) {
-    if (tab === 'utility') return 'Boiler Room';
+    if (tab === 'utility') return 'Utilities';
     return 'Apps';
   }
   function currentGridTiles() {
@@ -1141,7 +1140,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (showingHidden && !hidden.length) showingHidden = false;
     tilesDiv.classList.toggle('hidden-view', showingHidden);
     // the hidden view shows every hidden tile regardless of section; the
-    // normal view splits into Apps and Boiler Room (Utilities).
+    // normal view splits into Apps and Utilities.
     var list = showingHidden ? hidden : visible.filter(function(t) { return tabOf(t) === tileTab; });
     // the tab bar is only meaningful in the normal view.
     if (tabsEl) tabsEl.style.display = showingHidden ? 'none' : '';
@@ -1151,7 +1150,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var blbl = document.createElement('span');
       blbl.className = 'section-banner-label';
       var bname = document.createElement('b');
-      bname.textContent = 'Boiler Room';
+      bname.textContent = 'Utilities';
       blbl.appendChild(bname);
       blbl.appendChild(document.createTextNode(' \u00b7 Infrastructure & system utilities'));
       banner.appendChild(blbl);
@@ -1163,7 +1162,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (!list.length) {
       var msg = showingHidden
         ? 'No hidden tiles'
-        : (tileTab === 'utility' ? 'No utilities in the Boiler Room' : 'No apps yet');
+        : (tileTab === 'utility' ? 'No utilities yet' : 'No apps yet');
       tilesDiv.appendChild(emptyNote(msg));
     } else {
       paintTileGroup(list, tabSectionLabel(tileTab), !showingHidden);
@@ -1769,7 +1768,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
 
   function sectionLabel(t) {
-    if (tabOf(t) === 'utility') return 'Boiler Room (Utilities)';
+    if (tabOf(t) === 'utility') return 'Utilities';
     var k = String(kindOf(t)).toLowerCase();
     if (k === 'experiment') return 'Apps (Experiment)';
     return 'Apps';

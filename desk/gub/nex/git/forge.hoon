@@ -426,7 +426,6 @@
     ==
   :-  %a
   :~  (entry 'grubbery' 'gwbtc/grubbery' 'grubbery itself — kernel + desk. The self-hosting ratchet: see RATCHET.md')
-      (entry 'hatchery' 'gwbtc/hatchery' 'experimental apps migrated out of the kernel, followed as a desk')
   ==
 ++  jstr
   |=  [j=json k=@t]
