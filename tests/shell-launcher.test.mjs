@@ -901,4 +901,26 @@ test('Today Calendar card loads live events from both nisfeb/calendar (/apps/cal
   assert.ok(urls.some((u) => u.startsWith('/grubbery/calendar/window.json?from=')), 'should fetch default Grubbery calendar window.json');
   assert.match(grid.textContent, /UP NEXT/);
   assert.match(grid.textContent, /Default Cal Standup/);
+
+  // 3. UTC-midnight all-day events: today matches, yesterday/tomorrow excluded even in negative UTC offsets
+  const localNow = new Date(now);
+  const todayUtc = Date.UTC(localNow.getFullYear(), localNow.getMonth(), localNow.getDate());
+  const tomorrowUtc = Date.UTC(localNow.getFullYear(), localNow.getMonth(), localNow.getDate() + 1);
+  const yesterdayUtc = Date.UTC(localNow.getFullYear(), localNow.getMonth(), localNow.getDate() - 1);
+  const built = vm.runInContext(`buildCalendarWidget(${JSON.stringify({
+    rows: [
+      { id: 'y', cat: 'allday', all: true, l: yesterdayUtc, r: todayUtc, meta: { name: 'Yesterday Holiday' } },
+      { id: 't', cat: 'allday', all: true, l: todayUtc, r: tomorrowUtc, meta: { name: 'Today Conference' } },
+      { id: 'n', cat: 'allday', all: true, l: tomorrowUtc, r: tomorrowUtc + 86400000, meta: { name: 'Tomorrow Flight' } }
+    ]
+  })}, ${now}, '/apps/calendar')`, sandbox);
+  assert.equal(built.stat, '1 today');
+  assert.equal(built.highlight.title, 'Today Conference');
+  assert.equal(built.items, undefined);
+
+  // 4. Single-tab class hides segmented pill chrome when Suites is hidden, restores when Suites shown
+  assert.equal(byId.get('tile-tabs').classList.contains('single-tab'), true);
+  assert.match(homeHtml, /id="ship-avatar"[^>]*onclick="openMe\(event\)"/);
+  assert.doesNotMatch(homeHtml, /id="profile-btn"/);
+  assert.doesNotMatch(homeHtml, /Live ship pulse/);
 });

@@ -447,11 +447,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       body: JSON.stringify(payload)
     }).then(function(r) {
       msg.textContent = r.ok ? 'saved' : 'not saved (' + r.status + ')';
-      if (r.ok) {
-        updateWinState = payload;
-        updateWinLoaded = true;
-        renderBento();
-      }
     }).catch(function() { msg.textContent = 'not saved'; });
   }
   function copyShip() {
@@ -955,8 +950,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function isTilePinned(name) { return tileLayout.isPinned(name, prefs.pinned); }
   var widgetData = {};  // tile name -> parsed widget.json payload
   var cmdQuery = '';
-  var updateWinState = null;
-  var updateWinLoaded = false;
   var pendingWidgetRepaint = false;
 
   function applyTheme(theme) {
@@ -1206,6 +1199,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var now = new Date(nowMs);
     var dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
     var dayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0).getTime();
+    var todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    var tomorrowUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + 1);
     var items = [];
     for (var i = 0; i < rows.length; i++) {
       var r = rows[i];
@@ -1217,7 +1212,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (l == null) continue;
       var allDay = !!(r.all || cat === 'allday' || cat === 'date');
       var effectiveEnd = (end != null && end > l) ? end : (l + 1);
-      if (effectiveEnd <= dayStart || l >= dayEnd) continue;
+      if (allDay) {
+        if (effectiveEnd <= todayUtc || l >= tomorrowUtc) continue;
+      } else {
+        if (effectiveEnd <= dayStart || l >= dayEnd) continue;
+      }
       var m = (r.meta && typeof r.meta === 'object') ? r.meta : {};
       var title = (typeof m.name === 'string' && m.name.trim()) ? m.name.trim()
         : ((typeof r.name === 'string' && r.name.trim()) ? r.name.trim() : '(untitled)');
@@ -1344,8 +1343,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     });
     if (calTargets.length) {
       var now = new Date();
-      var fromMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
-      var toMs = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0).getTime();
+      var localFrom = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
+      var localTo = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0).getTime();
+      var utcFrom = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+      var utcTo = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      var fromMs = Math.min(localFrom, utcFrom);
+      var toMs = Math.max(localTo, utcTo);
       calTargets.forEach(function(t) {
         var base = String(t.href).replace(/[?#].*$/, '').replace(/\/+$/, '');
         var url = base + '/window.json?from=' + fromMs + '&to=' + toMs;
@@ -1946,9 +1949,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     });
   }
   function updateSuiteTab() {
+    var tabsEl = document.getElementById('tile-tabs');
     var btn = document.querySelector('#tile-tabs .ttab[data-kind="suite"]');
     var hasSuites = suitesShown().length > 0;
     if (btn) btn.style.display = hasSuites ? '' : 'none';
+    if (tabsEl) tabsEl.classList.toggle('single-tab', !hasSuites);
     if (!hasSuites && tileTab === 'suite') {
       openSuite = null;
       tileTab = 'app';
@@ -2075,27 +2080,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (cmdQuery) list = list.filter(matchesCmd);
     // the tab bar is only meaningful in the normal view.
     if (tabsEl) tabsEl.style.display = showingHidden ? 'none' : '';
-    if (tileTab === 'utility' && !showingHidden && !cmdQuery) {
-      var banner = document.createElement('div');
-      banner.className = 'section-banner';
-      var blbl = document.createElement('span');
-      blbl.className = 'section-banner-label';
-      var bname = document.createElement('b');
-      bname.textContent = 'Utilities';
-      blbl.appendChild(bname);
-      blbl.appendChild(document.createTextNode(' \u00b7 Infrastructure & system utilities'));
-      banner.appendChild(blbl);
-      tilesTop.appendChild(banner);
-    }
     // detach current children WITHOUT destroying the cached nodes (innerHTML
     // '' would delete them and force an image reload next time).
     while (tilesDiv.firstChild) tilesDiv.removeChild(tilesDiv.firstChild);
     if (!list.length) {
       var msg = cmdQuery
         ? ('No matches for "' + cmdQuery + '"')
-        : (showingHidden
-          ? 'No hidden tiles'
-          : (tileTab === 'utility' ? 'No utilities yet' : 'No apps yet'));
+        : (showingHidden ? 'No hidden tiles' : 'No apps yet');
       tilesDiv.appendChild(emptyNote(msg));
     } else {
       paintTileGroup(list, tabSectionLabel(tileTab), !showingHidden && !cmdQuery);
@@ -3002,6 +2993,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   loadTiles();
   loadHeaderMeta();
+  setInterval(function() {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    loadWidgets();
+  }, 300000);
 
   // Quick-jump command bar: Cmd/Ctrl+K or '/' focuses, live filters tiles
   // and utilities, Enter launches the first visible match.
