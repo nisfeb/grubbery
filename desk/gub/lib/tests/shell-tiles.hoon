@@ -64,4 +64,47 @@
     (expect-eq:test !>('app') !>((normalize-kind:tiles %terminal '')))
     (expect-eq:test !>('experiment') !>((normalize-kind:tiles %lab 'experiment')))
   ==
+::  +test-tile-vis-and-suspended-defaults: suspended apps default hidden and respect overrides
+::
+++  test-tile-vis-and-suspended-defaults
+  |.  ^-  tang
+  =/  legacy=tile-vis:tiles
+    (parse-tile-vis:tiles `[%a ~[s+'old-hidden']])
+  =/  unhid=tile-vis:tiles
+    (set-tile-vis:tiles legacy 'groups' %.n)
+  =/  rehid=tile-vis:tiles
+    (set-tile-vis:tiles unhid 'groups' %.y)
+  =/  roundtrip=tile-vis:tiles
+    (parse-tile-vis:tiles `(encode-tile-vis:tiles unhid))
+  ;:  weld
+    ::  suspended app with no override defaults to hidden
+    (expect-eq:test !>(%.y) !>((is-tile-hidden:tiles legacy 'groups' %.y)))
+    ::  live app with no override defaults to visible
+    (expect-eq:test !>(%.n) !>((is-tile-hidden:tiles legacy 'groups' %.n)))
+    ::  legacy hidden tile stays hidden
+    (expect-eq:test !>(%.y) !>((is-tile-hidden:tiles legacy 'old-hidden' %.n)))
+    ::  explicit unhide overrides suspended default and round-trips through JSON
+    (expect-eq:test !>(%.n) !>((is-tile-hidden:tiles unhid 'groups' %.y)))
+    (expect-eq:test !>(%.n) !>((is-tile-hidden:tiles roundtrip 'groups' %.y)))
+    (expect-eq:test !>(%.y) !>((is-tile-hidden:tiles roundtrip 'old-hidden' %.n)))
+    ::  re-hiding puts it back in hide
+    (expect-eq:test !>(%.y) !>((is-tile-hidden:tiles rehid 'groups' %.y)))
+  ==
+::  +test-suspended-from-pikes: %dead and %held desks are suspended, %live are not
+::
+++  test-suspended-from-pikes
+  |.  ^-  tang
+  =/  pikes=(map desk [(unit [ship desk]) @uv zest:clay (set weft)])
+    %-  my
+    :~  [%groups [~ 0v1 %dead ~]]
+        [%talk [~ 0v2 %held ~]]
+        [%landscape [~ 0v3 %live ~]]
+    ==
+  =/  susp=(set desk)  (suspended-from-pikes:tiles pikes)
+  ;:  weld
+    (expect-eq:test !>(%.y) !>((~(has in susp) %groups)))
+    (expect-eq:test !>(%.y) !>((~(has in susp) %talk)))
+    (expect-eq:test !>(%.n) !>((~(has in susp) %landscape)))
+    (expect-eq:test !>(~) !>((suspended-from-pikes:tiles 'malformed')))
+  ==
 --

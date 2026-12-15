@@ -11,8 +11,8 @@
   <div id="app">
     <header id="header">
       <div class="ship-id">
-        <a class="brand-mark" href="/apps/grubbery" title="Home">
-          <img src="/apps/grubbery/icon.svg" alt="">
+        <a id="ship-avatar" class="brand-mark" href="#" onclick="openMe(event)" title="Your profile" aria-label="Your profile">
+          <span id="ship-avatar-fallback" class="brand-avatar-fallback" aria-hidden="true">~</span>
         </a>
         <div class="ship-meta">
           <div class="ship-patp"><span class="live-dot"></span><span id="ship-patp">…</span></div>
@@ -35,9 +35,6 @@
           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-plus"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
           <span class="act-label">Install</span>
         </button>
-        <a id="profile-btn" class="icon-btn icon-pill sq" href="#" onclick="openMe(event)" title="You">
-          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-user"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
-        </a>
         <button id="theme-btn" class="icon-btn icon-pill sq" type="button" onclick="toggleTheme()" title="Toggle light or dark theme" aria-label="Toggle theme">
           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
         </button>
@@ -216,17 +213,16 @@
       <section id="bento-section" aria-label="Today on your ship">
         <div class="bento-section-head">
           <span class="eyebrow">Today</span>
-          <span id="bento-subtitle" class="bento-hint">Live ship pulse</span>
+          <span id="bento-subtitle" class="bento-hint">Today on your ship</span>
         </div>
         <div id="bento-grid" class="bento-grid"></div>
       </section>
       <section id="apps-section" aria-label="Applications">
         <div class="picker-bar">
           <div class="picker-left">
-            <div id="tile-tabs">
+            <div id="tile-tabs" class="single-tab">
               <button class="ttab active" data-kind="app" onclick="setTileTab('app')">Apps</button>
               <button class="ttab" data-kind="suite" onclick="setTileTab('suite')" style="display:none">Suites</button>
-              <button class="ttab" data-kind="utility" onclick="setTileTab('utility')" title="Infrastructure &amp; system utilities">Utilities</button>
             </div>
             <button id="hidden-btn" class="hdr-btn" onclick="toggleHiddenView()" style="display:none">Hidden</button>
           </div>
@@ -239,13 +235,13 @@
           </div>
         </div>
       </section>
-      <footer id="utilities-dock" class="utilities-dock" style="display:none" aria-label="System utilities">
+      <section id="utilities-dock" class="utilities-dock" style="display:none" aria-label="System utilities">
         <div class="util-label">
           <strong>Utilities</strong>
-          <span>System &amp; infra</span>
+          <span>System &amp; infrastructure</span>
         </div>
-        <div id="utilities-strip" class="util-strip"></div>
-      </footer>
+        <div id="utilities-strip" class="util-grid"></div>
+      </section>
     </main>
   </div>
   <script src="/apps/grubbery/push.js"></script>

@@ -197,16 +197,17 @@ test('app.js compiles with valid JS syntax', () => {
   assert.doesNotThrow(() => new vm.Script(appJs, { filename: 'app.js' }));
 });
 
-test('home.html cleans up category labels and removes Other tab', () => {
+test('home.html cleans up category labels and removes redundant Other and Utilities tabs', () => {
   assert.match(homeHtml, /data-kind="app"[^>]*>Apps</);
   assert.match(homeHtml, /data-kind="suite"[^>]*style="display:none"[^>]*>Suites</);
-  assert.match(homeHtml, /data-kind="utility"[^>]*>Utilities</);
+  assert.doesNotMatch(homeHtml, /data-kind="utility"/);
   assert.doesNotMatch(homeHtml, /data-kind="other"/);
   assert.doesNotMatch(homeHtml, /<option value="other">/);
   assert.match(homeHtml, /<option value="utility">Utilities<\/option>/);
   assert.doesNotMatch(homeHtml, /Boiler Room/);
   assert.ok(homeHtml.indexOf('data-kind="app"') < homeHtml.indexOf('data-kind="suite"'));
-  assert.ok(homeHtml.indexOf('data-kind="suite"') < homeHtml.indexOf('data-kind="utility"'));
+  assert.match(homeHtml, /id="utilities-strip" class="util-grid"/);
+  assert.doesNotMatch(styleCss, /\.util-grid\s*\{[^}]*overflow-x:\s*auto/);
 });
 
 test('empty suites (such as empty Groundwire Suite) are always hidden and hide Suites tab', () => {
@@ -271,8 +272,18 @@ test('multi-app suites show the Suites tab; emptying falls back to Apps', () => 
   assert.equal(vm.runInContext('tileTab', sandbox), 'app');
 });
 
-test('Apps vs Utilities tab filtering segregates infrastructure from primary apps', () => {
+test('Apps grid and Utilities grid segregate infrastructure from primary apps', () => {
   const { sandbox, byId } = makeDom();
+  const NodeCtor = byId.get('tiles').constructor;
+  const add = (id) => {
+    const el = new NodeCtor('div');
+    el.id = id;
+    byId.set(id, el);
+    return el;
+  };
+  add('utilities-dock');
+  add('utilities-strip');
+
   vm.runInContext(`
     prefs = { 'hide-solo-suites': true };
     deskCards = [];
@@ -288,20 +299,19 @@ test('Apps vs Utilities tab filtering segregates infrastructure from primary app
     ]);
   `, sandbox);
 
-  // Main Apps tab shows primary apps (including omitted/other kind), never infrastructure
+  // Main Apps grid shows primary apps (including omitted/other kind), never infrastructure
   const appNames = byId.get('tiles').children
     .filter((c) => c.dataset.tile)
     .map((c) => c.dataset.tile);
   assert.deepEqual(appNames, ['calendar.json', 'lattice.json', 'legacy.json']);
   assert.equal(byId.get('tiles-top').children.length, 0);
 
-  // Utilities tab shows infrastructure & utilities plus its section banner
-  vm.runInContext(`setTileTab('utility');`, sandbox);
-  const utilityNames = byId.get('tiles').children
+  // Single Utilities grid below Apps shows infrastructure & utilities in order
+  assert.equal(byId.get('utilities-dock').style.display, '');
+  const utilityNames = byId.get('utilities-strip').children
     .filter((c) => c.dataset.tile)
     .map((c) => c.dataset.tile);
   assert.deepEqual(utilityNames, ['explorer', 'forge', 'gabulote', 'gevolut', 'trunk']);
-  assert.match(byId.get('tiles-top').textContent, /Utilities.*Infrastructure & system utilities/);
 });
 
 test('tile info card uses clean Section and Source labels', () => {
@@ -402,11 +412,11 @@ test('Bento Today surface, Utilities dock, command filter, and mobile breakpoint
     ]);
   `, sandbox);
 
-  // Bento grid rendered app widget + permissions attention + inbox + ship pulse = 4 cards
-  assert.equal(byId.get('bento-grid').children.length, 4);
+  // Bento grid rendered app widget + permissions attention + inbox = 3 cards
+  assert.equal(byId.get('bento-grid').children.length, 3);
   assert.match(byId.get('bento-grid').textContent, /Orrery/);
   assert.match(byId.get('bento-grid').textContent, /calendar wants permissions/);
-  assert.match(byId.get('bento-grid').textContent, /Ship Pulse/);
+  assert.match(byId.get('bento-grid').textContent, /Inbox/);
 
   // Utilities dock visible on Apps tab with Forge pill
   assert.equal(byId.get('utilities-dock').style.display, '');
@@ -417,9 +427,11 @@ test('Bento Today surface, Utilities dock, command filter, and mobile breakpoint
   const filteredApps = byId.get('tiles').children.filter((c) => c.classList.contains('tile')).map((c) => c.dataset.tile);
   assert.deepEqual(filteredApps, ['calendar']);
 
-  // Switching to Utilities tab hides Utilities dock to avoid duplication
-  vm.runInContext(`cmdQuery = ''; setTileTab('utility');`, sandbox);
+  // Active command search hides Utilities grid to avoid duplicating matches shown in #tiles
   assert.equal(byId.get('utilities-dock').style.display, 'none');
+  // Clearing search restores Utilities grid
+  vm.runInContext(`cmdQuery = ''; paintTiles();`, sandbox);
+  assert.equal(byId.get('utilities-dock').style.display, '');
 });
 
 test('widget hardening: malformed payloads, tone allowlist, same-origin + ungranted gating, stale clear, and drag deferral', async () => {
@@ -478,7 +490,7 @@ test('widget hardening: malformed payloads, tone allowlist, same-origin + ungran
 
   // H1 + LOW: Malformed null items/metrics did not throw, and title stayed 'Safe App' (not 'SPOOFED TITLE')
   const grid = byId.get('bento-grid');
-  assert.equal(grid.children.length, 3); // Safe App widget + Inbox + Ship Pulse
+  assert.equal(grid.children.length, 2); // Safe App widget + Inbox
   assert.match(grid.textContent, /Safe App/);
   assert.doesNotMatch(grid.textContent, /SPOOFED TITLE/);
   assert.match(grid.textContent, /Real item/);
@@ -507,11 +519,11 @@ test('widget hardening: malformed payloads, tone allowlist, same-origin + ungran
   vm.runInContext(`loadWidgets();`, sandbox);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(vm.runInContext(`pendingWidgetRepaint`, sandbox), true);
-  // Stale widget data deleted (M6), and flushing clearDragUI() repaints grid down to Inbox + Ship Pulse
+  // Stale widget data deleted (M6), and flushing clearDragUI() repaints grid down to Inbox
   assert.equal(vm.runInContext(`'safe' in widgetData`, sandbox), false);
   vm.runInContext(`clearDragUI();`, sandbox);
   assert.equal(vm.runInContext(`pendingWidgetRepaint`, sandbox), false);
-  assert.equal(byId.get('bento-grid').children.length, 2);
+  assert.equal(byId.get('bento-grid').children.length, 1);
 });
 
 test('search spans apps and utilities across tabs, Ship Pulse avoids stale defaults, and UI/CSS review fixes hold', () => {
@@ -539,11 +551,10 @@ test('search spans apps and utilities across tabs, Ship Pulse avoids stale defau
     ]);
   `, sandbox);
 
-  // M6: Before update-window loads, Ship Pulse reports Unknown + Ready (not Always open / Online)
+  // Inbox renders cleanly without static Ship Pulse card
   const gridText = byId.get('bento-grid').textContent;
-  assert.match(gridText, /Unknown/);
-  assert.match(gridText, /Ready/);
-  assert.doesNotMatch(gridText, /Always open/);
+  assert.match(gridText, /Inbox/);
+  assert.doesNotMatch(gridText, /Ship Pulse/);
 
   // LOW: Inbox rows are keyboard-accessible <button type="button">
   const inboxButtons = [];
@@ -561,10 +572,10 @@ test('search spans apps and utilities across tabs, Ship Pulse avoids stale defau
   assert.deepEqual(suiteSearch, ['forge']);
   assert.equal(byId.get('utilities-dock').style.display, 'none');
 
-  // M7: Searching from Utilities tab still finds Apps
-  vm.runInContext(`setTileTab('utility'); cmdQuery = 'alpha'; paintTiles();`, sandbox);
-  const utilSearch = byId.get('tiles').children.filter((c) => c.dataset.tile).map((c) => c.dataset.tile);
-  assert.deepEqual(utilSearch, ['pack/a.json']);
+  // M7: Searching from Apps finds both apps and utilities
+  vm.runInContext(`setTileTab('app'); cmdQuery = 'alpha'; paintTiles();`, sandbox);
+  const appSearch = byId.get('tiles').children.filter((c) => c.dataset.tile).map((c) => c.dataset.tile);
+  assert.deepEqual(appSearch, ['pack/a.json']);
 
   // M3: Broken tile image removes has-img so fallback initial remains visible
   const brokenTile = vm.runInContext(`buildTile({ name: 'broken', title: 'Broken', color: '#333', image: '/missing.png' })`, sandbox);
@@ -714,4 +725,213 @@ test('Bento Inbox hides already-read history when All caught up, and bellClearRe
     { action: 'clear', id: 'old1' },
     { action: 'clear', id: 'old2' }
   ]);
+});
+
+test('suspended apps show Suspended badge on tiles, utilities dock, and details modal, and appear under Hidden when hidden', () => {
+  const { sandbox, byId } = makeDom();
+  const NodeCtor = byId.get('tiles').constructor;
+  const add = (id) => {
+    const el = new NodeCtor('div');
+    el.id = id;
+    byId.set(id, el);
+    return el;
+  };
+  add('bento-section');
+  add('bento-grid');
+  add('bento-subtitle');
+  add('utilities-dock');
+  add('utilities-strip');
+
+  vm.runInContext(`
+    renderTiles([
+      { name: 'groups', title: 'Groups', kind: 'app', source: 'docket', color: '#2b6cb0', href: '/apps/groups/', suspended: true, hidden: true },
+      { name: 'talk', title: 'Talk', kind: 'app', source: 'docket', color: '#2b6cb0', href: '/apps/talk/', suspended: true, hidden: false },
+      { name: 'trunk', title: 'Trunk', kind: 'utility', source: 'docket', color: '#222', href: '/apps/trunk/', suspended: true, hidden: false }
+    ]);
+  `, sandbox);
+
+  // Default-hidden suspended app stays off the main grid and bumps Hidden · 1
+  const mainTiles = byId.get('tiles').children.filter((c) => c.dataset.tile);
+  assert.deepEqual(mainTiles.map((c) => c.dataset.tile), ['talk']);
+  assert.equal(mainTiles[0].classList.contains('suspended'), true);
+  assert.match(mainTiles[0].textContent, /Suspended/);
+  assert.match(byId.get('hidden-btn').textContent, /Hidden · 1/);
+
+  // Explicitly unhidden suspended utility shows Suspended tag in Utilities dock
+  assert.match(byId.get('utilities-strip').textContent, /Trunk.*Suspended/);
+
+  // Hidden view renders the default-hidden suspended app with its Suspended badge
+  vm.runInContext(`toggleHiddenView();`, sandbox);
+  const hiddenTiles = byId.get('tiles').children.filter((c) => c.dataset.tile);
+  assert.deepEqual(hiddenTiles.map((c) => c.dataset.tile), ['groups']);
+  assert.equal(hiddenTiles[0].classList.contains('suspended'), true);
+  assert.match(hiddenTiles[0].textContent, /Suspended/);
+
+  // Details modal shows Status: Suspended
+  vm.runInContext(`fillCard({ name: 'groups', title: 'Groups', kind: 'app', source: 'docket', suspended: true });`, sandbox);
+  const fields = byId.get('edit-fields').children.map((c) => c.textContent);
+  assert.ok(fields.includes('Status'));
+  assert.ok(fields.includes('Suspended'));
+
+  // tileSig changes when suspended flips so cached DOM rebuilds
+  assert.notEqual(
+    vm.runInContext(`tileSig({ name: 'groups', title: 'Groups', suspended: true })`, sandbox),
+    vm.runInContext(`tileSig({ name: 'groups', title: 'Groups', suspended: false })`, sandbox)
+  );
+});
+
+test('header avatar renders user profile image from contacts/facets with clean fallback', async () => {
+  const { sandbox, byId } = makeDom();
+  const NodeCtor = byId.get('tiles').constructor;
+  const avatarBox = new NodeCtor('a');
+  avatarBox.id = 'ship-avatar';
+  byId.set('ship-avatar', avatarBox);
+
+  await new Promise((r) => setTimeout(r, 0));
+
+  sandbox.fetch = (url) => {
+    if (url === '/grubbery/contacts/api/facets') {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ '/public': {} }) });
+    }
+    if (url === '/~/scry/contacts/v1/self.json') {
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({
+          avatar: { type: 'look', value: 'https://cdn.example/avatar.png' },
+          color: { type: 'tint', value: '0x2b.6cb0' },
+          nickname: { type: 'text', value: 'Sneagan' }
+        })
+      });
+    }
+    return Promise.resolve({ ok: false, json: () => Promise.resolve(null) });
+  };
+
+  vm.runInContext(`profShip = '~ricsul-bilwyt'; loadShipAvatar();`, sandbox);
+  await new Promise((r) => setTimeout(r, 15));
+
+  const img = avatarBox.querySelector('img');
+  assert.ok(img, 'should render profile avatar image');
+  assert.equal(img.src, 'https://cdn.example/avatar.png');
+  assert.equal(avatarBox.style.backgroundColor, '#2b6cb0');
+
+  // Broken avatar image falls back to user initial without throwing
+  img.onerror.call(img);
+  assert.equal(avatarBox.querySelector('img'), null);
+  assert.equal(avatarBox.textContent, 'S');
+  assert.doesNotMatch(homeHtml, /class="brand-mark"[\s\S]*?\/apps\/grubbery\/icon\.svg/);
+
+  // Short @ux colors (leading zeros omitted) and emoji nicknames parse cleanly
+  assert.equal(vm.runInContext(`parseProfileHex('0xa.1234')`, sandbox), '#0a1234');
+  assert.equal(vm.runInContext(`parseProfileHex('0xff')`, sandbox), '#0000ff');
+  assert.equal(vm.runInContext(`parseProfileHex('0x0')`, sandbox), '#000000');
+  vm.runInContext(`renderShipAvatar({ nickname: '🚀Ship', color: '0xa.1234' });`, sandbox);
+  assert.equal(avatarBox.style.backgroundColor, '#0a1234');
+  assert.equal(avatarBox.textContent, '🚀');
+});
+
+test('Today Calendar card loads live events from both nisfeb/calendar (/apps/calendar) and default Grubbery calendar (/grubbery/calendar)', async () => {
+  const { sandbox, byId } = makeDom();
+  const NodeCtor = byId.get('tiles').constructor;
+  const add = (id) => {
+    const el = new NodeCtor('div');
+    el.id = id;
+    byId.set(id, el);
+    return el;
+  };
+  add('bento-section');
+  add('bento-grid');
+  add('bento-subtitle');
+  add('utilities-dock');
+  add('utilities-strip');
+
+  await new Promise((r) => setTimeout(r, 0));
+
+  sandbox.location = { origin: 'https://ship.example', href: 'https://ship.example/apps/grubbery' };
+  sandbox.URL = URL;
+
+  // Use a fixed local-noon anchor (distant month) for deterministic timed event assertions (M1)
+  const noon = new Date(2026, 5, 15, 12, 0, 0, 0).getTime();
+  const nisfebBuilt = vm.runInContext(`buildCalendarWidget(${JSON.stringify({
+    rows: [
+      { id: '1', cat: 'timed', all: false, done: false, l: noon - 10 * 60000, r: noon + 20 * 60000, meta: { name: 'Core Sync', location: 'Gather' } },
+      { id: '2', cat: 'timed', all: false, done: false, l: noon + 90 * 60000, r: noon + 120 * 60000, meta: { name: 'Design Review' } },
+      { id: '3', cat: 'todo', all: false, done: true, l: noon + 1000, r: noon + 1000, meta: { name: 'Already Finished Todo' } }
+    ]
+  })}, ${noon}, '/apps/calendar')`, sandbox);
+  assert.equal(nisfebBuilt.stat, '2 today');
+  assert.equal(nisfebBuilt.highlight.eyebrow, 'NOW');
+  assert.equal(nisfebBuilt.highlight.title, 'Core Sync');
+  assert.equal(nisfebBuilt.items.length, 1);
+  assert.equal(nisfebBuilt.items[0].title, 'Design Review');
+
+  const defaultBuilt = vm.runInContext(`buildCalendarWidget(${JSON.stringify({
+    rows: [
+      { id: 'g1', all: false, l: noon + 45 * 60000, r: noon + 75 * 60000, meta: { name: 'Default Cal Standup' } }
+    ]
+  })}, ${noon}, '/grubbery/calendar')`, sandbox);
+  assert.equal(defaultBuilt.stat, '1 today');
+  assert.equal(defaultBuilt.highlight.eyebrow, 'UP NEXT');
+  assert.equal(defaultBuilt.highlight.title, 'Default Cal Standup');
+
+  // Verify live fetch URL wiring for both /apps/calendar and /grubbery/calendar + M4 unchanged-payload dedupe
+  const urls = [];
+  sandbox.fetch = (url) => {
+    urls.push(url);
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ rows: [] }) });
+  };
+  vm.runInContext(`
+    renderTiles([
+      { name: 'calendar/calendar.json', title: 'Calendar', kind: 'app', color: '#2b6cb0', href: '/apps/calendar' }
+    ]);
+  `, sandbox);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(urls.some((u) => u.startsWith('/apps/calendar/window.json?from=')), 'should fetch nisfeb/calendar window.json');
+  assert.equal(byId.get('bento-grid').children.length, 2); // Calendar + Inbox
+  assert.match(byId.get('bento-grid').textContent, /Clear today/);
+
+  // M4: Identical refetch leaves tileEls cache intact (no unnecessary DOM rebuild)
+  const cachedBefore = vm.runInContext(`tileEls['calendar/calendar.json']`, sandbox);
+  assert.ok(cachedBefore);
+  vm.runInContext(`loadWidgets();`, sandbox);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(vm.runInContext(`tileEls['calendar/calendar.json']`, sandbox), cachedBefore);
+
+  // Default Grubbery calendar URL fetch
+  urls.length = 0;
+  vm.runInContext(`
+    widgetData = {};
+    renderTiles([
+      { name: 'hatchery/calendar.json', title: 'Calendar', kind: 'app', color: '#2b6cb0', href: '/grubbery/calendar' }
+    ]);
+  `, sandbox);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(urls.some((u) => u.startsWith('/grubbery/calendar/window.json?from=')), 'should fetch default Grubbery calendar window.json');
+
+  // 3. UTC-midnight all-day events: today matches, yesterday/tomorrow excluded
+  const todayUtc = Date.UTC(2026, 5, 15);
+  const tomorrowUtc = Date.UTC(2026, 5, 16);
+  const yesterdayUtc = Date.UTC(2026, 5, 14);
+  const built = vm.runInContext(`buildCalendarWidget(${JSON.stringify({
+    rows: [
+      { id: 'y', cat: 'allday', all: true, l: yesterdayUtc, r: todayUtc, meta: { name: 'Yesterday Holiday' } },
+      { id: 't', cat: 'allday', all: true, l: todayUtc, r: tomorrowUtc, meta: { name: 'Today Conference' } },
+      { id: 'n', cat: 'allday', all: true, l: tomorrowUtc, r: tomorrowUtc + 86400000, meta: { name: 'Tomorrow Flight' } }
+    ]
+  })}, ${noon}, '/apps/calendar')`, sandbox);
+  assert.equal(built.stat, '1 today');
+  assert.equal(built.highlight.title, 'Today Conference');
+  assert.equal(built.items, undefined);
+
+  // 4. Single-tab class hides segmented pill chrome when Suites is hidden, restores when Suites shown
+  assert.equal(byId.get('tile-tabs').classList.contains('single-tab'), true);
+  vm.runInContext(`
+    prefs = { 'hide-solo-suites': false };
+    deskCards = [{ name: 'pack.desk', title: 'Pack', info: '' }];
+    allTiles = [{ name: 'pack/a.json', title: 'A', kind: 'app', root: '/apps/shell/desks/pack.desk/desk/data/a' }];
+    paintTiles();
+  `, sandbox);
+  assert.equal(byId.get('tile-tabs').classList.contains('single-tab'), false);
+  assert.match(homeHtml, /id="ship-avatar"[^>]*onclick="openMe\(event\)"[^>]*aria-label="Your profile"/);
+  assert.doesNotMatch(homeHtml, /id="profile-btn"/);
+  assert.doesNotMatch(homeHtml, /Live ship pulse/);
 });

@@ -67,4 +67,68 @@
   ?:  |(=('' raw) =('other' raw))
     'app'
   raw
+::  +tile-vis: user visibility overrides for launcher tiles.
+::    hide: explicitly hidden by user
+::    show: explicitly unhidden by user (overrides default-hidden on suspended apps)
+::
++$  tile-vis  [hide=(set @t) show=(set @t)]
+::
+++  json-str-set
+  |=  items=(list json)
+  ^-  (set @t)
+  %-  silt
+  (murn items |=(j=json ?:(?=([%s *] j) `p.j ~)))
+::  +parse-tile-vis: read legacy array ["a","b"] or {"hide":[...],"show":[...]}
+::
+++  parse-tile-vis
+  |=  hv=(unit json)
+  ^-  tile-vis
+  ?~  hv  [~ ~]
+  ?:  ?=([%a *] u.hv)
+    [(json-str-set p.u.hv) ~]
+  ?.  ?=([%o *] u.hv)  [~ ~]
+  =/  h=(unit json)  (~(get by p.u.hv) 'hide')
+  =/  s=(unit json)  (~(get by p.u.hv) 'show')
+  :-  ?:(?=([~ %a *] h) (json-str-set p.u.h) ~)
+  ?:(?=([~ %a *] s) (json-str-set p.u.s) ~)
+::  +encode-tile-vis: serialize overrides (legacy array when show is empty)
+::
+++  encode-tile-vis
+  |=  vis=tile-vis
+  ^-  json
+  ?:  =(~ show.vis)
+    [%a (turn ~(tap in hide.vis) |=(n=@t s+n))]
+  %-  pairs:enjs:format
+  :~  hide+[%a (turn ~(tap in hide.vis) |=(n=@t s+n))]
+      show+[%a (turn ~(tap in show.vis) |=(n=@t s+n))]
+  ==
+::  +set-tile-vis: apply a user Hide/Unhide toggle
+::
+++  set-tile-vis
+  |=  [vis=tile-vis name=@t hide=?]
+  ^-  tile-vis
+  ?:  hide
+    [(~(put in hide.vis) name) (~(del in show.vis) name)]
+  [(~(del in hide.vis) name) (~(put in show.vis) name)]
+::  +is-tile-hidden: effective tile visibility
+::    explicit hide > explicit show > default-hidden when suspended
+::
+++  is-tile-hidden
+  |=  [vis=tile-vis name=@t suspended=?]
+  ^-  ?
+  ?:  (~(has in hide.vis) name)  %.y
+  ?:  (~(has in show.vis) name)  %.n
+  suspended
+::  +suspended-from-pikes: extract non-%live desks from /gx/hood/kiln/pikes/noun
+::
+++  suspended-from-pikes
+  |=  raw=*
+  ^-  (set desk)
+  =/  got=(each (map desk [(unit [ship desk]) @uv zest:clay (set weft)]) tang)
+    (mule |.(;;((map desk [(unit [ship desk]) @uv zest:clay (set weft)]) raw)))
+  ?:  ?=(%| -.got)  ~
+  %-  silt
+  %+  murn  ~(tap by p.got)
+  |=  [dk=desk * * z=zest:clay *]
+  ?:(=(%live z) ~ `dk)
 --
