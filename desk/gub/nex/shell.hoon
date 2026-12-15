@@ -54,6 +54,7 @@
 ::  tiles: launcher tile classification (Apps vs Utilities)
 /<  tile-cat       /lib/shell/tiles.hoon
 /<  uninstall      /lib/shell/uninstall.hoon
+/<  dist-lib       /lib/shell/distributor.hoon
 ::  docket: parse a classic desk's desk.docket-0 into a launcher tile,
 ::  read straight from clay (no %docket agent).
 /<  dock           /lib/docket.hoon
@@ -875,7 +876,7 @@
           ;<  ~  bind:m
             ?.  (~(has in declined) name)  (pure:m ~)
             (write-declined rail (~(del in declined) name))
-          ;<  ~  bind:m  (ensure-pairing u.match)
+          ;<  ~  bind:m  (ensure-pairing rail u.match)
           (pure:m ~)
         ::  POST /desks/delete {app}: cull a desk from /desks/<app>.
         ?:  &(=('POST' method.request.req) ?=([%desks %delete ~] suffix))
@@ -1843,17 +1844,31 @@
   |=  [name=@t title=@t repo=@t ref=@t]
   ^-  stock-entry
   [%github name title repo ref [%published ~] %boot]
-::  +distributor: the ship that publishes this distribution's apps. Named
-::  once, because +desk-source derives every follower's path from it.
+::  +distributor: the origin ship that publishes this distribution's apps
+::  from GitHub (and fallback when %grubbery has no remote Kiln source).
 ::
 ++  distributor  ~ricsul-bilwyt
-::  +desk-source: where a ship other than the distributor follows one of
-::  its desks: the distributor's own desk code, read cross-ship
+::  +resolve-publisher: ship to pull %published app desks from. On the
+::  origin ship returns +distributor; on any other ship follows whatever
+::  ship %grubbery tracks in Kiln (checking update-held.json if paused),
+::  so relay publishers automatically serve both %grubbery and its apps.
+::
+++  resolve-publisher
+  |=  rail=rail:tarball
+  =/  m  (fiber:fiber:nexus ,@p)
+  ^-  form:m
+  ;<  our=@p  bind:m  get-our:io
+  ?:  =(our distributor)  (pure:m distributor)
+  ;<  raw-sources=(unit *)  bind:m  (try-scry-noun /gx/hood/kiln/sources/noun)
+  ;<  held=(map @t json)  bind:m  (read-update-held rail)
+  (pure:m (resolve-distributor:dist-lib our distributor raw-sources held))
+::  +desk-source: where a ship other than the origin follows one of its
+::  %published desks: the resolved publisher's own desk code, cross-ship
 ::
 ++  desk-source
-  |=  nom=@t
+  |=  [pub=@p nom=@t]
   ^-  @t
-  (crip "{<distributor>}/apps/shell/desks/{(trip nom)}.desk/desk/code")
+  (desk-source:dist-lib pub nom)
 ++  deploy-json
   |=  d=deploy-spec
   ^-  json
@@ -1896,14 +1911,15 @@
   ;<  ~  bind:m  (drop:io /forge-link link)
   $
 ++  ensure-pairing
-  |=  entry=stock-entry
+  |=  [rail=rail:tarball entry=stock-entry]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   =/  name=@t  (stock-name entry)
   =/  desk-dir=path  /apps/shell/desks/[(cat 3 `@ta`name '.desk')]
   ;<  our=@p  bind:m  get-our:io
-  ::  a published app, on any ship but the distributor: the desk follows
-  ::  the distributor's desk, and there is no repo, forge or fetch here
+  ::  a published app, on any ship but the origin: the desk follows
+  ::  %grubbery's Kiln publisher ship (e.g. a LAN relay or ~ricsul-bilwyt),
+  ::  and there is no repo, forge or fetch here
   ?:  &(?=(%published -.deploy.entry) !=(our distributor))
     ;<  has-desk=?  bind:m  (peek-exists:io [%& %| desk-dir])
     ;<  ~  bind:m
@@ -1911,7 +1927,8 @@
       (make:io [%& %| desk-dir] &+`bole:tarball`[`[`[/ %desk] ~ %.n ~] ~])
     ::  poked only to change it: a desk whose source is out of reach takes
     ::  no poke until it is back, and boot would wait on it there
-    =/  want=@t  (desk-source name)
+    ;<  pub=@p  bind:m  (resolve-publisher rail)
+    =/  want=@t  (desk-source pub name)
     ;<  cur=(unit json)  bind:m
       (peek-as:io [%& %& desk-dir %'source.json'] ,json)
     ?:  ?&(?=([~ %o *] cur) =(`s+want (~(get by p.u.cur) 'code')))
@@ -2068,7 +2085,7 @@
   ?~  todo  (pure:m ~)
   ?:  &(boot-only !=(%boot setup.i.todo))  $(todo t.todo)
   ?:  &(boot-only (~(has in declined) (stock-name i.todo)))  $(todo t.todo)
-  ;<  ~  bind:m  (ensure-pairing i.todo)
+  ;<  ~  bind:m  (ensure-pairing rail i.todo)
   $(todo t.todo)
 ::  +read-declined: the %boot stock desks the user removed, by name. Boot
 ::  passes them over, so a removed default app stays removed; installing
