@@ -876,6 +876,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       warn.textContent = '⚠ Needs permissions';
       lbl.appendChild(warn);
     }
+    if (t.suspended) {
+      d.classList.add('suspended');
+      var susp = document.createElement('span');
+      susp.className = 'tile-suspended';
+      susp.textContent = 'Suspended';
+      lbl.appendChild(susp);
+    }
     d.appendChild(lbl);
 
     var acts = document.createElement('div');
@@ -1021,6 +1028,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
       a.appendChild(ico);
       a.appendChild(document.createTextNode(t.title || t.name));
+      if (t.suspended) {
+        var stag = document.createElement('span');
+        stag.className = 'util-pill-tag';
+        stag.textContent = 'Suspended';
+        a.appendChild(stag);
+      }
       strip.appendChild(a);
     });
   }
@@ -1744,7 +1757,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     // the warning is part of what a tile shows, so granting an app has to
     // rebuild its tile even though nothing in tiles.json moved
     return [t.title, t.info, t.color, t.image, t.href, t.kind, t.root,
-            !!(t.root && needsGrant[t.root])].join('');
+            !!t.suspended, !!(t.root && needsGrant[t.root])].join('');
   }
   function getTileEl(t) {
     var c = tileEls[t.name], sig = tileSig(t);
@@ -2542,6 +2555,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     // an app's icon is served by the shell itself; only a pinned link's
     // image is something you chose
     if (t.image && t.image.indexOf('/grubbery/tiles/icon/') !== 0) row('Image', mono(t.image));
+    if (t.suspended) row('Status', text('Suspended'));
     if (isTilePinned(t.name)) row('Pinned', text('pinned to top of grid'));
     if (t.hidden) row('Shown', text('hidden from the home grid'));
   }

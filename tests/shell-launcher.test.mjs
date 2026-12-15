@@ -715,3 +715,56 @@ test('Bento Inbox hides already-read history when All caught up, and bellClearRe
     { action: 'clear', id: 'old2' }
   ]);
 });
+
+test('suspended apps show Suspended badge on tiles, utilities dock, and details modal, and appear under Hidden when hidden', () => {
+  const { sandbox, byId } = makeDom();
+  const NodeCtor = byId.get('tiles').constructor;
+  const add = (id) => {
+    const el = new NodeCtor('div');
+    el.id = id;
+    byId.set(id, el);
+    return el;
+  };
+  add('bento-section');
+  add('bento-grid');
+  add('bento-subtitle');
+  add('utilities-dock');
+  add('utilities-strip');
+
+  vm.runInContext(`
+    renderTiles([
+      { name: 'groups', title: 'Groups', kind: 'app', source: 'docket', color: '#2b6cb0', href: '/apps/groups/', suspended: true, hidden: true },
+      { name: 'talk', title: 'Talk', kind: 'app', source: 'docket', color: '#2b6cb0', href: '/apps/talk/', suspended: true, hidden: false },
+      { name: 'trunk', title: 'Trunk', kind: 'utility', source: 'docket', color: '#222', href: '/apps/trunk/', suspended: true, hidden: false }
+    ]);
+  `, sandbox);
+
+  // Default-hidden suspended app stays off the main grid and bumps Hidden · 1
+  const mainTiles = byId.get('tiles').children.filter((c) => c.dataset.tile);
+  assert.deepEqual(mainTiles.map((c) => c.dataset.tile), ['talk']);
+  assert.equal(mainTiles[0].classList.contains('suspended'), true);
+  assert.match(mainTiles[0].textContent, /Suspended/);
+  assert.match(byId.get('hidden-btn').textContent, /Hidden · 1/);
+
+  // Explicitly unhidden suspended utility shows Suspended tag in Utilities dock
+  assert.match(byId.get('utilities-strip').textContent, /Trunk.*Suspended/);
+
+  // Hidden view renders the default-hidden suspended app with its Suspended badge
+  vm.runInContext(`toggleHiddenView();`, sandbox);
+  const hiddenTiles = byId.get('tiles').children.filter((c) => c.dataset.tile);
+  assert.deepEqual(hiddenTiles.map((c) => c.dataset.tile), ['groups']);
+  assert.equal(hiddenTiles[0].classList.contains('suspended'), true);
+  assert.match(hiddenTiles[0].textContent, /Suspended/);
+
+  // Details modal shows Status: Suspended
+  vm.runInContext(`fillCard({ name: 'groups', title: 'Groups', kind: 'app', source: 'docket', suspended: true });`, sandbox);
+  const fields = byId.get('edit-fields').children.map((c) => c.textContent);
+  assert.ok(fields.includes('Status'));
+  assert.ok(fields.includes('Suspended'));
+
+  // tileSig changes when suspended flips so cached DOM rebuilds
+  assert.notEqual(
+    vm.runInContext(`tileSig({ name: 'groups', title: 'Groups', suspended: true })`, sandbox),
+    vm.runInContext(`tileSig({ name: 'groups', title: 'Groups', suspended: false })`, sandbox)
+  );
+});
