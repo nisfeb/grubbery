@@ -876,7 +876,8 @@
           ;<  ~  bind:m
             ?.  (~(has in declined) name)  (pure:m ~)
             (write-declined rail (~(del in declined) name))
-          ;<  ~  bind:m  (ensure-pairing rail u.match)
+          ;<  tracked=(unit @p)  bind:m  (resolve-publisher rail)
+          ;<  ~  bind:m  (ensure-pairing tracked u.match)
           (pure:m ~)
         ::  POST /desks/delete {app}: cull a desk from /desks/<app>.
         ?:  &(=('POST' method.request.req) ?=([%desks %delete ~] suffix))
@@ -1795,11 +1796,12 @@
 ::  its build chat's repo_deploy tool does after a commit:
 ::    %desk  a /desk follows the tree's /code and deploys when its
 ::           code/version.json is bumped (the stock app path)
-::    %published  an app this distribution publishes: the distributor
-::           mirrors it like %desk, and every other ship's desk follows
-::           the distributor's own desk, read cross-ship (+desk-source),
-::           so no other ship talks to github and the distributor's
-::           version bump is the release
+::    %published  an app this distribution publishes: the origin ship
+::           (~ricsul-bilwyt) mirrors it like %desk, and every other ship
+::           follows its %grubbery Kiln publisher's desk cross-ship
+::           (+desk-source:dist-lib, verified via +relay-serves-desk and
+::           falling back to ~ricsul-bilwyt), so no follower talks to
+::           github and relay publishers can serve shared apps downstream
 ::    %clay  the tree's <dir> IS a Clay desk: deploying commits it into
 ::           the named desk, the way a Unix |commit does (the kernel)
 +$  deploy-spec
@@ -1845,30 +1847,37 @@
   ^-  stock-entry
   [%github name title repo ref [%published ~] %boot]
 ::  +distributor: the origin ship that publishes this distribution's apps
-::  from GitHub (and fallback when %grubbery has no remote Kiln source).
+::  from GitHub (and fallback when a follower has no remote %grubbery
+::  Kiln source and no existing remote desk source).
 ::
 ++  distributor  ~ricsul-bilwyt
-::  +resolve-publisher: ship to pull %published app desks from. On the
-::  origin ship returns +distributor; on any other ship follows whatever
-::  ship %grubbery tracks in Kiln (checking update-held.json if paused),
-::  so relay publishers automatically serve both %grubbery and its apps.
+::  +resolve-publisher: tracked remote publisher ship for %grubbery from
+::  Kiln (or update-held.json if paused by an update window), or ~ when
+::  untracked/self-installed. On the origin ship always returns `distributor.
 ::
 ++  resolve-publisher
   |=  rail=rail:tarball
-  =/  m  (fiber:fiber:nexus ,@p)
+  =/  m  (fiber:fiber:nexus ,(unit @p))
   ^-  form:m
   ;<  our=@p  bind:m  get-our:io
-  ?:  =(our distributor)  (pure:m distributor)
+  ?:  =(our distributor)  (pure:m `distributor)
   ;<  raw-sources=(unit *)  bind:m  (try-scry-noun /gx/hood/kiln/sources/noun)
   ;<  held=(map @t json)  bind:m  (read-update-held rail)
-  (pure:m (resolve-distributor:dist-lib our distributor raw-sources held))
-::  +desk-source: where a ship other than the origin follows one of its
-::  %published desks: the resolved publisher's own desk code, cross-ship
+  (pure:m (resolve-tracked:dist-lib our distributor raw-sources held))
+::  +relay-serves-desk: time-bounded probe checking that a non-origin
+::  relay actually shares `name.desk` before moving a follower off its
+::  working source (share.usergroups starts empty on a fresh relay).
 ::
-++  desk-source
-  |=  [pub=@p nom=@t]
-  ^-  @t
-  (desk-source:dist-lib pub nom)
+++  relay-serves-desk
+  |=  [pub=@p name=@t]
+  =/  m  (fiber:fiber:nexus ,?)
+  ^-  form:m
+  =/  ship-seg=@ta  (scot %p pub)
+  =/  desk-seg=@ta  (cat 3 `@ta`name '.desk')
+  =/  base=path  /sys/ames/ships/[ship-seg]/root/apps/shell/desks/[desk-seg]
+  ;<  got=(unit (unit @t))  bind:m
+    ((with-timeout:io ,(unit @t)) /relay-probe ~s10 (try-version base))
+  (pure:m ?=([~ ~ *] got))
 ++  deploy-json
   |=  d=deploy-spec
   ^-  json
@@ -1911,29 +1920,45 @@
   ;<  ~  bind:m  (drop:io /forge-link link)
   $
 ++  ensure-pairing
-  |=  [rail=rail:tarball entry=stock-entry]
+  |=  [tracked=(unit @p) entry=stock-entry]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   =/  name=@t  (stock-name entry)
   =/  desk-dir=path  /apps/shell/desks/[(cat 3 `@ta`name '.desk')]
   ;<  our=@p  bind:m  get-our:io
   ::  a published app, on any ship but the origin: the desk follows
-  ::  %grubbery's Kiln publisher ship (e.g. a LAN relay or ~ricsul-bilwyt),
-  ::  and there is no repo, forge or fetch here
+  ::  %grubbery's Kiln publisher ship (if it shares the desk) or falls
+  ::  back to the current remote source / origin, with no local forge.
   ?:  &(?=(%published -.deploy.entry) !=(our distributor))
     ;<  has-desk=?  bind:m  (peek-exists:io [%& %| desk-dir])
     ;<  ~  bind:m
       ?:  has-desk  (pure:m ~)
       (make:io [%& %| desk-dir] &+`bole:tarball`[`[`[/ %desk] ~ %.n ~] ~])
-    ::  poked only to change it: a desk whose source is out of reach takes
-    ::  no poke until it is back, and boot would wait on it there
-    ;<  pub=@p  bind:m  (resolve-publisher rail)
-    =/  want=@t  (desk-source pub name)
     ;<  cur=(unit json)  bind:m
       (peek-as:io [%& %& desk-dir %'source.json'] ,json)
-    ?:  ?&(?=([~ %o *] cur) =(`s+want (~(get by p.u.cur) 'code')))
+    =/  cur-code=@t
+      ?.  ?=([~ %o *] cur)  ''
+      (jstr u.cur 'code')
+    =/  candidate=@t  (pick-desk-source:dist-lib distributor tracked cur-code name)
+    ?:  =(cur-code candidate)
       (pure:m ~)
-    %+  poke:io  [%& %& desk-dir %'source.json']
+    ::  before switching onto a non-origin relay, verify the relay actually
+    ::  shares this desk; if not, keep an existing remote ship source or
+    ::  fall back to the origin so apps never stall on an unshared relay.
+    ;<  want=@t  bind:m
+      ?.  ?&(?=(^ tracked) !=(u.tracked distributor))
+        (pure:(fiber:fiber:nexus ,@t) candidate)
+      ;<  serves=?  bind:m  (relay-serves-desk u.tracked name)
+      ?:  serves  (pure:(fiber:fiber:nexus ,@t) candidate)
+      ~&  >>  [%shell-relay-unshared u.tracked name]
+      %-  pure:(fiber:fiber:nexus ,@t)
+      ?:  (is-ship-source:dist-lib cur-code)  cur-code
+      (desk-source:dist-lib distributor name)
+    ?:  =(cur-code want)
+      (pure:m ~)
+    ::  over:io replaces source.json and restarts the desk's source process
+    ::  without blocking behind a retry loop on an unreachable old source.
+    %+  over:io  [%& %& desk-dir %'source.json']
     [[/ %json] (pairs:enjs:format ~[['code' s+want]])]
   ::  forge houses the repo instances; it is found by name. On a fresh
   ::  ship the name may not be claimed yet when the first entry is
@@ -2080,12 +2105,13 @@
   ;<  ~  bind:m
     ?:  |(boot-only =(~ declined))  (pure:m ~)
     (write-declined rail ~)
+  ;<  tracked=(unit @p)  bind:m  (resolve-publisher rail)
   =/  todo=(list stock-entry)  default-repos
   |-  ^-  form:m
   ?~  todo  (pure:m ~)
   ?:  &(boot-only !=(%boot setup.i.todo))  $(todo t.todo)
   ?:  &(boot-only (~(has in declined) (stock-name i.todo)))  $(todo t.todo)
-  ;<  ~  bind:m  (ensure-pairing rail i.todo)
+  ;<  ~  bind:m  (ensure-pairing tracked i.todo)
   $(todo t.todo)
 ::  +read-declined: the %boot stock desks the user removed, by name. Boot
 ::  passes them over, so a removed default app stays removed; installing
