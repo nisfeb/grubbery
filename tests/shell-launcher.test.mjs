@@ -352,3 +352,68 @@ test('core shell utility SVG icons share unified Utilities theme without double-
     assert.match(svg, /<\/svg>\s*$/, `${rel} should be well-formed SVG`);
   }
 });
+
+test('Bento Today surface, Utilities dock, command filter, and mobile breakpoints wire cleanly', () => {
+  assert.match(homeHtml, /id="bento-grid"/);
+  assert.match(homeHtml, /id="cmd-input"/);
+  assert.match(homeHtml, /id="utilities-dock"/);
+  assert.match(homeHtml, /id="theme-btn"/);
+  assert.match(styleCss, /@media\s*\(max-width:\s*900px\)/);
+  assert.match(styleCss, /@media\s*\(max-width:\s*640px\)/);
+  assert.match(styleCss, /@media\s*\(max-width:\s*420px\)/);
+
+  const { sandbox, byId } = makeDom();
+  const add = (id) => {
+    const el = byId.get('tiles').constructor ? new (byId.get('tiles').constructor)('div') : null;
+    if (el) { el.id = id; byId.set(id, el); }
+    return el;
+  };
+  add('bento-section');
+  add('bento-grid');
+  add('bento-subtitle');
+  add('utilities-dock');
+  add('utilities-strip');
+
+  vm.runInContext(`
+    bellNotes = [{
+      id: 'ask:/apps/shell/desks/calendar.desk/desk/data/calendar',
+      app: 'calendar',
+      ask: true,
+      mack: null,
+      metadata: { url: '/apps/grubbery/permits?app=calendar' },
+      summary: { items: [{ label: 'Serve web pages' }] }
+    }];
+    widgetData = {
+      orrery: {
+        title: 'Orrery',
+        stat: '2 active',
+        items: [{ title: 'Ship release', subtitle: 'PR #38', tag: 'active', tone: 'green' }],
+        badge: { text: '2 active', tone: 'green' }
+      }
+    };
+    renderTiles([
+      { name: 'orrery', title: 'Orrery', info: 'Situations', kind: 'app', color: '#2f855a', href: '/apps/orrery' },
+      { name: 'calendar', title: 'Calendar', info: 'Events', kind: 'app', color: '#2b6cb0', href: '/apps/calendar' },
+      { name: 'forge', title: 'Forge', info: 'git repos', kind: 'utility', own: true, color: '#272b36', href: '/grubbery/forge' }
+    ]);
+  `, sandbox);
+
+  // Bento grid rendered app widget + permissions attention + inbox + ship pulse = 4 cards
+  assert.equal(byId.get('bento-grid').children.length, 4);
+  assert.match(byId.get('bento-grid').textContent, /Orrery/);
+  assert.match(byId.get('bento-grid').textContent, /calendar wants permissions/);
+  assert.match(byId.get('bento-grid').textContent, /Ship Pulse/);
+
+  // Utilities dock visible on Apps tab with Forge pill
+  assert.equal(byId.get('utilities-dock').style.display, '');
+  assert.match(byId.get('utilities-strip').textContent, /Forge/);
+
+  // Command search filters apps live
+  vm.runInContext(`cmdQuery = 'cal'; paintTiles();`, sandbox);
+  const filteredApps = byId.get('tiles').children.filter((c) => c.classList.contains('tile')).map((c) => c.dataset.tile);
+  assert.deepEqual(filteredApps, ['calendar']);
+
+  // Switching to Utilities tab hides Utilities dock to avoid duplication
+  vm.runInContext(`cmdQuery = ''; setTileTab('utility');`, sandbox);
+  assert.equal(byId.get('utilities-dock').style.display, 'none');
+});
