@@ -18,6 +18,7 @@
 ::  its neck, so the service reads and writes the shell's own tree
 ::  wherever the shell lives; the namespace it browses is absolute.
 ::
+/<  nw  /lib/nexus-web.hoon
 /<  feather  /lib/feather.hoon
 /<  iso-8601  /lib/iso-8601.hoon
 /<  cs        /lib/code-src.hoon
@@ -27,6 +28,7 @@
 /&  fv-js    /lib/ui/file-view.js
 /&  ve-js    /lib/ui/vim-editor.js
 /&  ve-cfg   /lib/ui/vim-editor-config.json
+/&  ex-cfg   /nex/shell/ui/explorer/explorer-config.json
 /&  md-js    /lib/ui/modal-dialog.js
 /&  dm2-js   /lib/ui/drop-menu.js
 /&  ft-js    /lib/ui/file-table.js
@@ -42,7 +44,7 @@
 /&  browse-html  /nex/shell/ui/explorer/browse.html
 /&  browse-js    /nex/shell/ui/explorer/browse.js
 /&  view-html    /nex/shell/ui/explorer/view.html
-/&  marked-js  /nex/shell/ui/explorer/marked.min.js
+/&  marked-js  /lib/ui/marked.min.js
 ::  snaps: the page renders a pane to a PNG on request (see +rows)
 /&  h2c-js     /nex/shell/ui/explorer/html2canvas.min.js
 ::  graph bundle: cytoscape + its dagre layout adapter + dagre itself,
@@ -59,10 +61,24 @@
 ::  when it doesn't — this addon is what makes openDialog exist.
 /&  cm-dialog-js   /lib/cm/dialog.js
 /&  cm-dialog-css  /lib/cm/dialog.css
+/&  cm-theme       /lib/cm/github-light.css
 ::  the searchcursor addon: vim's "/" and "?" search commands call
 ::  cm.getSearchCursor to actually find matches — without it the search
 ::  resolves and runs but silently finds nothing.
 /&  cm-search-js   /lib/cm/searchcursor.js
+::  the matchbrackets addon: % jumps between a pair through
+::  findMatchingBracket, and the bracket text objects (ci( ca[ ci{ …) walk
+::  to their delimiters through scanForBracket. vim asks CodeMirror for
+::  both and does nothing at all when they are absent.
+/&  cm-match-js    /lib/cm/matchbrackets.js
+::  the xml-fold addon: the tag text objects (cit, cat) find their tag
+::  through findEnclosingTag, the same way.
+/&  cm-fold-js     /lib/cm/xml-fold.js
+::  the active-line and rulers addons: :set cursorline and :set
+::  colorcolumn=80 are CodeMirror options these define. Its own stylesheet
+::  already colors both.
+/&  cm-active-js   /lib/cm/active-line.js
+/&  cm-rulers-js   /lib/cm/rulers.js
 /&  cm-vim     /lib/cm/vim.min.js
 /&  cm-m-js    /lib/cm/javascript.min.js
 /&  cm-m-css   /lib/cm/css.min.js
@@ -80,7 +96,7 @@
       info+s+'Browse the tarball'
       color+s+'#272b36'
       image+s+'/grubbery/ball/apps/shell/ui/explorer/icon.svg'
-      href+s+'/grubbery/ball'
+      href+s+'/grubbery/explorer'
       kind+s+'utility'
       own+b+&
   ==
@@ -89,69 +105,34 @@
 ::
 ++  bundles
   ^-  [graph=mime cm=mime cm-css=mime kit=mime]
-  ::  editor bundle: codemirror + vim keymap + modes welded into one
-  ::  served file (same pattern as web-test's components.js)
-  =/  cm-wrap  |=(=mime `@`(rap 3 ~[10 q.q.mime 10]))
-  ::  dagre must come first: the cytoscape adapter looks for it
+  =/  js  /application/javascript
+  ::  the graph: dagre first, because the cytoscape adapter looks for it
+  ::
   =/  graph-bundle=mime
-    :-  /application/javascript
-    %-  as-octs:mimes:html
-    %+  rap  3
-    :~  (cm-wrap dagre-js)
-        (cm-wrap cy-js)
-        (cm-wrap cy-dagre)
-    ==
+    (~(shared bundle:nw js) ~[dagre-js cy-js cy-dagre])
+  ::  the editor: codemirror, the addons it answers to, the vim keymap and
+  ::  the language modes, which all reach for each other's globals
+  ::
   =/  cm-bundle=mime
-    :-  /application/javascript
-    %-  as-octs:mimes:html
-    %+  rap  3
-    :~  (cm-wrap cm-js)
-        (cm-wrap cm-dialog-js)
-        (cm-wrap cm-search-js)
-        (cm-wrap cm-vim)
-        (cm-wrap cm-m-js)
-        (cm-wrap cm-m-css)
-        (cm-wrap cm-m-xml)
-        (cm-wrap cm-m-md)
-        (cm-wrap cm-m-html)
-        (cm-wrap cm-m-hoon)
+    %-  ~(shared bundle:nw js)
+    :~  cm-js  cm-dialog-js  cm-search-js  cm-match-js  cm-fold-js
+        cm-active-js  cm-rulers-js
+        cm-vim  cm-m-js  cm-m-css  cm-m-xml  cm-m-md  cm-m-html  cm-m-hoon
     ==
-  ::  cm.css: codemirror's base styling + the dialog addon's (the "/"
-  ::  search and ":" ex-command bars it draws at the bottom of the
-  ::  editor) — same weld-into-one-file reasoning as cm-bundle above.
+  ::  its styling: codemirror's own, the dialog addon's for the "/" search
+  ::  and ":" ex-command bars at the bottom of the editor, and the themes a
+  ::  reader can name in vim-editor.json
+  ::
   =/  cm-css-bundle=mime
-    :-  /text/css
-    %-  as-octs:mimes:html
-    %+  rap  3
-    :~  (cm-wrap cm-css)
-        (cm-wrap cm-dialog-css)
-    ==
-  ::  kit bundle: the shared ui components + file viewer welded into ONE
-  ::  file, so the browse page makes a single request for all of them —
-  ::  on a pier that serializes requests, ten separate scripts cost ten
-  ::  round trips. Each wrapped in { } so top-level consts don't collide;
-  ::  define/window assignments run globally. The per-file grubs below
-  ::  stay: view.html and FileView's own on-demand loads still use them.
-  ::  123={  125=}  10=newline.
-  =/  wrap  |=(=mime ^-(@ (rap 3 ~[123 10 q.q.mime 10 125 10])))
+    (~(shared bundle:nw /text/css) ~[cm-css cm-dialog-css cm-theme])
+  ::  the page kit: every component the browse page uses, in one file. The
+  ::  per-file grubs below stay — view.html and FileView's own on-demand
+  ::  loads still ask for them one at a time.
+  ::
   =/  kit-js=mime
-    :-  /application/javascript
-    %-  as-octs:mimes:html
-    %+  rap  3
-    :~  (wrap md-js)
-        (wrap dm2-js)
-        (wrap ft-js)
-        (wrap fg-js)
-        (wrap sv-js)
-        (wrap nk-js)
-        (wrap gmux-js)
-        (wrap tg-js)
-        (wrap tv-js)
-        (wrap ba-js)
-        (wrap marked-js)
-        (wrap fp-js)
-        (wrap fv-js)
-        (wrap ve-js)
+    %-  ~(scoped bundle:nw js)
+    :~  md-js  dm2-js  ft-js  fg-js  sv-js  nk-js  gmux-js
+        tg-js  tv-js  ba-js  marked-js  fp-js  fv-js  ve-js
     ==
   [graph-bundle cm-bundle cm-css-bundle kit-js]
 ::  +rows: what the shell lays out for the explorer: its data under
@@ -160,10 +141,26 @@
 ++  rows
   ^-  (list row:loader)
   =/  b  bundles
+  =/  vimrc-seed=wain
+    :~  '" vim settings for the explorer, as the ex commands that set them.'
+        '" A line it cannot parse is skipped, so a terminal vimrc can be pasted in.'
+        ''
+        '" set nowrap'
+        '" set number'
+        '" set relativenumber'
+        '" set cursorline'
+        '" set colorcolumn=80'
+    ==
   :~  ::  /explorer/sessions: gmux workspaces as the ship's record, one json
       ::  grub each (see +session-loop and browse.js sessions)
       [%fall %| /explorer empty-dir:loader]
       [%fall %| /explorer/sessions empty-dir:loader]
+      ::  /explorer/.vimrc: your settings, as the ex commands that set them.
+      ::  Every editor sources it at mount. Seeded commented out: the file
+      ::  shows what it can hold without deciding any of it, since a line
+      ::  here overrides the setting underneath it. Anything vim cannot
+      ::  parse is skipped, which is most of a vimrc written for a terminal.
+      [%fall %& [/explorer %'.vimrc'] [[/ %txt] vimrc-seed]]
       ::  /explorer/snaps: pictures of a session for tools. A tool writes
       ::  <id>.json {session, moment}; the page attached to that session
       ::  (the only thing that can see it) renders the pane showing that
@@ -178,7 +175,13 @@
       [%over %& [/ui/explorer %'file-preview.js'] [[/ %mime] fp-js]]
       [%over %& [/ui/explorer %'file-view.js'] [[/ %mime] fv-js]]
       [%over %& [/ui/explorer %'vim-editor.js'] [[/ %mime] ve-js]]
-      [%over %& [/ui/explorer %'vim-editor.json'] [[/ %mime] ve-cfg]]
+      ::  settings, not assets: %fall seeds each once from what ships and
+      ::  then leaves it alone, so an edit survives a reload. An %over row
+      ::  here would hand the file back every load and the setting with it.
+      ::  Absent keys fall through to the defaults in the page's own code,
+      ::  so a sparse file is a complete one.
+      [%fall %& [/ui/explorer %'vim-editor.json'] [[/ %mime] ve-cfg]]
+      [%fall %& [/ui/explorer %'explorer.json'] [[/ %mime] ex-cfg]]
       [%over %& [/ui/explorer %'modal-dialog.js'] [[/ %mime] md-js]]
       [%over %& [/ui/explorer %'drop-menu.js'] [[/ %mime] dm2-js]]
       [%over %& [/ui/explorer %'file-table.js'] [[/ %mime] ft-js]]
@@ -232,14 +235,34 @@
   ::  (see +handle-session)
   ?:  ?=([%grubbery %explorer %session ~] site)
     (handle-session eyre-id req)
-  ::  /grubbery/explorer[/...]: the standalone pane workspace — same shell,
-  ::  browse.js renders panes full-screen; it fetches data from /grubbery/ball.
-  ?:  ?=([%grubbery %explorer *] site)
+  ::  /grubbery/explorer/views: the declarations governing MANY
+  ::  directories at once (see +handle-views)
+  ?:  ?=([%grubbery %explorer %views ~] site)
+    (handle-views eyre-id req)
+  ::  /grubbery/explorer: the sessions page; /grubbery/explorer/s/<name>:
+  ::  that session's panes. The same page serves both and reads the url;
+  ::  it fetches its data from /grubbery/ball. No other spelling is a
+  ::  workspace: a session is the ship's record of one.
+  ?:  ?|  ?=([%grubbery %explorer ~] site)
+          ?=([%grubbery %explorer %s @ ~] site)
+      ==
     ;<  ~  bind:m  (send-simple:http-res:io eyre-id (mime-response:http-utils browse-html))
     (pure:m ~)
-  =/  raw-path=path
+  ?:  ?=([%grubbery %explorer *] site)
+    ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[404 ~] `(as-octs:mimes:html 'no such workspace: sessions live at /grubbery/explorer/s/<name>')])
+    (pure:m ~)
+  ::  the url's spelling: a trailing slash names the FOLD (the parser
+  ::  leaves an empty last segment); a last segment of $ is the EMPTY
+  ::  name, the nameless grub in that directory. Neither reaches the
+  ::  handlers as spelled: slashed is the flag, and $ becomes ''.
+  =/  url-path=path
     ?.  ?=([%grubbery %ball *] site)  ~
     t.t.site
+  =/  slashed=?  &(?=(^ url-path) =('' (rear url-path)))
+  =/  raw-path=path
+    ?:  slashed  (snip `path`url-path)
+    ?:  &(?=(^ url-path) =('$' (rear url-path)))  (snoc (snip `path`url-path) '')
+    url-path
 
   ~?  dbg  %explorer-dispatch-start
   =/  vers  (version-args args)
@@ -247,6 +270,10 @@
     (peek-versioned raw-path cas.vers asof.vers)
   ~?  dbg  %explorer-peek-done
   ?.  ?=([%ball *] dir-view)
+    ::  spelled as a fold and there is none: nothing to fall back to
+    ?:  slashed
+      ;<  ~  bind:m  (send-missing eyre-id raw-path args (wants-html req))
+      (pure:m ~)
     ::  Not a directory — try parent for file view
     ?~  raw-path
       ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[404 ~] `(as-octs:mimes:html 'Not found')])
@@ -258,6 +285,12 @@
     ;<  par-view=view:nexus  bind:m
       (peek-versioned parent ~ asof.vers)
     ?.  ?=([%ball *] par-view)
+      ::  a POST at a path that is not here is how a path comes to be:
+      ::  create-file / create-folder make their fold on the way. The
+      ::  handler reads nothing from the root for those; any other action
+      ::  fails on its own peek.
+      ?:  =('POST' method.request.req)
+        (handle-post eyre-id raw-path ~ *ball:tarball req)
       ;<  ~  bind:m  (send-missing eyre-id raw-path args (wants-html req))
       (pure:m ~)
     ?:  =('POST' method.request.req)
@@ -277,28 +310,98 @@
 ::  (as a rail), the source file of that neck's nexus, its fiber bang
 ::
 +$  kid-info  [neck=(unit rail:tarball) neck-url=(unit tape) bang=(unit tang)]
+::  +parse-mite: a media type as the editor sends it, "image/svg+xml" or
+::  "application/vnd.api+json", into a mite. NOT +sym per segment, which
+::  is letters, digits and hyphen: a media type's token charset has + and
+::  . in it too (RFC 6838), so every type carrying a + silently failed to
+::  parse and fell back to the mite the grub already had. An svg saved
+::  from the editor came back typeless, and the browser will not draw an
+::  untyped blob — which is how two desk icons shipped invisible.
+::
+++  parse-mite
+  |=  [txt=@t fallback=mite]
+  ^-  mite
+  =/  tok  (cook crip (plus ;~(pose low nud hep dot lus cab)))
+  (fall (rush txt ;~(pfix (punt fas) (more fas tok))) fallback)
 ::  +view-file: the grub a directory carries to declare its views: how the
-::  paths under it open in the explorer. {viewers, title, icon}: `viewers`
-::  is the url of an endpoint the app serves (asked per path, see
-::  browse.js viewerFor), `title` and `icon` the chrome of an explorer
-::  rooted at or under it. The explorer rooted anywhere finds the nearest
-::  view.json at or above its root (+find-view), nothing registers.
+::  paths under it open in the explorer. {rules, title, icon}: `rules` is
+::  an ordered table matched against the paths beneath it (see browse.js
+::  viewerFor), `title` and `icon` the chrome of an explorer rooted at or
+::  under it. Carrying the file is declaring; nothing registers — but only a
+::  nexus may declare, so the file is read at a nexus root and nowhere else.
 ++  view-file  %'view.json'
-::  +find-view: walk up from `dir` to the namespace root for the nearest
-::  directory carrying a view.json; its directory and contents, or ~.
-++  find-view
-  |=  dir=path
-  =/  m  (fiber:fiber:nexus ,(unit [at=path decl=json]))
-  ^-  form:m
+::  +find-views: every declaration governing `dir`, outermost first. The
+::  walk climbs from `dir` to `from` — the explorer's scope root, or the
+::  namespace root — collecting each directory that carries one. Rules
+::  concatenate in that order and the first match wins, so an outer
+::  declaration takes the paths it names and stays silent about the rest.
+++  find-views
+  |=  [from=path dir=path]
+  =/  m  (fiber:fiber:nexus ,(list [at=path decl=json]))
+  =|  out=(list [at=path decl=json])
   |-  ^-  form:m
   ;<  v=view:nexus  bind:m  (peek:io [%& %& dir view-file] `[/ %json])
-  ?:  &(?=([%file *] v) !(is-boom:tarball sang.v))
+  =/  cand=(unit json)
+    ?.  &(?=([%file *] v) !(is-boom:tarball sang.v))  ~
     =/  res  (mule |.(!<(json (need-vase:tarball sang.v))))
-    ?:  &(?=(%& -.res) ?=([%o *] p.res))  (pure:m `[dir p.res])
-    ?~  dir  (pure:m ~)
-    $(dir (snip `path`dir))
-  ?~  dir  (pure:m ~)
+    ?.  &(?=(%& -.res) ?=([%o *] p.res))  ~
+    `p.res
+  ::  only a nexus declares. A view.json anywhere else is a file that happens
+  ::  to be named that: a checked-out working tree holds every app's source,
+  ::  its declarations included, and browsing the source is not browsing the
+  ::  app. Asked only where one was found, so the walk stays one peek a level.
+  ;<  nexus=?  bind:m
+    =/  m  (fiber:fiber:nexus ,?)
+    ^-  form:m
+    ?~  cand  (pure:m %.n)
+    ;<  nv=view:nexus  bind:m  (peek-shallow:io [%& %| dir] ~)
+    %-  pure:m
+    ?.  ?=([%ball *] nv)  %.n
+    ?~(fil.ball.nv %.n ?=(^ neck.u.fil.ball.nv))
+  =.  out  ?:(|(?=(~ cand) !nexus) out [[dir u.cand] out])
+  ?:  |(=(dir from) ?=(~ dir))  (pure:m out)
   $(dir (snip `path`dir))
+::  +views-json: the declarations as the explorer reads them. The rule
+::  tables concatenate outermost-first, each rule stamped with the
+::  directory that declared it so a './' inside it is relative to its own
+::  declaration and not to whichever one happens to be nearest. `at`,
+::  `title` and `icon` are the chrome, from the nearest that names them.
+++  views-json
+  |=  decls=(list [at=path decl=json])
+  ^-  json
+  ?~  decls  [%o ~]
+  =/  rules=(list json)
+    %-  zing
+    %+  turn  `(list [at=path decl=json])`decls
+    |=  [at=path decl=json]
+    ^-  (list json)
+    ?.  ?=([%o *] decl)  ~
+    =/  rs=(unit json)  (~(get by p.decl) 'rules')
+    ?.  ?=([~ %a *] rs)  ~
+    %+  turn  p.u.rs
+    |=  r=json
+    ^-  json
+    ?.  ?=([%o *] r)  r
+    [%o (~(put by p.r) 'at' s+(crip (spud at)))]
+  =/  chrome
+    |=  key=@t
+    ^-  json
+    %+  roll  `(list [at=path decl=json])`decls
+    |=  [[at=path decl=json] got=json]
+    ^-  json
+    =/  v=(unit json)  ?.(?=([%o *] decl) ~ (~(get by p.decl) key))
+    ?:(&(?=([~ %s *] v) !=('' p.u.v)) u.v got)
+  ::  the chrome's own directory: the innermost declaration, the last one
+  ::  the walk collected
+  =/  near=path
+    %+  roll  `(list [at=path decl=json])`decls
+    |=([[at=path decl=json] got=path] at)
+  %-  pairs:enjs:format
+  :~  ['at' s+(crip (spud near))]
+      ['rules' a+rules]
+      ['title' (chrome 'title')]
+      ['icon' (chrome 'icon')]
+  ==
 ::  +pant-of: the directories from `from` (exclusive) down to `dir`
 ::  (inclusive), each with its neck: the path as the kernel's pant:nexus
 ::  spells it, so a view rule can switch on the nexuses along the way,
@@ -538,7 +641,11 @@
   =/  detach=(unit @t)  (jstr in 'detach')
   ?^  detach
     ?.  =(detach client-id)  ~
-    `(build spec ~ ops seq)
+    ::  a client leaving hands its last spec over with the detach: its
+    ::  write-back is debounced and the page is going, so this is the
+    ::  only chance the final move has to land. Absent, the stored one
+    ::  stands.
+    `(build (fall (jget in 'spec') spec) ~ ops seq)
   =/  op=(unit json)  (jget in 'op')
   ?^  op
     ?.  ?=([~ %o *] op)  ~
@@ -635,6 +742,58 @@
   =/  held=(unit @t)  (jstr (fall (jget p.r 'client') ~) 'id')
   ?:  &(?=(^ mine) !=(mine held))  (send-json eyre-id 409 p.r)
   (send-json eyre-id 200 p.r)
+::  +handle-views: the declarations governing many directories, answered
+::  together.
+::
+::  +find-views answers for one directory, and a workspace opens dozens at
+::  once — every pane, and every directory on the way down to what it
+::  shows. Asked one at a time that is dozens of round trips for work the
+::  ship does in a single event, and a browser holds only a handful of
+::  connections open at once, so most of each request's life is spent
+::  waiting for a free one rather than waiting for the ship.
+::
+::  POST {from, dirs:[path, ...]} -> {path: <the same json ?view=1 gives>}.
+::  Keyed by the spelling asked for, so a caller matches answers to
+::  questions without re-deriving anything.
+::
+++  handle-views
+  |=  [eyre-id=@ta req=inbound-request:eyre]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  =/  bad
+    |=  [code=@ud why=@t]
+    (send-json eyre-id code (pairs:enjs:format ~[['error' s+why]]))
+  ?.  =('POST' method.request.req)
+    (bad 405 'POST a {from, dirs} body')
+  =/  jon=(unit json)
+    ?~  body.request.req  ~
+    (de:json:html q.u.body.request.req)
+  ?.  ?=([~ %o *] jon)  (bad 400 'json object body required')
+  ::  the scope root the climb stops at, as ?from= names it for one dir
+  =/  from=path
+    =/  f=(unit @t)  (jstr u.jon 'from')
+    ?~(f / (fall (mole |.((stab u.f))) /))
+  =/  dirs=(list @t)
+    =/  d=(unit json)  (~(get by p.u.jon) 'dirs')
+    ?.  ?=([~ %a *] d)  ~
+    %+  murn  p.u.d
+    |=(j=json ?.(?=([%s *] j) ~ `p.j))
+  =|  acc=(list [@t json])
+  |-  ^-  form:m
+  ?~  dirs
+    (send-json eyre-id 200 [%o (malt acc)])
+  ::  a directory is spelled with its trailing slash and +stab does not
+  ::  take one; the single-directory route never meets this because the
+  ::  url parser has already split the slash off as `slashed`
+  =/  pax=path
+    =/  t=tape  (trip i.dirs)
+    =/  n=@ud  (lent t)
+    =/  bare=@t
+      ?:  (lte n 1)  i.dirs
+      ?.(=('/' (rear t)) i.dirs (crip (scag (dec n) t)))
+    (fall (mole |.((stab bare))) /)
+  ;<  decls=(list [at=path decl=json])  bind:m  (find-views from pax)
+  $(dirs t.dirs, acc [[i.dirs (views-json decls)] acc])
 ++  valid-session-name
   |=  n=@t
   ^-  ?
@@ -1197,6 +1356,7 @@
     ?:  is-dir
       [%| segs]
     ?~  segs  [%| /]
+    ?:  =('$' (rear segs))  [%& (snip `path`segs) '']
     [%& (snip `path`segs) (rear segs)]
   ?:(=(0 ups) &+lane |+[ups lane])
 ::  Handle GET requests
@@ -1217,15 +1377,14 @@
     ;<  ~  bind:m  (send-json eyre-id 200 (pairs:enjs:format ~[['pant' ?~(pant ~ (pant-json u.pant))]]))
     (pure:m ~)
   ?:  is-dir
-    ::  ?view=1: the view declaration that governs this directory: the
-    ::  nearest view.json at or above it, with the directory carrying it
+    ::  ?view=1: the declarations governing this directory, outermost
+    ::  first, climbing no higher than ?from= (the explorer's scope root)
     ?:  =(`'1' (get-key:kv:html-utils 'view' args))
-      ;<  found=(unit [at=path decl=json])  bind:m  (find-view tree-path)
-      =/  jon=json
-        ?~  found  [%o ~]
-        ?.  ?=([%o *] decl.u.found)  [%o ~]
-        [%o (~(put by p.decl.u.found) 'at' s+(crip (spud at.u.found)))]
-      ;<  ~  bind:m  (send-json eyre-id 200 jon)
+      =/  from=path
+        =/  f=(unit @t)  (get-key:kv:html-utils 'from' args)
+        ?~(f / (fall (mole |.((stab u.f))) /))
+      ;<  decls=(list [at=path decl=json])  bind:m  (find-views from tree-path)
+      ;<  ~  bind:m  (send-json eyre-id 200 (views-json decls))
       (pure:m ~)
     ?:  ?&(?=(^ download-param) =(u.download-param 'tar'))
       (serve-tarball eyre-id tree-path ball)
@@ -1249,7 +1408,7 @@
     ;<  now=@da  bind:m  get-time:io
     ~?  dbg  %explorer-get-conversions
     ;<  conversions=(map bars:tarball tube:clay)  bind:m
-      (get-blot-conversions-shallow:io ball)
+      (conversions-near tree-path (collect-blots-shallow:io ball))
     ~?  dbg  %explorer-get-conversions-done
     ::  ?list=1: the listing as JSON — the static browse app's feed (and
     ::  anyone else's). Non-html non-list requests for a dir get it too.
@@ -1411,7 +1570,9 @@
       ==
     ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[307 ~[['location' loc]]] ~])
     (pure:m ~)
-  ;<  =mime  bind:m  (sage-to-mime:io sage)
+  ::  the file's own directory, so its mark resolves from the namespace
+  ::  governing it and not just the kernel's
+  ;<  =mime  bind:m  (mime-near (snip `path`tree-path) sage)
   ::  ?info=1: the file as data. x-urb-jam is sage-to-mime's no-tube
   ::  fallback: the noun pretty-printed rides along as text, read-only.
   ::  Texty content the shell fetches itself via ?raw=1.
@@ -1608,15 +1769,23 @@
         =/  mt=(unit @t)  (get-key:kv:html-utils 'mite' args)
         ?~  mt  p.cur-mime
         ?:  =('' u.mt)  ~
-        (fall (rush u.mt ;~(pfix (punt fas) (more fas sym))) p.cur-mime)
+        (parse-mite u.mt p.cur-mime)
       ;<  ~  bind:m
         (over:io [%& %& fdir fnam] [[/ %mime] `mime`[new-mite (as-octs:mimes:html content)]])
       ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[200 ~] `ok])
       (pure:m ~)
+    ::  the mime the mark's grab sees carries the mite the editor sent,
+    ::  else the one the grub serves as: a mark may read the mite
+    ::  (an svg is not any xml), so it is not flattened to text/plain
+    ;<  cur-mime=mime  bind:m  (mime-near fdir (need-sage:tarball sang.cur))
+    =/  =mite
+      =/  mt=(unit @t)  (get-key:kv:html-utils 'mite' args)
+      ?~  mt  p.cur-mime
+      (parse-mite u.mt p.cur-mime)
     ;<  err=(unit tang)  bind:m
       %^    over-as-soft:io
           [%& %& fdir fnam]
-        [[/ %mime] `mime`[/text/plain (as-octs:mimes:html content)]]
+        [[/ %mime] `mime`[mite (as-octs:mimes:html content)]]
       p.sang.cur
     ?~  err
       ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[200 ~] `ok])
@@ -1680,6 +1849,10 @@
     =/  filename=@t  (fall (get-key:kv:html-utils 'filename' args) '')
     ?:  =('' filename)
       ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'Missing filename')])
+      (pure:m ~)
+    ::  $ spells the empty name in a path; it is not a name a grub may have
+    ?:  =('$' filename)
+      ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html '$ is not a name')])
       (pure:m ~)
     =/  blot-str=@t  (fall (get-key:kv:html-utils 'blot' args) '')
     =/  blt=(unit blot:tarball)
@@ -1946,7 +2119,7 @@
   ^-  form:m
   ;<  now=@da  bind:m  get-time:io
   ;<  conversions=(map bars:tarball tube:clay)  bind:m
-    (get-blot-conversions:io b)
+    (conversions-near tree-path (collect-blots:io b))
   =/  tar=tarball:tarball
     (~(make-tarball gen:tarball [now conversions]) tree-path b)
   =/  tar-data=octs  (encode-tarball:tarball tar)
@@ -2142,6 +2315,57 @@
     out   ?~(fil.t out [u.fil.t out])
   ==
 ::
+::  Mark resolution for the files being listed.
+::
+::  A sage is a mark identity and a value; it carries no record of where
+::  it came from, so +sage-to-mime:io resolves against root /code -- the
+::  right default for a caller with nothing better to go on. The explorer
+::  HAS something better: it knows the path it is rendering. Resolving
+::  from there is what the kernel does for a grub's own mark (+find-code-ns),
+::  and without it a desk's grub shows as a jam of its vase -- type graph
+::  and all, which is why an empty drafts map reads as megabytes.
+::
+++  tube-near
+  |=  [pax=path =bars:tarball]
+  =/  m  (fiber:fiber:nexus ,(unit tube:clay))
+  ^-  form:m
+  =/  cands=(list fold:tarball)  (code-candidates:tarball pax)
+  |-  ^-  form:m
+  ?~  cands  (pure:m ~)
+  ;<  tube=(unit tube:clay)  bind:m  (get-tube:io [%& %| i.cands] bars)
+  ?^  tube  (pure:m tube)
+  $(cands t.cands)
+::  +mime-near: a file's mime, its mark resolved from `pax`. Same
+::  jam fallback as +sage-to-mime:io when there is no tube or it fails.
+::
+++  mime-near
+  |=  [pax=path =sage:tarball]
+  =/  m  (fiber:fiber:nexus ,mime)
+  ^-  form:m
+  =/  jammed=mime  [/application/x-urb-jam (as-octs:mimes:html (jam q.sage))]
+  ?:  =([/ %mime] p.sage)  (pure:m !<(mime q.sage))
+  ;<  tube=(unit tube:clay)  bind:m  (tube-near pax [p.sage [/ %mime]])
+  ?~  tube  (pure:m jammed)
+  =/  res=(each vase tang)  (mule |.((u.tube q.sage)))
+  ?:  ?=(%| -.res)  (pure:m jammed)
+  =/  out=(each mime tang)  (mule |.(!<(mime p.res)))
+  ?:  ?=(%| -.out)  (pure:m jammed)
+  (pure:m p.out)
+::  +conversions-near: the blot->mime tubes for `blots`, resolved from
+::  `pax`, in the shape +make-tarball and the listing want
+::
+++  conversions-near
+  |=  [pax=path blots=(set blot:tarball)]
+  =/  m  (fiber:fiber:nexus ,(map bars:tarball tube:clay))
+  ^-  form:m
+  =/  blot-list=(list blot:tarball)  ~(tap in blots)
+  =/  conversions=(map bars:tarball tube:clay)  ~
+  |-  ^-  form:m
+  ?~  blot-list  (pure:m conversions)
+  =/  =bars:tarball  [i.blot-list [/ %mime]]
+  ;<  tube=(unit tube:clay)  bind:m  (tube-near pax bars)
+  =?  conversions  ?=(^ tube)  (~(put by conversions) bars u.tube)
+  $(blot-list t.blot-list)
 ++  listing-json
   |=  $:  pax=path
           b=ball:tarball

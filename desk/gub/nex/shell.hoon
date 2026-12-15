@@ -18,11 +18,12 @@
 /<  feather-icons  /lib/feather-icons.hoon
 /<  app-js         shell/ui/app.js
 /<  permit-summary-js  shell/ui/permit-summary.js
+/<  push-js        shell/ui/push.js
 /<  app-css        shell/ui/style.css
 /<  permits-html   shell/ui/permits.html
 /<  home-html      shell/ui/home.html
 ::  peers: the usergroups panes of the explorer mounted on /sys/ames
-/&  peers-js       shell/ui/peers.js
+/&  peers-panes-js  shell/ui/peers/panes.js
 ::  notifications: the service (lib/shell/notifications), its page at
 ::  /grubbery/inbox, and its tools nexus (push_notify)
 /<  notifications  /lib/shell/notifications.hoon
@@ -54,7 +55,7 @@
 /<  tile-cat       /lib/shell/tiles.hoon
 /<  uninstall      /lib/shell/uninstall.hoon
 ::  docket: parse a classic desk's desk.docket-0 into a launcher tile,
-::  read straight from the mounted clay mirror (no %docket agent).
+::  read straight from clay (no %docket agent).
 /<  dock           /lib/docket.hoon
 ::  branding: ship brand detection and Groundwire / Grubbery favicons
 /<  branding       /lib/shell/brand.hoon
@@ -64,7 +65,7 @@
 /&  tools-js       shell/ui/tools/app.js
 /&  tools-css      shell/ui/tools/style.css
 ::  the explorer panes for a tools nexus and one of its tools
-/&  tools-pane-js  shell/ui/tools/pane.js
+/&  tools-panes-js  shell/ui/tools/panes.js
 /&  tg-js          /lib/ui/tab-group.js
 /&  md-js          /lib/ui/modal-dialog.js
 =<  ^-  nexus:nexus
@@ -89,9 +90,11 @@
           [%fall %| /ui/requests empty-dir:loader]
           [%over %& [/ui %'app.js'] [[/ %mime] app-js]]
           [%over %& [/ui %'permit-summary.js'] [[/ %mime] permit-summary-js]]
+          [%over %& [/ui %'push.js'] [[/ %mime] push-js]]
           [%over %& [/ui %'style.css'] [[/ %mime] app-css]]
           [%over %& [/ui %'permits.html'] [[/ %mime] permits-html]]
-          [%over %& [/ui %'peers.js'] [[/ %mime] peers-js]]
+          [%fall %| /ui/peers empty-dir:loader]
+          [%over %& [/ui/peers %'panes.js'] [[/ %mime] peers-panes-js]]
           [%fall %| /ui/notifications empty-dir:loader]
           [%over %& [/ui/notifications %'index.html'] [[/ %mime] notif-html]]
           [%over %& [/ui/notifications %'app.js'] [[/ %mime] notif-js]]
@@ -109,7 +112,7 @@
           [%over %& [/ui/tools %'components.js'] [[/ %mime] kit-js]]
           [%over %& [/ui/tools %'style.css'] [[/ %mime] tools-css]]
           [%over %& [/ui/tools %'icon.svg'] [[/ %mime] tools-icon]]
-          [%over %& [/ui/tools %'pane.js'] [[/ %mime] tools-pane-js]]
+          [%over %& [/ui/tools %'panes.js'] [[/ %mime] tools-panes-js]]
           ::  usergroups.sig: the shell's ONE registry liaison. Registrant
           ::  prefixes nest-clobber (%how replaces every road under the
           ::  sender's prefix), so exactly one root-prefix fiber makes all
@@ -209,11 +212,8 @@
           [%fall %| /peers empty-dir:loader]
           ::  local tiles: the home page's own launcher entries, one subdir
           ::  /tiles/<name>/ holding tile.json (apps declare theirs in their
-          ::  own root's tile.json). %fall: seeded once with Landscape, then
-          ::  the user's, edited from the home page.
+          ::  own root's tile.json), edited from the home page.
           [%fall %| /tiles empty-dir:loader]
-          [%fall %| /tiles/landscape empty-dir:loader]
-          [%over %& [/tiles/landscape %'tile.json'] [[/ %json] landscape-tile]]
           ::  launcher.json: the launcher's own preferences, as an object of
           ::  named settings (flags, pinned tiles, tile order). Seeded empty;
           ::  +read-launcher supplies the defaults, so a setting nobody has
@@ -242,9 +242,13 @@
           [%fall %& [/contacts %'main.sig'] [[/ %sig] ~]]
           [%fall %| /contacts/profiles empty-dir:loader]
           [%fall %| /contacts/overlays empty-dir:loader]
+          ::  /contacts/share/<group>/profile.json: the profile we publish
+          ::  to that usergroup. The group derivation grants a peek per
+          ::  facet, so the weir is what publishes it.
+          [%fall %| /contacts/share empty-dir:loader]
           ::  /tools: the tools nexus the MCP endpoint serves (lib/shell/mcp):
           ::  the bundle over whatever tools were added at runtime. Its tile
-          ::  is a local one, like Landscape's.
+          ::  is a local one.
           [%over %| /tools (tools-bole:mcp ball tool-bundle)]
           [%fall %| /tiles/tools empty-dir:loader]
           [%over %& [/tiles/tools %'tile.json'] [[/ %json] tile:mcp]]
@@ -272,38 +276,26 @@
       ?+    rail  stay:m
           ::  ui/http.sig: every route the shell serves. The home page and
           ::  its API, the permissions page and its API, the peers panes,
-          ::  and the notifications inbox page.
+          ::  and the notifications inbox page. Also eyre's /, once the
+          ::  agent's %bind-root poke has handed it here.
           [[%ui ~] %'http.sig']
         ;<  ~  bind:m  (rise-wait:io prod "%shell http: failed")
-        ;<  ~  bind:m  (bind-http:io [~ /apps/grubbery])
-        ;<  ~  bind:m  (bind-http:io [~ /grubbery/tiles])
-        ;<  ~  bind:m  (bind-http:io [~ /grubbery/inbox])
-        ;<  ~  bind:m  (bind-http:io [~ /grubbery/contacts])
-        ;<  ~  bind:m  (bind-http:io [~ /grubbery/tools])
-        ::  dist: /grubbery/mcp is the old MCP endpoint, kept as an alias
-        ::  of /grubbery/tools; clients configured on the old path keep
-        ::  working. Same length, so the endpoint's suffix is the same.
-        ;<  ~  bind:m  (bind-http:io [~ /grubbery/mcp])
-        ;<  ~  bind:m  (bind-http:io [~ /grubbery/ball])
-        ;<  ~  bind:m  (bind-http:io [~ /grubbery/explorer])
+        ;<  ~  bind:m  bind-routes
         http-dispatch:io
           ::  explorer/sessions/<name>.json: a gmux workspace the ship keeps;
           ::  lib/shell/explorer runs the session's poke loop
           ::
           [[%explorer %sessions ~] @]
-        ;<  ~  bind:m  (rise-wait:io prod "%shell explorer session: failed, poke to restart")
         session-loop:explorer
           ::  notifications/main.sig: the bus's poke loop (register, notify,
           ::  ack, clear); lib/shell/notifications does the work
           ::
           [[%notifications ~] %'main.sig']
-        ;<  ~  bind:m  (rise-wait:io prod "%shell notifications: failed")
         serve:notifications
           ::  contacts/main.sig: the people record's poke loop (set, del,
           ::  profile); lib/shell/contacts does the work
           ::
           [[%contacts ~] %'main.sig']
-        ;<  ~  bind:m  (rise-wait:io prod "%shell contacts: failed")
         serve:contacts
           ::  usergroups.sig: register once, then hold every shell grant
           ::  current — the base /public grant on public.json plus the
@@ -313,12 +305,14 @@
           ::  the public group's weir changing (desk grants), or a poke.
           ::
           [~ %'usergroups.sig']
-        ;<  ~  bind:m  (rise-wait:io prod "%shell groups: failed")
         ;<  ~  bind:m  (carry-links rail)
         ;<  *  bind:m
           (keep:io /share (nex-road:io rail [%& /permit %'link.json']) ~)
         ;<  *  bind:m
           (keep:io /groups (nex-road:io rail [%& /permit %'groups.json']) ~)
+        ::  a facet published or dropped changes who may peek what
+        ;<  *  bind:m
+          (keep:io /facets (nex-road:io rail [%| /contacts/share]) ~)
         ::  the derived files themselves: a hand edit to a who.ships or a
         ::  how.weir is drift, and the next derive puts it back. No loop —
         ::  the derive writes only what differs, so its own writes are
@@ -344,7 +338,6 @@
           ::  from a request fiber or a tool under this shell.
           ::
           [~ %'groups.sig']
-        ;<  ~  bind:m  (rise-wait:io prod "%shell groups.sig: failed")
         ;<  here=rail:tarball  bind:m  get-here-abs:io
         |-
         ;<  [=from:fiber:nexus =sage:tarball]  bind:m  take-poke-from:io
@@ -357,7 +350,6 @@
           ::  them and refresh the caches if anything new appeared.
           ::
           [~ %'sweep.sig']
-        ;<  ~  bind:m  (rise-wait:io prod "%shell sweep: failed")
         ::  a sweep on every nexus reload too: a follower this version
         ::  adds (the desk share listener) must appear on a ship that
         ::  already has desks, not wait for the next poke
@@ -433,7 +425,6 @@
           ::  this loop.
           ::
           [~ %'peers.json']
-        ;<  ~  bind:m  (rise-wait:io prod "%shell peers: failed")
         |-
         ;<  =sage:tarball  bind:m  take-poke:io
         =/  cmd=json  (fall (mole |.(!<(json q.sage))) *json)
@@ -462,7 +453,6 @@
           ::  hearing the change.
           ::
           [[%sync @ ~] %'share.sig']
-        ;<  ~  bind:m  (rise-wait:io prod "%shell share-listener: failed")
         =/  desk=@ta  i.t.path.rail
         =/  road=road:tarball  [%& %& /apps/shell/desks/[desk] %'share.usergroups']
         ;<  *  bind:m  (keep:io /share road ~)
@@ -480,7 +470,6 @@
           ::  reconcile /sys/link and the asks. Holds no state, writes nothing.
           ::
           [[%sync *] @]
-        ;<  ~  bind:m  (rise-wait:io prod "%shell follow: failed")
         =/  ap=(unit path)  (app-path-of rail)
         ?~  ap  (pure:m ~)
         ;<  ~  bind:m  drop-stale-subs
@@ -527,7 +516,7 @@
             %+  put:io  (nex-road:io rail [%& /permit %'notified.json'])
             [[/ %json] [%o (~(del by notified) key)]]
           ;<  ~  bind:m  (build-links rail)
-          ;<  ~  bind:m  (build-asks rail)
+          ;<  ~  bind:m  (drop-ask rail u.ap)
           ;<  ~  bind:m  (build-share rail)
           (pure:m ~)
         ::  a real change to our app's declarations: notify if the ask is
@@ -538,7 +527,7 @@
         ;<  ~  bind:m
           (poke:io (nex-road:io rail [%& / %'usergroups.sig']) [[/ %json] [%o ~]])
         ;<  ~  bind:m  (build-links rail)
-        ;<  ~  bind:m  (build-asks rail)
+        ;<  ~  bind:m  (patch-ask rail u.ap)
         ;<  ~  bind:m  (build-aliases rail)
         ::  a name this app claims may be one another app was granted
         ::  against: their sand follows the registry
@@ -552,7 +541,6 @@
           ::  unreachable, only this fiber waits.
           ::
           [[%peers ~] @]
-        ;<  ~  bind:m  (rise-wait:io prod "%shell mirror: failed")
         =/  s=@t  (mirror-ship name.rail)
         ?~  (slaw %p s)  (pure:m ~)
         ::  only the shell's own place: a peer whose storefront is still
@@ -566,7 +554,6 @@
         $
           ::
           [[%ui %requests ~] @]
-        ;<  ~  bind:m  (rise-wait:io prod "%shell request: failed")
         =/  eyre-id=@ta  name.rail
         ;<  [src=@p req=inbound-request:eyre]  bind:m  (get-state-as:io ,[src=@p inbound-request:eyre])
         ;<  our=@p  bind:m  get-our:io
@@ -578,6 +565,20 @@
           =/  bod=octs  (as-octs:mimes:html ico)
           ;<  ~  bind:m
             (send-simple:http-res:io eyre-id [[200 ~[['content-type' 'image/svg+xml']]] `bod])
+          (pure:m ~)
+        ::  a url outside the shell's routes came in through eyre's /,
+        ::  which the agent's %bind-root poke gave us: / itself is the
+        ::  ship's front door and goes to the launcher, by way of the
+        ::  login page for a stranger; any other url is no one's
+        ?.  (shell-url url.request.req)
+          =/  url=@t  url.request.req
+          ?.  |(=('/' url) =('/?' (end [3 2] url)))
+            ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[404 ~] `(as-octs:mimes:html 'Not Found')])
+            (pure:m ~)
+          =/  to=@t
+            ?:  =(src our)  '/apps/grubbery'
+            '/~/login?redirect=/apps/grubbery'
+          ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[307 ['location' to]~] ~])
           (pure:m ~)
         ?.  =(src our)
           ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[403 ~] `(as-octs:mimes:html 'Forbidden')])
@@ -761,6 +762,27 @@
           ;<  ~  bind:m  (poke:io (nex-road:io rail [%& / %'peers.json']) [[/ %json] jon])
           ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[200 ~] `(as-octs:mimes:html 'ok')])
           (pure:m ~)
+        ::  POST /desks/refresh {ship}: read that peer's storefront again
+        ::  now, instead of waiting for them to change something. Pokes the
+        ::  mirror grub, whose fiber takes a poke as a refresh (see
+        ::  +take-pub-news); the fetch happens there, so an unreachable peer
+        ::  holds up nothing but its own mirror.
+        ?:  &(=('POST' method.request.req) ?=([%desks %refresh ~] suffix))
+          =/  jon=json
+            %+  fall  (de:json:html ?~(body.request.req '' q.u.body.request.req))
+            *json
+          =/  who=(unit @p)  (slaw %p (jstr jon 'ship'))
+          ?~  who
+            ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'ship required')])
+            (pure:m ~)
+          =/  mirror=road:tarball
+            [%& %& /apps/shell/peers (peer-file (scot %p u.who))]
+          ;<  err=(unit tang)  bind:m  (poke-soft:io mirror [[/ %json] [%o ~]])
+          ?^  err
+            ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[404 ~] `(as-octs:mimes:html 'no mirror for that ship')])
+            (pure:m ~)
+          ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[200 ~] `(as-octs:mimes:html 'ok')])
+          (pure:m ~)
         ::  POST /desks/add {name, code}: install a peer's shared desk as a
         ::  local cross-ship /desk. Make a trusted [/ %desk] wrapper (weir ~ —
         ::  it enforces via apply-bill), then poke its source.json with the
@@ -788,6 +810,11 @@
             (make:io [%& %| dir-path] &+`bole:tarball`[`[`[/ %desk] ~ %.n ~] ~])
           =/  source=json  (pairs:enjs:format ~[['code' s+code]])
           ;<  ~  bind:m  (poke:io [%& %& dir-path %'source.json'] [[/ %json] source])
+          ::  tell it where it is: a desk does not ask the kernel.
+          ::  A write, not a poke — where.json is inert, and a poke at a
+          ::  grub with no handler bangs it.
+          ;<  ~  bind:m
+            (put:io [%& %& dir-path %'where.json'] [[/ %json] s+(crip (spud dir-path))])
           ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[200 ~] `(as-octs:mimes:html 'created')])
           (pure:m ~)
         ::  POST /desks/share {name, add|remove: <group>}: publish a desk to
@@ -915,9 +942,12 @@
           =/  =mime  !<(mime (need-vase:tarball sang.u.icon-file))
           ;<  ~  bind:m  (send-simple:http-res:io eyre-id (mime-response:http-utils mime))
           (pure:m ~)
-        ::  static assets: the shell's javascript and stylesheet
+        ::  static assets: the shell's javascript and stylesheet. push.js is
+        ::  served from here and referenced absolutely by every shell page,
+        ::  because a device's subscription is per origin, not per page
         ?:  ?|  ?=([%'app.js' ~] suffix)
                 ?=([%'permit-summary.js' ~] suffix)
+                ?=([%'push.js' ~] suffix)
                 ?=([%'style.css' ~] suffix)
             ==
           =/  fname=@ta  ?>(?=([@ ~] suffix) i.suffix)
@@ -1053,6 +1083,14 @@
           ;<  ~  bind:m
             (send-simple:http-res:io eyre-id [[200 ~[['content-type' 'application/json']]] `bod])
           (pure:m ~)
+        ::  /apps/grubbery/launcher.json → the launcher's preferences, with
+        ::  the defaults filled in, so the page never has to know them.
+        ?:  ?=([%'launcher.json' ~] suffix)
+          ;<  prefs=json  bind:m  (read-launcher rail)
+          =/  bod=octs  (as-octs:mimes:html (en:json:html prefs))
+          ;<  ~  bind:m
+            (send-simple:http-res:io eyre-id [[200 ~[['content-type' 'application/json']]] `bod])
+          (pure:m ~)
         ::  /apps/grubbery/groups.json → the ship's usergroups (names).
         ?:  ?=([%'groups.json' ~] suffix)
           ;<  gv=view:nexus  bind:m
@@ -1091,26 +1129,10 @@
             (send-simple:http-res:io eyre-id [[200 ~[['content-type' 'image/svg+xml']]] `bod])
           (pure:m ~)
         ::  === peers: the explorer mounted on /sys/ames, with panes ===
-        ::  /apps/grubbery/peers.js → the panes (groups, group)
-        ?:  ?=([%'peers.js' ~] suffix)
-          =/  bod=octs  q.peers-js
-          ;<  ~  bind:m
-            (send-simple:http-res:io eyre-id [[200 ~[['content-type' 'application/javascript']]] `bod])
-          (pure:m ~)
         ::  /apps/grubbery/peers.json → every usergroup folded from its files
         ?:  ?=([%'peers.json' ~] suffix)
           ;<  groups=json  bind:m  (peers-groups rail)
           =/  bod=octs  (as-octs:mimes:html (en:json:html groups))
-          ;<  ~  bind:m
-            (send-simple:http-res:io eyre-id [[200 ~[['content-type' 'application/json']]] `bod])
-          (pure:m ~)
-        ::  /apps/grubbery/peers-viewer?path=&kind= → which pane a path under
-        ::  /sys/ames opens in (the explorer asks per tab; see +peers-viewer)
-        ?:  ?=([%'peers-viewer' ~] suffix)
-          =/  args=(map @t @t)  (malt args:(parse-url:http-utils url.request.req))
-          =/  pax=path  (fall (rush (fall (~(get by args) 'path') '') stap) /)
-          =/  pick=(unit json)  (peers-viewer pax =(`'dir' (~(get by args) 'kind')))
-          =/  bod=octs  (as-octs:mimes:html ?~(pick '' (en:json:html u.pick)))
           ;<  ~  bind:m
             (send-simple:http-res:io eyre-id [[200 ~[['content-type' 'application/json']]] `bod])
           (pure:m ~)
@@ -1131,20 +1153,39 @@
 ++  dbg  ^-(? |)
 ::  === peers: usergroups + ships as the explorer mounted on /sys/ames ===
 ::  The page is the explorer's browse page with one declaration injected:
-::  route /apps/grubbery/peers, root /sys/ames, and a viewer endpoint.
-::  +peers-viewer answers it: the usergroups directory opens in the groups
-::  pane, each <name>.grp directory in its group pane (peers.js). The
-::  panes read /peers.json and write through +peers-write; everything else
-::  (the ships listing, the raw who.ships / how.weir, delete) is the
-::  explorer's. A group /a/b is stored at /sys/ames/usergroups/a/b.grp.
+::  route /apps/grubbery/peers, root /sys/ames, and the two rules below.
+::  The usergroups directory opens in the groups pane, each <name>.grp
+::  directory in its group pane (peers.js). The panes read /peers.json and
+::  write through +peers-write; everything else (the ships listing, the
+::  raw who.ships / how.weir, delete) is the explorer's. A group /a/b is
+::  stored at /sys/ames/usergroups/a/b.grp, so the group rule matches any
+::  depth and hands the pane the stem with the .grp taken off.
 ++  peers-mount
   ^-  json
+  =/  pane
+    |=  [view=@t args=(list [@t json])]
+    ^-  json
+    %-  pairs:enjs:format
+    :~  ['view' s+view]
+        ['script' s+'/grubbery/ball/apps/shell/ui/peers/panes.js']
+        ['args' (pairs:enjs:format args)]
+    ==
   %-  pairs:enjs:format
   :~  ['route' s+'/apps/grubbery/peers']
       ['root' s+'/sys/ames']
       ['title' s+'peers']
       ['icon' s+'/apps/grubbery/icon.svg']
-      ['viewers' s+'/apps/grubbery/peers-viewer']
+      :-  'rules'
+      :-  %a
+      :~  %-  pairs:enjs:format
+          :~  ['match' s+'usergroups']  ['kind' s+'dir']
+              ['pane' (pane 'groups' ~)]
+          ==
+          %-  pairs:enjs:format
+          :~  ['match' s+'usergroups/**.grp']  ['kind' s+'dir']
+              ['pane' (pane 'group' ~[['group' s+'/{1}'] ['dir' s+'/{0}']])]
+          ==
+      ==
   ==
 ::  +serve-explorer-page: the explorer's browse page with a mount
 ::  declaration ahead of its scripts, the way a mounting app serves it.
@@ -1163,23 +1204,6 @@
   ;<  ~  bind:m
     (send-simple:http-res:io eyre-id [[200 ~[['content-type' 'text/html']]] `(as-octs:mimes:html (crip out))])
   (pure:m ~)
-::  +peers-viewer: the pane for a path relative to /sys/ames, dirs only
-++  peers-viewer
-  |=  [pax=path dir=?]
-  ^-  (unit json)
-  ?.  dir  ~
-  =/  script=json  s+'/apps/grubbery/peers.js'
-  ?:  =(/usergroups pax)
-    `(pairs:enjs:format ~[['view' s+'groups'] ['script' script] ['args' [%o ~]]])
-  ?.  ?=([%usergroups @ *] pax)  ~
-  =/  grp=(unit path)  (peers-group-of t.pax)
-  ?~  grp  ~
-  :-  ~
-  %-  pairs:enjs:format
-  :~  ['view' s+'group']
-      ['script' script]
-      ['args' (pairs:enjs:format ~[['group' s+(spat u.grp)] ['dir' s+(spat pax)]])]
-  ==
 ::  +peers-group-of: /a/b.grp -> `/a/b; a last segment without .grp is a
 ::  category directory, not a group
 ++  peers-group-of
@@ -1555,6 +1579,17 @@
     :^  grp  'shell'  ~
     :+  ~  ~
     (sy ~[`road:tarball`[%& %| (weld dpath /desk/code)] `road:tarball`[%& %& dpath %'version.json']])
+  ::  a facet of our own profile: the group it is published to may peek
+  ::  that one file, and nothing else under /contacts
+  ;<  facets=(list [grp=path prof=json])  bind:m
+    (facet-list:contacts (nex-road:io rail [%| /contacts/share]))
+  =/  from-facets=(list [grp=path by=@t members=(set @p) =weir:nexus])
+    %+  turn  facets
+    |=  [grp=path *]
+    ^-  [grp=path by=@t members=(set @p) =weir:nexus]
+    :^  grp  'shell'  ~
+    :+  ~  ~
+    (sy ~[`road:tarball`[%& %& (weld /apps/shell/contacts/share grp) %'profile.json']])
   ;<  approved=(map @t json)  bind:m  (read-approved rail)
   ;<  from-apps=(list [grp=path by=@t members=(set @p) =weir:nexus])  bind:m
     =/  m  (fiber:fiber:nexus ,(list [grp=path by=@t members=(set @p) =weir:nexus]))
@@ -1571,7 +1606,7 @@
     %+  weld
       (turn mine |=([grp=path members=(set @p) w=weir:nexus] [grp app.i.todo members w]))
     rest
-  (pure:m :(weld [base ~] from-names from-desks from-apps))
+  (pure:m :(weld [base ~] from-names from-desks from-facets from-apps))
 ::  +apply-groups: every group's who.ships and how.weir, rewritten whole
 ::  from the union of every contribution (+gather-groups). A group nobody
 ::  contributes to is culled; /public always stands.
@@ -1963,6 +1998,10 @@
   ;<  ~  bind:m
     ?.  follower  (pure:m ~)
     (poke:io [%& %& desk-dir %'source.json'] [[/ %json] (pairs:enjs:format ~[['code' s+code]])])
+  ::  tell it where it is: a desk does not ask the kernel. A write, not
+  ::  a poke — where.json is inert (see +desk-where in nex/desk.hoon)
+  ;<  ~  bind:m
+    (put:io [%& %& desk-dir %'where.json'] [[/ %json] s+(crip (spud desk-dir))])
   ::  4. LAST, and SOFT: ask for a fresh fetch, so "sync" still means "pull
   ::  latest" when the network cooperates. Soft because a nack here would
   ::  otherwise roll back steps 1-3 with it.
@@ -2456,6 +2495,34 @@
   :~  ['installed' b+?=(^ loc)]
       ['local' ?~(loc ~ s+u.loc)]
   ==
+::  +icon-data: a desk's icon as a data: url, from a shallow view of its
+::  code directory — the bytes, so the card carries its own picture and
+::  needs nothing from the ship it came from.
+::
+++  icon-data
+  |=  cv=view:nexus
+  ^-  json
+  ?.  ?=([%ball *] cv)  ~
+  =/  =lump:tarball  (fall fil.ball.cv *lump:tarball)
+  =/  got=(unit sang:tarball)
+    %-  ~(rep by contents.lump)
+    |=  [[n=@ta s=sang:tarball g=? b=(unit tang)] out=(unit sang:tarball)]
+    ?^  out  out
+    ?.  =("icon." (scag 5 (trip n)))  out
+    ?:  (is-boom:tarball s)  out
+    ?.  =([/ %mime] p.s)  out
+    `s
+  ?~  got  ~
+  =/  res=(each mime tang)  (mule |.(!<(mime (need-vase:tarball u.got))))
+  ?.  ?=(%& -.res)  ~
+  ::  a card is a listing entry, not a payload: an icon that is not small
+  ::  rides in every mirror of this desk, on every ship that lists it, so
+  ::  past a sane size it simply has no icon. 96k is roomy for the 256px
+  ::  png a desk ships and refuses the 2mb one nobody meant to publish.
+  ?:  (gth p.q.p.res 98.304)  ~
+  =/  typ=@t  (crip (zing (join "/" (turn p.p.res trip))))
+  =/  b64=@t  (~(en base64:mimes:html | |) [p.q.p.res q.q.p.res])
+  s+(rap 3 'data:' typ ';base64,' b64 ~)
 ::  +tile-of: title, info, color and icon file name from a shallow view
 ::  of a desk's code directory. The title falls back to `ename`.
 ::
@@ -2469,8 +2536,19 @@
     =/  tf  (~(get by cs) %'tile.json')
     ?~  tf  [%o ~]
     ?:  (is-boom:tarball sang.u.tf)  [%o ~]
+    ::  TWO spellings reach the same file. Our own /code builds it through
+    ::  the json mark; a DESK's /code lands the bytes it was given, so the
+    ::  same tile.json is a /mime grub there. Reading only the built one
+    ::  meant every desk-shipped tile — ours in the Suites tab, and every
+    ::  peer's in the install list — read as empty and fell back to the
+    ::  bare desk name.
     =/  r=(each json tang)
-      (mule |.(!<(json (need-vase:tarball sang.u.tf))))
+      ?:  =([/ %json] p.sang.u.tf)
+        (mule |.(!<(json (need-vase:tarball sang.u.tf))))
+      ?.  =([/ %mime] p.sang.u.tf)  [%| ~]
+      %-  mule
+      |.  =/  mim=mime  !<(mime (need-vase:tarball sang.u.tf))
+          (fall (de:json:html q.q.mim) `json`[%o ~])
     ?:(?=(%| -.r) [%o ~] p.r)
   =/  ic=(unit @ta)
     =/  ks=(list @ta)  ~(tap in ~(key by cs))
@@ -2482,25 +2560,14 @@
       (jstr tj 'info')
     (jstr tj 'color')
   ic
-::  +icon-name: an icon file name a peer's storefront entry gave us, kept
-::  only if it is one: a knot starting "icon.". It goes into a URL on
-::  this ship, so a peer must not be able to name some other path.
+::  +peer-app: one published desk as a card — tile metadata from the
+::  storefront entry when it carries any, the icon always as bytes.
 ::
-++  icon-name
-  |=  ic=(unit @t)
-  ^-  (unit @ta)
-  ?~  ic  ~
-  ?.  ((sane %ta) u.ic)  ~
-  ?.  =('icon.' (end [3 5] u.ic))  ~
-  `u.ic
-::  +peer-app: one published desk as a card — tile metadata and icon from
-::  the storefront entry, version from canonical file names.
-::
-::  A publisher on this version puts the tile fields in its storefront
-::  entry (+desk-entry), so a card costs one small version peek. An
-::  older publisher's entry lacks them, and only then is its whole code
-::  directory peeked for them: every file in it crossed the network and
-::  was validated, per card, per refresh (gwbtc/grubbery#118).
+::  A publisher on this version puts the tile fields AND the icon's bytes
+::  in its storefront entry (+desk-entry), so a card costs one small
+::  version peek. An older publisher's entry lacks them, and only then is
+::  its code directory peeked — shallow, once per card, never per file
+::  and never deep, which is what #118 was about.
 ::
 ++  peer-app
   |=  [s=@t entry=json]
@@ -2519,21 +2586,46 @@
       /apps/shell/desks/[`@ta`dir]
     `path`(scag (sub n 2) codepath)
   =/  base=path  (weld /sys/ames/ships/[s]/root desk-root)
-  ;<  [title=@t info=@t color=@t icon=(unit @ta)]  bind:m
-    =/  n  (fiber:fiber:nexus ,[@t @t @t (unit @ta)])
-    ?^  (jget entry 'title')
-      %-  pure:n
-      :^    (jstr entry 'title')
-          (jstr entry 'info')
-        (jstr entry 'color')
-      (icon-name (jget entry 'icon'))
-    ;<  cv=view:nexus  bind:n
-      (peek-shallow:io [%& %| (weld base /desk/code)] ~)
-    (pure:n (tile-of cv ename))
+  ::  the card's own tile, if it carries one. A TITLE ALONE IS NOT ONE:
+  ::  the publisher's +tile-of falls back to the desk name, so every card
+  ::  has a title and a card built before that desk shipped a tile.json —
+  ::  or by a kernel older than this enrichment — would never be looked at
+  ::  again. When nothing but the name is there we peek their /desk/code
+  ::  ourselves; publishing the desk is what granted us that road.
+  ::  what their card already says. A TITLE ALONE IS NOT A TILE: the
+  ::  publisher's +tile-of falls back to the desk name, so every card has
+  ::  one, and a card built before that desk shipped a tile.json — or by a
+  ::  kernel older than this — would never be looked at again.
+  =/  inline=(unit @t)
+    =/  ic  (jget entry 'icon')
+    ?~  ic  ~
+    ?.(=('data:' (end [3 5] u.ic)) ~ ic)
+  =/  told=?
+    ?&  ?=(^ (jget entry 'title'))
+        ?=(^ inline)
+        ?|(!=('' (jstr entry 'info')) !=('' (jstr entry 'color')))
+    ==
+  ::  only when it does not: ONE shallow look at their code directory,
+  ::  which is what #118 was about — never per file, never deep, and never
+  ::  at all against a publisher on this version, since the card it sends
+  ::  carries the tile and the icon's bytes.
+  ;<  cv=view:nexus  bind:m
+    ?:  told  (pure:(fiber:fiber:nexus ,view:nexus) [%none ~])
+    (peek-shallow:io [%& %| (weld base /desk/code)] ~)
+  =/  [title=@t info=@t color=@t]
+    ?:  told
+      [(jstr entry 'title') (jstr entry 'info') (jstr entry 'color')]
+    =/  got=[t=@t i=@t c=@t ic=(unit @ta)]  (tile-of cv ename)
+    ::  their ship unreachable, or a desk with no tile of its own: the
+    ::  card's name stands rather than being replaced by the slug
+    ?:  ?&(=('' i.got) =('' c.got) ?=(^ (jget entry 'title')))
+      [(jstr entry 'title') '' '']
+    [t.got i.got c.got]
   ;<  ver=(unit @t)  bind:m  (try-version base)
-  =/  icon-url=json
-    ?~  icon  ~
-    s+(crip "/grubbery/ball{(spud (weld base /desk/code))}/{(trip u.icon)}?raw=1")
+  ::  the icon as BYTES either way. A url is no use: every path to that
+  ::  file names a road on their ship, which an <img> on ours cannot
+  ::  follow and the ball route will not peek remotely.
+  =/  icon-url=json  ?^(inline s+u.inline (icon-data cv))
   ::  the peer-prefixed code road, which /desks/add writes into the new
   ::  desk's source.json. `source` doubles as the installed-check key
   ::  (matches installed-sources' source.json.code).
@@ -2756,6 +2848,12 @@
   :+  ~  q.state
   ?+  in  [%skip ~]
       ~  [%wait ~]
+      ::  a poke at the mirror grub is "fetch their storefront again, now".
+      ::  News is how it usually wakes, but news only comes when THEY
+      ::  change something — there is no way to ask otherwise, and a peer
+      ::  whose card is stale or whose ship was unreachable at the time
+      ::  stays wrong forever. /desks/refresh sends this.
+      [~ %poke * *]  [%done ~]
       [~ %news * *]
     ?:  =(/pub wire.u.in)  [%done ~]
     [%skip ~]
@@ -3134,8 +3232,6 @@
   =/  =rail:tarball  [(flop t.fp) i.fp]
   ?:(=(0 ups) `[%& %& rail] `[%| ups %& rail])
 ::
-::  +refresh-mirror: pull the peer's public.json into this mirror grub
-::
 ::  +refresh-mirror-coalesced: refresh, then once more if storefront news
 ::  came in meanwhile. News during a refresh is taken, not skipped: a
 ::  skipped news woke a whole refresh of its own later, so a burst of
@@ -3158,6 +3254,8 @@
   ?.  ?=([~ %news * *] in.input)  ~
   ?.  |(=(/pub wire.u.in.input) =(/pub-legacy wire.u.in.input))  ~
   `~
+::
+::  +refresh-mirror: pull the peer's public.json into this mirror grub
 ::
 ++  refresh-mirror
   |=  s=@t
@@ -3195,19 +3293,43 @@
       ::  is the source of truth, so a hand edit would just revert on load.
       own=?
   ==
-::
-::  the seed local tile
-++  landscape-tile
-  ^-  json
-  %-  pairs:enjs:format
-  :~  title+s+'Landscape'
-      info+s+'Tlon'
-      color+s+'#1a1a1a'
-      href+s+'/apps/landscape'
-      image+s+'https://upload.wikimedia.org/wikipedia/commons/thumb/f/fe/Urbit_Logo.svg/3840px-Urbit_Logo.svg.png'
-      kind+s+'utility'
-      own+b+&
+::  +shell-routes: the url prefixes ui/http.sig binds
+++  shell-routes
+  ^-  (list path)
+  :~  /apps/grubbery
+      /grubbery/tiles
+      /grubbery/inbox
+      /grubbery/contacts
+      /grubbery/tools
+      ::  dist: /grubbery/mcp is the old MCP endpoint, kept as an alias
+      ::  of /grubbery/tools; clients configured on the old path keep
+      ::  working. Same length, so the endpoint's suffix is the same.
+      /grubbery/mcp
+      /grubbery/ball
+      /grubbery/explorer
   ==
+::  +bind-routes: bind every one of +shell-routes to the calling grub
+++  bind-routes
+  =/  m  (fiber:fiber:nexus ,~)
+  =/  routes=(list path)  shell-routes
+  |-  ^-  form:m
+  ?~  routes  (pure:m ~)
+  ;<  ~  bind:m  (bind-http:io [~ i.routes])
+  $(routes t.routes)
+::  +shell-url: whether .url falls under one of +shell-routes. read off
+::  the raw text, since +parse-url gives up on a trailing slash and
+::  answers / for it
+++  shell-url
+  |=  url=@t
+  ^-  ?
+  =/  u=tape  (trip url)
+  %+  lien  shell-routes
+  |=  pre=path
+  =/  p=tape  (trip (spat pre))
+  ?.  =(p (scag (lent p) u))  |
+  =/  rest=tape  (slag (lent p) u)
+  |(?=(~ rest) =('/' i.rest) =('?' i.rest))
+::
 ++  contacts-tile
   ^-  json
   %-  pairs:enjs:format
@@ -3241,9 +3363,15 @@
       kind+s+'utility'
       own+b+&
   ==
-::  each local tile is its own subdir /tiles/<name>/ holding tile.json
-::  (and optionally icon.svg); the tile's name is the subdir name. They
-::  live in the shell's own root.
+::  each local tile is its own subdir /tiles/<name>/ holding tile.json; the
+::  tile's name is the subdir name. They live in the shell's own root.
+::
+::  TODO: a tile's picture is whatever url its tile.json names. An icon file
+::  in the subdir beside it is not found, so a tile that ships its own icon
+::  has to spell out the ball url to reach it. +read-app-tiles already does
+::  the finding for an app root — the same sweep for an icon.* here, with
+::  /grubbery/tiles/icon widened past /apps, would let a pinned tile carry
+::  its picture instead of addressing it.
 ++  read-local-tiles
   =/  m  (fiber:fiber:nexus ,(list tile))
   ^-  form:m
@@ -3807,7 +3935,11 @@
       ['title' s+title]
       ['info' s+info]
       ['color' s+color]
-      ['icon' ?~(icon ~ s+u.icon)]
+      ::  the icon as bytes, not a file name: a name is only useful to
+      ::  someone who can read our code directory, and a peer drawing this
+      ::  card cannot. Costs nothing here — the view is already in hand
+      ::  — and saves the reader a peek per card (gwbtc/grubbery#118).
+      ['icon' (icon-data cv)]
   ==
 ::
 ::  +lanes-dead: does every lane of a /sys/link name point at nothing? A
@@ -3985,8 +4117,11 @@
 ::  +build-asks: materialize the pending-asks view into /permit/asks.json so
 ::  the UI fetches a ready grub instead of re-running read-app-weirs +
 ::  alias-menu marking on every request. Same diff-then-write discipline as
-::  build-links. Kept fresh by the followers and by
-::  do-suppress (hidden changes affect the @name resolution marking).
+::  build-links. This is the WHOLE-array build and costs a peek or two
+::  per installed app, so only single-shot callers belong here: the
+::  /sync coordinator, and do-suppress (a hidden change affects the
+::  @name resolution marking on every row). A follower refreshing one
+::  app goes through +patch-ask.
 ::
 ++  build-asks
   |=  rail=rail:tarball
@@ -3996,18 +4131,80 @@
   ;<  menus=json       bind:m  (build-alias-menus rail hidden %.n)
   ;<  asks=(list json)  bind:m  read-app-weirs
   =/  marked=(list json)  (turn asks |=(a=json (mark-unresolved a menus)))
-  =/  want=json  [%a marked]
-  ;<  cur=view:nexus  bind:m
-    (peek:io (nex-road:io rail [%& /cache %'asks.json']) `[/ %json])
-  =/  have=(unit json)
-    ?.  ?=([%file *] cur)  ~
-    (mole |.(!<(json (need-vase:tarball sang.cur))))
   ::  a %boot entry's apps are answered on the same scan that found them,
   ::  so the page never shows them pending and then grants them out from
   ::  under it
   ;<  ~  bind:m  (auto-consent rail marked)
-  ?:  =(`want have)  (pure:m ~)
-  (put:io (nex-road:io rail [%& /cache %'asks.json']) [[/ %json] want])
+  (write-asks rail marked)
+::  +read-asks / +write-asks: the pending-asks view, read and written in
+::  one place. Every writer goes through +write-asks so the array is
+::  always sorted by app: a patch must not be able to reorder what a full
+::  build produced, or the two would overwrite each other forever and
+::  every no-op would read as a change.
+::
+++  read-asks
+  |=  rail=rail:tarball
+  =/  m  (fiber:fiber:nexus ,(list json))
+  ^-  form:m
+  ;<  cur=view:nexus  bind:m
+    (peek:io (nex-road:io rail [%& /cache %'asks.json']) `[/ %json])
+  ?.  ?=([%file *] cur)  (pure:m ~)
+  =/  jon=(unit json)  (mole |.(!<(json (need-vase:tarball sang.cur))))
+  ?.  ?=([~ %a *] jon)  (pure:m ~)
+  (pure:m p.u.jon)
+::
+++  write-asks
+  |=  [rail=rail:tarball rows=(list json)]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  =/  want=(list json)
+    %+  sort  rows
+    |=([a=json b=json] (aor (fall (jget a 'app') '') (fall (jget b 'app') '')))
+  ;<  have=(list json)  bind:m  (read-asks rail)
+  ?:  =(want have)  (pure:m ~)
+  (put:io (nex-road:io rail [%& /cache %'asks.json']) [[/ %json] [%a want]])
+::  +patch-ask: refresh ONE app's row. A follower knows which app it
+::  follows, so it has no reason to re-read every other app's weir the
+::  way +build-asks does. Flat in the number installed: aliases.json and
+::  hidden.json are already materialized, so this is a handful of peeks.
+::
+++  patch-ask
+  |=  [rail=rail:tarball root=path]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  hidden=json      bind:m  (read-hidden rail)
+  ;<  menus=json       bind:m  (build-alias-menus rail hidden %.n)
+  ::  a dormant root has a follower but is no ask -- same rule the full
+  ::  build uses, so the two cannot disagree about this row. Dormant
+  ::  means no row, which REMOVES one if it is somehow there.
+  ;<  roots=(list path)  bind:m  app-roots
+  ;<  one=(unit json)  bind:m
+    ?:  (dormant-root root roots)
+      (pure:(fiber:fiber:nexus ,(unit json)) ~)
+    (read-app-weir root)
+  ;<  cur=(list json)  bind:m  (read-asks rail)
+  =/  ap=@t  (crip (spud root))
+  =/  others=(list json)
+    (skip cur |=(a=json =(ap (fall (jget a 'app') ''))))
+  =/  row=(unit json)  ?~(one ~ `(mark-unresolved u.one menus))
+  ::  answered on the same pass that found it, exactly as a full build
+  ::  does -- so a %boot app never shows as pending and is then granted
+  ::  out from under the page
+  ;<  ~  bind:m
+    ?~  row  (pure:(fiber:fiber:nexus ,~) ~)
+    (auto-consent rail ~[u.row])
+  (write-asks rail ?~(row others (snoc others u.row)))
+::  +drop-ask: forget ONE app's row. The uninstall counterpart of
+::  +patch-ask: the follower whose app is gone knows its own key, and
+::  removing it needs no reading of anybody else's.
+::
+++  drop-ask
+  |=  [rail=rail:tarball root=path]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  =/  ap=@t  (crip (spud root))
+  ;<  cur=(list json)  bind:m  (read-asks rail)
+  (write-asks rail (skip cur |=(a=json =(ap (fall (jget a 'app') '')))))
 ::  +auto-consent: grant, once, the asks of apps under a %boot stock entry.
 ::  Only an app with no approved entry at all is touched: a grant the user
 ::  has since narrowed, frozen or dropped stands, and a later change to
@@ -4066,29 +4263,48 @@
   ::  code left the ball, its data was carried, and it keeps its weir.json.
   ::  It is not an ask anyone can act on, and listing it puts a permanent
   ::  "pending" on every ship that ever migrated an app. Skip it.
-  =/  leaves=(list @ta)
-    %+  murn  roots
-    |=  p=path
-    ^-  (unit @ta)
-    ?.  ?=([%apps @ta %desks @ta %desk %data @ta ~] p)  ~
-    `i.t.t.t.t.t.t.p
-  =.  roots
-    %+  skip  roots
-    |=  p=path
-    ^-  ?
-    ?.  ?=([%apps @ta ~] p)  |
-    =/  leaf=@ta  i.t.p
-    (lien leaves |=(l=@ta =(l leaf)))
+  =/  all=(list path)  roots
+  =.  roots  (skip roots |=(p=path (dormant-root p all)))
   =|  acc=(list json)
   |-  ^-  form:m
   ?~  roots  (pure:m (flop acc))
-  =/  root=path  i.roots
+  ;<  one=(unit json)  bind:m  (read-app-weir i.roots)
+  ?~  one  $(roots t.roots)
+  $(roots t.roots, acc [u.one acc])
+::  +dormant-root: is this /apps/X the shadow of an app whose code moved
+::  into a desk? Its code left the ball, its data was carried, and it kept
+::  its weir.json -- it is nobody's ask any more, and listing it puts a
+::  permanent "pending" on every ship that ever migrated an app.
+::
+::    Shared on purpose. +read-app-weirs skips these and +spawn-followers
+::    does NOT, so a dormant root HAS a follower: if that follower's
+::    +patch-ask used a different rule, it would write a row the next full
+::    build removes, and the two would overwrite each other forever.
+::
+++  dormant-root
+  |=  [root=path roots=(list path)]
+  ^-  ?
+  ?.  ?=([%apps @ta ~] root)  %.n
+  =/  leaf=@ta  i.t.root
+  %+  lien  roots
+  |=  p=path
+  ^-  ?
+  ?.  ?=([%apps @ta %desks @ta %desk %data @ta ~] p)  %.n
+  =(leaf i.t.t.t.t.t.t.p)
+::  +read-app-weir: ONE app's declared ask -- the body +read-app-weirs
+::  runs per root, factored out so a follower can refresh its own entry
+::  without the scan. See +patch-ask.
+::
+++  read-app-weir
+  |=  root=path
+  =/  m  (fiber:fiber:nexus ,(unit json))
+  ^-  form:m
   ;<  wv=view:nexus  bind:m
     (peek:io [%& %& [root %'weir.json']] `[/ %json])
-  ?.  ?=([%file *] wv)  $(roots t.roots)
+  ?.  ?=([%file *] wv)  (pure:m ~)
   =/  jon=(unit json)  (mole |.(!<(json (need-vase:tarball sang.wv))))
-  ?~  jon  $(roots t.roots)
-  ?.  ?=(%o -.u.jon)  $(roots t.roots)
+  ?~  jon  (pure:m ~)
+  ?.  ?=(%o -.u.jon)  (pure:m ~)
   ::  the app id IS its nexus-root path (disambiguates two nexuses of the
   ::  same name in different desks); path is the same.
   =/  ap=@t  (crip (spud root))
@@ -4109,7 +4325,7 @@
         ::  slash) it runs groups under
         ['groups' groups]
     ==
-  $(roots t.roots, acc [ask acc])
+  (pure:m `ask)
 ::  +read-app-group-keys: the usergroups an app asks for — the top-level
 ::  keys of the groups.json at its root. The contents are the app's
 ::  facts about them, read at derivation within the keys approved.
@@ -4638,26 +4854,6 @@
   =/  n=@ud  (lent hx)
   =/  pad=tape  ?:((gte n 6) hx (weld (reap (sub 6 n) '0') hx))
   (crip (weld "#" pad))
-::  +docket-of: parse a mirrored desk.docket-0 grub (held as mime source
-::  text) into a docket. Muled: a malformed or hostile docket source must
-::  not bang the tile build -- it just drops that desk.
-++  docket-of
-  |=  =sang:tarball
-  ^-  (unit docket:dock)
-  ::  the clay mirror reads each file typed (.^ %cr), so desk.docket-0
-  ::  usually lands as a parsed docket-0 grub -- read it straight. Fall
-  ::  back to parsing mime source for a mirror that kept it raw. Both
-  ::  muled: a bad docket drops its desk, never bangs the build.
-  =/  direct=(each docket:dock tang)
-    (mule |.(!<(docket:dock (need-vase:tarball sang))))
-  ?:  ?=(%& -.direct)  `p.direct
-  =/  parsed=(each (unit docket:dock) tang)
-    %-  mule
-    |.  ^-  (unit docket:dock)
-    =/  mim=mime  !<(mime (need-vase:tarball sang))
-    %-  from-clauses:mime:dock
-    !<((list clause:dock) (slap !>(~) (ream q.q.mim)))
-  ?:(?=(%& -.parsed) p.parsed ~)
 ::  +docket-tile: a classic app's docket as a launcher tile. The href is
 ::  /apps/<base>/ for a globbed app, or the %site path verbatim; known
 ::  infrastructure desks (Trunk, Gevolut, Nebula, Terminal, etc.) route
@@ -4673,26 +4869,30 @@
     ==
   =/  kind=@t  (normalize-kind:tile-cat dk 'app')
   [dk title.docket info.docket (color-hex color.docket) img url kind %.n]
-::  +read-docket-tiles: a tile for every mounted clay desk that ships a
-::  desk.docket-0. The desks are mirrored under /sys/clay/desks by the
-::  mount-all sync; grubbery and the kernel desks carry no app docket.
+::  +read-docket-tiles: a tile for every desk that ships a desk.docket-0,
+::  read straight from clay over the /sys/scry service. no desk is
+::  mirrored for this: a whole-desk mirror of every desk ran a pill
+::  boot out of loom (see +sync-clay), and a docket is one small file.
+::  the kernel desks and grubbery's own carry no app docket
 ++  read-docket-tiles
   =/  m  (fiber:fiber:nexus ,(list tile))
   ^-  form:m
-  ;<  =view:nexus  bind:m  (peek-shallow:io [%& %| /sys/clay/desks] ~)
-  ?.  ?=([%ball *] view)  (pure:m ~)
-  =/  desks=(list @ta)  ~(tap in ~(key by dir.ball.view))
+  ;<  raw=*  bind:m  (typed-scry:io * %noun /cd/base)
+  =/  desks=(list desk)
+    =/  got=(each (set desk) tang)  (mule |.(;;((set desk) raw)))
+    ?:(?=(%| -.got) ~ ~(tap in p.got))
   =|  acc=(list tile)
   |-  ^-  form:m
   ?~  desks  (pure:m (flop acc))
-  =/  dk=@ta  i.desks
+  =/  dk=desk  i.desks
   ?:  ?=(?(%grubbery %base %kids) dk)  $(desks t.desks)
-  ;<  dv=view:nexus  bind:m
-    (peek:io [%& %& /sys/clay/desks/[dk] %'desk.docket-0'] ~)
-  ?.  ?=([%file *] dv)  $(desks t.desks)
-  =/  doc=(unit docket:dock)  (docket-of sang.dv)
-  ?~  doc  $(desks t.desks)
-  $(desks t.desks, acc [(docket-tile dk u.doc) acc])
+  ;<  has=?  bind:m  (clay-exists:io dk /desk/docket-0)
+  ?.  has  $(desks t.desks)
+  ::  a docket that does not clam drops its desk, never the build
+  ;<  doc=*  bind:m  (typed-scry:io * %noun /cx/[dk]/desk/docket-0)
+  =/  got=(each docket:dock tang)  (mule |.(;;(docket:dock doc)))
+  ?:  ?=(%| -.got)  $(desks t.desks)
+  $(desks t.desks, acc [(docket-tile dk p.got) acc])
 ::
 ++  read-all-tiles
   =/  m  (fiber:fiber:nexus ,(list [tile root=(unit path) docket=?]))
@@ -4741,6 +4941,10 @@
     ^-  (unit [tile (unit path) ?])
     ?:  |((~(has in local-names) name.t) (~(has in app-names) name.t))  ~
     `[t *(unit path) %.y]
+  ::  Landscape is never on the grid, though /apps/landscape still answers
+  ::  anyone who types it. this drops both the %landscape desk's docket
+  ::  tile and the local tile that shells before this one seeded
+  =.  merged  (skip merged |=([t=tile *] =(%landscape name.t)))
   (pure:m (sort merged |=([a=[tile *] b=[tile *]] (aor name.-.a name.-.b))))
 ::
 ++  tiles-to-json

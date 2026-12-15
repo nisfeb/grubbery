@@ -261,6 +261,106 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         document.getElementById('prof-ship').textContent = 'could not read';
       });
   }
+  // the person icon: who you are on this ship — the @p, the name you publish,
+  // and the groups your profile goes to. A facet is per usergroup, so there is
+  // no single "my profile"; the page is where you edit each one.
+  var meShip = '';
+  function openMe(e) {
+    if (e) e.preventDefault();
+    document.getElementById('me-backdrop').classList.add('open');
+    document.getElementById('me-saved').textContent = '';
+    fetch('/apps/grubbery/profile.json')
+      .then(function(r) { return r.json(); })
+      .then(function(p) { meShip = (p && p.ship) || 'unknown'; meShipShow(); })
+      .catch(function() { meShip = 'could not read'; meShipShow(); });
+    fetch('/grubbery/contacts/api/facets')
+      .then(function(r) { return r.json(); })
+      .catch(function() { return {}; })
+      .then(function(f) { meRender(f || {}); });
+  }
+  // the /public facet is editable here: it is the one every ship can read,
+  // so it is the profile that wants to be one click from the launcher. The
+  // narrower facets are a page's worth of work and live in contacts.
+  function meRender(facets) {
+    var pub = facets['/public'] || {};
+    var form = document.getElementById('me-form');
+    form.innerHTML = '';
+    // the ship is the first thing a profile says, and the one line of it you
+    // cannot edit: it reads as a field, it just isn't yours to type
+    var sl = document.createElement('label'); sl.textContent = 'ship';
+    var sb = document.createElement('button');
+    sb.id = 'me-ship'; sb.className = 'me-shipline'; sb.type = 'button';
+    sb.title = 'copy'; sb.onclick = copyMeShip;
+    sb.textContent = meShip || '…';
+    form.appendChild(sl); form.appendChild(sb);
+    var keys = Object.keys(pub);
+    // nickname, not name: the wallet's contact picker reads this field,
+    // and the two have to agree about what a person is called
+    if (keys.indexOf('nickname') < 0) keys.unshift('nickname');
+    keys.forEach(function(k) {
+      var l = document.createElement('label'); l.textContent = k;
+      var i = document.createElement('input'); i.value = pub[k] == null ? '' : String(pub[k]);
+      i.setAttribute('data-key', k);
+      form.appendChild(l); form.appendChild(i);
+    });
+    var nk = document.createElement('input'); nk.id = 'me-newk'; nk.placeholder = 'field';
+    var nv = document.createElement('input'); nv.id = 'me-newv'; nv.placeholder = 'value';
+    form.appendChild(nk); form.appendChild(nv);
+    document.getElementById('me-saved').textContent = '';
+
+    var others = Object.keys(facets).filter(function(g) { return g !== '/public'; }).sort();
+    document.getElementById('me-facets').innerHTML = others.length
+      ? others.map(function(g) {
+          var n = Object.keys(facets[g] || {}).length;
+          return '<div class="me-facet"><span class="me-group">' + escP(g) + '</span>' +
+            '<span class="me-fields">' + n + (n === 1 ? ' field' : ' fields') + '</span></div>';
+        }).join('')
+      : '<div class="me-none">only /public so far — narrower facets are set up in contacts</div>';
+  }
+  function saveMe() {
+    var out = {};
+    Array.prototype.forEach.call(document.querySelectorAll('#me-form input[data-key]'), function(i) {
+      var v = i.value.trim();
+      if (v !== '') out[i.getAttribute('data-key')] = v;
+    });
+    var k = document.getElementById('me-newk').value.trim();
+    var v = document.getElementById('me-newv').value;
+    if (k) out[k] = v;
+    var say = function(t) { document.getElementById('me-saved').textContent = t; };
+    say('saving…');
+    fetch(API + '/poke/apps/shell/contacts/main.sig?blot=/json', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'facet', group: '/public', profile: out })
+    }).then(function(r) {
+      if (!r.ok) { say('not saved (' + r.status + ')'); return; }
+      say('saved');
+      setTimeout(function() {
+        fetch('/grubbery/contacts/api/facets')
+          .then(function(x) { return x.json(); })
+          .catch(function() { return {}; })
+          .then(function(f) { meRender(f || {}); say('saved'); });
+      }, 400);
+    }).catch(function() { say('not saved'); });
+  }
+  function closeMe(e) {
+    if (e.target === document.getElementById('me-backdrop')) closeMeNow();
+  }
+  function closeMeNow() {
+    document.getElementById('me-backdrop').classList.remove('open');
+  }
+  // the ship row is drawn by meRender, the @p arrives from its own fetch:
+  // whichever lands second fills it in
+  function meShipShow() {
+    var el = document.getElementById('me-ship');
+    if (el) el.textContent = meShip || '…';
+  }
+  function copyMeShip() {
+    if (!meShip) return;
+    var say = function(t) { document.getElementById('me-saved').textContent = t; };
+    if (navigator.clipboard) navigator.clipboard.writeText(meShip).then(function() { say('copied'); }, function() { say('could not copy'); });
+    else say('could not copy');
+  }
   function closeProfile(e) {
     if (e.target === document.getElementById('profile-backdrop')) closeProfileNow();
   }
@@ -294,7 +394,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     document.getElementById('set-menu').style.display = 'none';
     document.getElementById('set-window').style.display = '';
     document.getElementById('set-back').style.display = '';
-    document.getElementById('set-title').textContent = 'Update Window';
+    document.getElementById('set-title').textContent = 'Software Update Window';
     document.getElementById('win-msg').textContent = '';
     var here = hereOffset();
     fetch('/apps/grubbery/update-window')
@@ -2279,7 +2379,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var word = name.replace(/\.desk$/, '');
     var msg = 'CAREFUL: this removes the whole desk "' + word + '" and every app it ships. '
       + 'All their data is permanently deleted. Type "' + word + '" to confirm:';
-    if (prompt(msg) !== word) return;
+    dialog(msg, { input: true, ok: 'Remove', danger: true }).then(function(typed) {
+    if ((typed || '').trim() !== word) return;
     btn.disabled = true; btn.textContent = 'removing…';
     fetch('/grubbery/tiles/uninstall', {
       method: 'POST',
@@ -2293,11 +2394,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         return r.text().then(function(t) {
           btn.disabled = false;
           btn.textContent = 'remove';
-          alert('remove failed (' + r.status + '): ' + (t || 'no reason given'));
+          dialog('remove failed (' + r.status + '): ' + (t || 'no reason given'), { notice: true });
         });
       }
       setTimeout(loadDesks, 800);
       setTimeout(loadTiles, 1000);
+    });
     });
   }
   function syncOne(btn) {
@@ -2310,7 +2412,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     })
       .then(function() { loadStock(); })
       .catch(function(e) {
-        alert('sync failed: ' + String((e && e.message) || e));
+        dialog('sync failed: ' + String((e && e.message) || e), { notice: true });
         btn.disabled = false; btn.textContent = orig;
       });
   }
@@ -2320,7 +2422,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}'
     })
       .then(function() { loadStock(); })
-      .catch(function(e) { alert('install failed: ' + String((e && e.message) || e)); })
+      .catch(function(e) { dialog('install failed: ' + String((e && e.message) || e), { notice: true }); })
       .then(function() { if (btn) { btn.disabled = false; btn.textContent = 'Install all'; } });
   }
   // the typed source: any spelling the desk nexus takes. The name and
@@ -2396,14 +2498,16 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     peerPost('add', body)
       .then(function(r) {
         if (r.status === 409) {
-          var alt = prompt('A desk named "' + (name || a.name) + '" already exists here. Install under a different name:');
-          if (alt && alt.trim()) { installPeerApp(a, btn, alt.trim()); return; }
-          say('Get', true);
+          dialog('A desk named "' + (name || a.name) + '" already exists here. Install under a different name:', { input: true, ok: 'Install' })
+            .then(function(alt) {
+              if (alt && alt.trim()) { installPeerApp(a, btn, alt.trim()); return; }
+              say('Get', true);
+            });
           return;
         }
         if (!r.ok) {
           say('failed', true);
-          if (!btn) alert('install failed: ' + r.status);
+          if (!btn) dialog('install failed: ' + r.status, { notice: true });
           return;
         }
         say('installed', false);
@@ -2480,15 +2584,39 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     };
   }
   function uninstallPeerApp(a, btn) {
-    var word = prompt('CAREFUL: this permanently deletes ' + a.local + ' and all its data. Type "' + a.local + '" to confirm:');
-    if (word !== a.local) return;
-    btn.disabled = true;
-    btn.textContent = 'removing...';
-    peerPost('delete', { app: a.local })
-      .then(function() {
-        setTimeout(loadPeers, 800);
-        setTimeout(loadTiles, 1000);
-      });
+    var msg = 'CAREFUL: this permanently deletes ' + a.local + ' and all its data. Type "' + a.local + '" to confirm:';
+    dialog(msg, { input: true, ok: 'Remove', danger: true }).then(function(word) {
+      if ((word || '').trim() !== a.local) return;
+      btn.disabled = true;
+      btn.textContent = 'removing...';
+      peerPost('delete', { app: a.local })
+        .then(function() {
+          setTimeout(loadPeers, 800);
+          setTimeout(loadTiles, 1000);
+        });
+    });
+  }
+  // ask a peer for its storefront again, now. Their list only arrives when
+  // they change something, so a card that was built while their ship was
+  // unreachable — or before their desk had a tile — stays wrong until
+  // asked for again.
+  function peerRefresh(ship, btn) {
+    var orig = btn.textContent;
+    btn.disabled = true; btn.textContent = 'refreshing…';
+    fetch('/grubbery/tiles/desks/refresh', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ship: ship })
+    }).then(function(r) {
+      if (!r.ok) {
+        return r.text().then(function(t) {
+          btn.disabled = false; btn.textContent = orig;
+          dialog('refresh failed (' + r.status + '): ' + (t || 'no reason given'), { notice: true });
+        });
+      }
+      // the fetch happens in their mirror's own fiber; give it a moment
+      setTimeout(loadPeers, 2500);
+    }).catch(function() { btn.disabled = false; btn.textContent = orig; });
   }
   function loadPeers() {
     fetch('/grubbery/tiles/desks/peers')
@@ -2511,7 +2639,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             return '<div class="papp">' + icon +
               '<div class="papp-body">' +
                 '<div class="papp-title">' + escP(a.title || a.name) + '</div>' +
-                '<div class="papp-sub">' + escP(a.path) + '</div>' +
+                // what the desk says about itself, when it ships a tile;
+                // the path is what you get when it doesn't
+                '<div class="papp-sub">' + escP(a.info || a.path) + '</div>' +
               '</div>' +
               (a.installed
                 ? '<button class="papp-get" disabled>Installed</button>' +
@@ -2521,6 +2651,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           }).join('');
           div.innerHTML =
             '<div class="peer-head"><b>' + escP(g.ship) + '</b>' +
+            '<button class="peer-rf" data-rf="' + escP(g.ship) + '">refresh</button>' +
             '<button class="peer-rm" data-ship="' + escP(g.ship) + '">remove</button></div>' +
             (apps || '<div class="papp-none">nothing published</div>');
           box.appendChild(div);
@@ -2537,6 +2668,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         });
         Array.prototype.forEach.call(box.querySelectorAll('[data-ship]'), function(b) {
           b.onclick = function() { peerDel(b.getAttribute('data-ship')); };
+        });
+        Array.prototype.forEach.call(box.querySelectorAll('[data-rf]'), function(b) {
+          b.onclick = function() { peerRefresh(b.getAttribute('data-rf'), b); };
         });
       })
       .catch(function(e) {

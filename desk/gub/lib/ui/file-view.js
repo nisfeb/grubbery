@@ -10,6 +10,8 @@
 //   var fv = FileView.mount(document.getElementById('fv'), {
 //     url: '/grubbery/ball/apps/foo/data/tree/readme.md',  // the file's own URL
 //     wrapKey: 'explorer-wrap',   // localStorage key for the wrap toggle
+//     wrap / nums / vim,          // the host's DEFAULTS for those toggles;
+//                                 // this browser's own choice still wins
 //     crumbBase: '/grubbery/ball/apps/some/internal/storage/root',
 //       // optional — the breadcrumb normally shows `url` relative to the
 //       // namespace root (/grubbery/ball). A host whose file lives several
@@ -20,9 +22,9 @@
 //   });
 //   fv.setUrl(url)   // re-point at a different file (re-fetches, re-renders)
 //
-// marked (window.marked) renders markdown when the host has loaded it; shiki is
-// imported on demand for source highlighting. Styling is injected once, scoped
-// under .fv; the host sizes the mount element.
+// marked (window.marked) renders markdown when the host has loaded it; source
+// highlighting is VimEditor's, the same one the editor uses. Styling is
+// injected once, scoped under .fv; the host sizes the mount element.
 (function () {
   'use strict';
 
@@ -65,6 +67,11 @@
     '.fv #text-view,.fv #mime-view{flex:1;min-height:0;min-width:0;overflow:auto}' +
     '.fv #view-pane{flex:1;min-height:0;min-width:0;overflow:auto;display:flex;flex-direction:column}' +
     '.fv .edwrap,.fv #src-display{height:100%;min-width:0;overflow:auto}' +
+    /* no chrome: the file alone, an editor and nothing else (opts.chrome) */
+    '.fv.nochrome #versions,.fv.nochrome #crumbrow,.fv.nochrome #bar,.fv.nochrome #tools,.fv.nochrome #sandbox-banner{display:none!important}' +
+    /* with no chrome one thin line stays: the blot and the mime type */
+    '.fv.nochrome #mime-row{padding:2px 12px}' +
+    '.fv #mime-blot{font:11px ui-monospace,SFMono-Regular,Menlo,monospace;color:#57606a;margin-right:6px}' +
     // the Wrap toggle drives the highlighted display; the editor drives its
     // own CodeMirror lineWrapping option (set alongside this, see setupWrap)
     '.fv.wrap #text-view pre,.fv.wrap #text-view code{white-space:pre-wrap!important;overflow-wrap:anywhere}' +
@@ -73,10 +80,10 @@
     '.fv pre.dim{color:#8b949e}' +
     '.fv pre.boom{color:#cf222e;background:#fff8f8}' +
     '.fv code{font:inherit}' +
-    // Line numbers in Source: a CSS counter over the per-line spans (Shiki
-    // emits .line; the plain fallback emits them too, see renderSource), so
-    // the toggle costs nothing to render and leaves the text selectable
-    // without the numbers coming along (user-select:none on the ::before).
+    // Line numbers in Source: a CSS counter over the per-line spans the
+    // highlighter emits, so the toggle costs nothing to render and leaves the
+    // text selectable without the numbers coming along (user-select:none on
+    // the ::before).
     '.fv.nums #src-display code{counter-reset:fvln}' +
     '.fv.nums #src-display .line{counter-increment:fvln}' +
     '.fv.nums #src-display .line::before{content:counter(fvln);display:inline-block;width:3ch;margin-right:16px;text-align:right;color:#8b949e;user-select:none}' +
@@ -123,6 +130,7 @@
     '.fv-err-body{flex:1;overflow:auto;margin:0;padding:14px 16px;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;color:#cf222e}';
 
   var MARKUP =
+    '<div id="versions"></div>' +     // the host's version bar (opts.versions), part of the chrome
     '<div id="crumbrow"><span id="crumbs"></span><span id="fname"></span></div>' +
     '<div id="bar">' +
       '<button id="tab-view" style="display:none"></button>' +
@@ -151,6 +159,7 @@
       '<span id="status"></span>' +
     '</div>' +
     '<div id="mime-row" style="display:none">' +
+      '<span id="mime-blot"></span>' +
       '<label class="tool-label" for="mime-input">mime type</label>' +
       '<input id="mime-input" type="text" spellcheck="false" readonly>' +
     '</div>' +
@@ -186,26 +195,11 @@
     document.head.appendChild(s);
   }
 
-  // one shared highlighter across all instances; hoon grammar loads on demand
-  var shikiP = null;
-  function getShiki(lang) {
-    if (!shikiP) {
-      shikiP = (async function () {
-        var mod = await import('https://esm.sh/shiki@1.24.0');
-        return mod.createHighlighter({ themes: ['github-light'], langs: [] });
-      })();
-    }
-    return shikiP.then(async function (hl) {
-      if (!hl.getLoadedLanguages().includes(lang)) {
-        if (lang === 'hoon') {
-          var grammar = await (await fetch('/grubbery/ball/apps/shell/ui/explorer/hoon-grammar.json')).json();
-          await hl.loadLanguage(grammar);
-        } else {
-          await hl.loadLanguage(lang);
-        }
-      }
-      return hl;
-    });
+  // Source and the editor are the same highlighter, so a file does not
+  // change color when you start editing it. VimEditor owns it: see
+  // +highlight there.
+  function highlight(el, text, name) {
+    return VimEditor.highlight(el, text, VimEditor.modeForName(name));
   }
   function loadScript(src) {
     return new Promise(function (res, rej) {
@@ -215,31 +209,38 @@
     });
   }
 
-  var SHIKI_LANG = { js: 'javascript', mjs: 'javascript', ts: 'typescript',
-                     json: 'json', css: 'css', hoon: 'hoon' };
-
-  // CodeMirror mode by extension, so the editor highlights from the same
-  // signal Source does rather than from the file's mime (which a grub needn't
-  // carry, and which doesn't map for hoon). Falls back to mime in VimEditor
-  // when an extension isn't listed. Only modes welded into cm.js appear here
-  // (ts has no CM mode of its own — javascript is close and is what's loaded).
-  var CM_MODE_EXT = {
-    js: 'javascript', mjs: 'javascript', ts: 'javascript', jsx: 'javascript',
-    json: { name: 'javascript', json: true },
-    css: 'css', hoon: 'hoon', html: 'htmlmixed', htm: 'htmlmixed',
-    xml: 'xml', svg: 'xml', md: 'markdown', markdown: 'markdown'
-  };
-  function cmModeForExt(e) { return CM_MODE_EXT[e] || null; }
+  // +shared: one fetch per url at a time. Several views of the same file
+  // mounting together (a restored session with the file in three panes)
+  // join the request already in flight instead of each making its own.
+  // Nothing is cached past the request: a later mount fetches afresh.
+  var inflight = {};
+  function shared(key, make) {
+    if (inflight[key]) return inflight[key];
+    var p = make().finally(function () { delete inflight[key]; });
+    inflight[key] = p;
+    return p;
+  }
 
   function mount(root, opts) {
     opts = opts || {};
     injectStyle();
     root.classList.add('fv');
+    // the chrome decided before the markup is on screen, not after boot: it
+    // is in the markup, so a class applied at the end of the sequence shows
+    // it and then takes it away
+    root.classList.toggle('nochrome', opts.chrome === false);
     root.innerHTML = MARKUP;
     var wrapKey = opts.wrapKey || 'explorer-wrap';
     var numsKey = opts.numsKey || 'explorer-nums';
+    // opts.view fixes the pane and takes the tabs away: the host mounts this
+    // for one rendering and nothing else
+    var FIXED_PANE = { source: 'text', preview: 'mime', build: 'build' };
     // opts.readOnly — show the file but never let it be written (past versions)
     var $ = function (id) { return root.querySelector('#' + id); };
+    // opts.versions: the host's version bar (this path's history, the way
+    // back to now). It sits above the crumbs, inside the chrome, so it goes
+    // with everything else.
+    if (opts.versions) $('versions').appendChild(opts.versions);
 
     var here = opts.url;
     // opts.at: a ?case= (or any extra query) that must ride along on EVERY
@@ -248,15 +249,12 @@
     var at = opts.at ? String(opts.at) : '';
     // `here` may already carry a query, so pick the separator per call
     var q = function (suffix) { return here + (here.indexOf('?') >= 0 ? '&' : '?') + suffix + at; };
-    // A grub may have NO NAME -- dill's default session is the empty one,
-    // and /sys/dill/sessions/ IS that file. Its path ends in the separator,
-    // so filter(Boolean) drops the empty segment and the view would name
-    // itself after its own parent directory. An unnamed grub is named for
-    // the reader instead, the same way a listing names one.
+    // A grub may have NO NAME -- dill's default session is the empty one.
+    // It is spelled $ (hoon's %$) as the last segment, and named for the
+    // reader, the same way a listing names one.
     var segs = here.replace(/\?.*$/, '').split('/');
-    var unnamed = segs[segs.length - 1] === '';
+    var unnamed = segs[segs.length - 1] === '$';
     var name = unnamed ? '' : decodeURIComponent(segs[segs.length - 1] || '');
-    var ext = (name.match(/\.([a-z0-9]+)$/i) || [, ''])[1].toLowerCase();
     // mime-first kind detection — a mime type the server actually resolved
     // (via its marc) is more trustworthy than a filename's extension, which
     // a grub needn't even have (e.g. a mark path's own grub, "run.git-action"
@@ -280,7 +278,7 @@
     // the text actually on disk / last saved; the VimEditor instance (mounted
     // lazily on first Edit click, see setupEditor) is the live source of truth
     // for unsaved edits once it exists
-    var edText = '', ve = null;
+    var edText = '', ve = null, edResize = null;
     var textView = $('text-view'), mimeView = $('mime-view'), buildView = $('build-view'), viewPane = $('view-pane');
     var tabText = $('tab-text'), tabMime = $('tab-mime'), tabBuild = $('tab-build'), tabView = $('tab-view');
     // the keyboard lands on the root when the pane is chosen by keyboard
@@ -289,13 +287,112 @@
     // PageDown PageUp / space a screen, Home End the ends. Typing in the
     // editor is the editor's.
     if (root.tabIndex < 0 && !root.hasAttribute('tabindex')) root.tabIndex = -1;
+    // the viewer's own keys, when the keyboard is on the viewer and not in
+    // a field or the editor: e edit · F the editor alone (Esc brings it back)
+    // · 1 3 4 Source Build viewer · s save · w n v wrap numbers
+    // vim · c copy · ? this list. Reader keys below scroll.
+    // ---- the pane's commands ----
+    // One table, two ways in: vim's `:` inside the editor and the pane's
+    // own `:` prompt (the host asks handle.commands()). The editor extends
+    // it with :w and the dirty-aware :q (see setupEditor).
+    var exTable = null;
+    // the one way wrap changes, shared by the button, the w key and
+    // :set wrap. Assigned by setupWrap; called with no value it answers the
+    // query, so :set wrap? reports the real state. The rest follow the same
+    // shape: assigned where the thing they drive is set up, a call with no
+    // value is the query.
+    var wrapOption = function () { return false; };
+    var numsOption = function () { return false; };
+    var relNums = false, curLine = false, colorCol = '';
+    var relWatching = false;
+    // relativenumber, as CodeMirror words it: the gutter asks for each
+    // line's label, so "relative" is a formatter, not a mode.
+    function numberFormatter() {
+      if (!relNums) return function (n) { return String(n); };
+      return function (n) {
+        var at = ve && ve.getCursor ? ve.getCursor() : null;
+        var cur = at ? at.line + 1 : n;
+        return n === cur ? String(n) : String(Math.abs(n - cur));
+      };
+    }
+    // the editor's own trimmings, straight onto CodeMirror. No state of
+    // their own beyond what the editor holds, so they read it back from it.
+    function cmOption(key, read, write) {
+      return function (on) {
+        if (on === undefined) return read();
+        write(on);
+        return read();
+      };
+    }
+    // the pane's last working directory, for :cd -
+    var cdBack = '';
+    function baseEx() {
+      var host = opts.host || {};
+      var cwd = function () { return host.cwd ? host.cwd() : ''; };
+      // slash is absolute, @ is a name, a dot is from the file you are
+      // looking at — and a bare name is from the working directory when one
+      // is set, which is the whole point of setting one. With no :cd the
+      // old reading stands and a bare name is from here.
+      var target = function (args) {
+        var p = (args[0] || '').trim();
+        if (!p) return here;
+        if (/^(\/|@|\.\.?\/)/.test(p)) return p;
+        var base = cwd();
+        return base ? (base.replace(/\/+$/, '') + '/' + p) : './' + p;
+      };
+      // :cd <path> sets it, :cd alone goes to the root the way vim's goes
+      // home, :cd - returns to the one before. :lcd is vim's window-local
+      // spelling and a pane is a window, so they are the same command here.
+      var chdir = function (args) {
+        if (!host.setCwd) { say('this pane has no working directory'); return; }
+        var p = (args[0] || '').trim();
+        var was = cwd();
+        if (p === '-') { if (!cdBack) { say('no previous directory'); return; } p = cdBack; }
+        else if (!p) p = '/';
+        cdBack = was;
+        // a ./ or ../ spelling goes to the host as written: this viewer is
+        // addressed by url and does not know its own place in the namespace
+        host.setCwd(p);
+      };
+      return {
+        q: function () { if (host.close) host.close(); },
+        e: function (args) { if (args[0] && host.open) host.open(target(args)); },
+        chrome: function () { editorAlone(chrome); },
+        cd: chdir,
+        lcd: chdir,
+        pwd: function () { say(cwd() || 'no working directory — a bare name opens from this file'); },
+        mime: function () { say('mime type: ' + (mimeInput.value || mite)); },
+        sp: function (args) { if (host.splitDown) host.splitDown(args[0] ? target(args) : null); },
+        vs: function (args) { if (host.splitRight) host.splitRight(args[0] ? target(args) : null); }
+      };
+    }
+    // a line to the person: vim's notification when the editor is up,
+    // the status field otherwise
+    function say(text) { status.textContent = text; if (ve && ve.notify) ve.notify(text); }
+    var KEYS = ': command (:e :vs :sp :q :chrome :mime, :w in the editor) · e edit · F the editor alone (Esc brings the chrome back) · 1 3 4 source build viewer · s save · w wrap · n numbers · v vim · c copy · j k ␣ scroll · in the editor :w :q :q! :wq ZZ ZQ :e <path> :sp :vs :chrome :mime <type> :set wrap :set nowrap';
+    function press(btn) { if (btn && !btn.hasAttribute('disabled') && btn.offsetParent !== null) btn.click(); }
     root.addEventListener('keydown', function (e) {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       var t = e.target, tag = t && t.tagName;
       if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || (t && t.isContentEditable)) return;
+      var k = e.key, used = true;
+      if (k === 'e') press(editBtn);
+      else if (k === 'F') editorAlone(chrome);
+      else if (k === 'Escape' && !chrome) { if (opts.setChrome) opts.setChrome(true); else setChrome(true); }
+      else if (k === '1') press(tabText);
+      else if (k === '3') press(tabBuild);
+      else if (k === '4') press(tabView);
+      else if (k === 's') press(saveBtn);
+      else if (k === 'w') press(wrapBtn);
+      else if (k === 'n') press(numBtn);
+      else if (k === 'v') press(vimBtn);
+      else if (k === 'c') press(copyBtn);
+      else if (k === '?') { status.textContent = KEYS; setTimeout(function () { if (status.textContent === KEYS) status.textContent = ''; }, 4000); }
+      else used = false;
+      if (used) { e.preventDefault(); e.stopPropagation(); return; }
       var scroller = [textView, mimeView, buildView, viewPane, edwrap, display].find(function (x) { return x && x.offsetParent !== null && x.scrollHeight > x.clientHeight; });
       if (!scroller) return;
-      var line = 40, page = Math.max(line, scroller.clientHeight * 0.9), k = e.key, used = true;
+      var line = 40, page = Math.max(line, scroller.clientHeight * 0.9); used = true;
       if (k === 'ArrowDown' || k === 'j') scroller.scrollTop += line;
       else if (k === 'ArrowUp' || k === 'k') scroller.scrollTop -= line;
       else if (k === 'PageDown' || k === ' ') scroller.scrollTop += page;
@@ -347,10 +444,8 @@
       };
       var acc = base;
       wrap.appendChild(mk('/', acc));
-      // slice(0,-1) drops the FILENAME. An unnamed grub has none -- its
-      // path ends in the separator -- so its last segment is its parent
-      // directory and must stay, or the crumb loses a level.
-      (unnamed ? parts : parts.slice(0, -1)).forEach(function (s) { acc += '/' + s; wrap.appendChild(mk(s + '/', acc)); });
+      // slice(0,-1) drops the FILENAME ($ for the nameless grub)
+      parts.slice(0, -1).forEach(function (s) { acc += '/' + s; wrap.appendChild(mk(s + '/', acc)); });
     })();
     // opts.menu(x, y) — the host's actions for this file (History, Download,
     // move/copy...). A host that has none leaves the button hidden. The same
@@ -380,20 +475,76 @@
       b.style.display = '';
     }
 
+    // opts.prime = { url, info, text, sandboxed }: what another view of this
+    // same file already holds (its snapshot()), so this one renders from
+    // memory and skips the two fetches. Only taken for the same url.
+    var prime = (opts.prime && opts.prime.url === here && opts.prime.info) ? opts.prime : null;
+    // chrome: the crumbs, tabs, tools and chips, or none of them. Starts as
+    // the host mounted it, and an onArgs arriving before the file is in
+    // writes here, so whatever this holds at boot is what gets applied.
+    var chrome = opts.chrome !== false, booted = false;
+    // the chrome goes, the file stays. The control is the host's -- the
+    // pane's own View menu, beside rendered/raw -- because the state is the
+    // moment's and not this component's (opts.setChrome writes it).
+    //
+    // Chrome only. No chrome is the resting state of a pane, so opening the
+    // editor cannot ride along with it -- every file would arrive in an
+    // editor, and CodeMirror would load for a file you only meant to read.
+    // The F gesture asks for both; see +editorAlone.
+    function setChrome(on) {
+      chrome = !!on;
+      root.classList.toggle('nochrome', !chrome);
+      // asked before the file is in (the moment's args changed under a
+      // view still fetching): remembered, applied once renderFile is done
+      if (!booted) return;
+      if (ve) ve.refresh();
+    }
+    // F: the file alone, in the editor -- the raw side's "just let me work on
+    // this". On a pane showing a rendering there is nothing to edit, so it is
+    // the chrome alone that moves.
+    function editorAlone(on) {
+      if (opts.setChrome) opts.setChrome(!on); else setChrome(!on);
+      if (!on || !booted) return;
+      if (FIXED_PANE[opts.view] && opts.view !== 'source') return;
+      show('text');
+      if (writable && editBtn && !editBtn.classList.contains('on')) editBtn.click();
+    }
     (async function boot() {
-      try {
-        var ir = await fetch(q('info=1'), { headers: { accept: 'application/json' } });
-        if (!ir.ok) { renderUnviewable('nothing to show', (await ir.text()) || ('http ' + ir.status)); return; }
-        info = await ir.json();
-      } catch (e) { showErr('explorer', 'could not load file info: ' + e); return; }
+      if (prime) info = prime.info;
+      else {
+        try {
+          var got = await shared(q('info=1'), function () {
+            return fetch(q('info=1'), { headers: { accept: 'application/json' } }).then(function (ir) {
+              return ir.ok ? ir.json().then(function (j) { return { ok: true, info: j }; })
+                           : ir.text().then(function (t) { return { ok: false, why: t || ('http ' + ir.status) }; });
+            });
+          });
+          if (!got.ok) { renderUnviewable('nothing to show', got.why); return; }
+          info = got.info;
+        } catch (e) { showErr('explorer', 'could not load file info: ' + e); return; }
+      }
       if (info.bang) {
         var b = $('bang-chip'); b.style.display = '';
         b.addEventListener('click', function () { showErr('fiber crashed', info.bang); });
       }
       if (info.kind === 'missing') return renderMissing();
       if (info.kind === 'boom') return renderBoom();
+      // a directory answers with its children and no kind at all, so every
+      // field below is absent and the render falls through to "binary
+      // content" -- a listing mislabelled as bytes. Say what it is instead.
+      if (!info.kind && Array.isArray(info.children)) {
+        return renderUnviewable('that is a directory', (info.path || '') +
+          ' holds ' + info.children.length + ' entries. A directory is spelled with its trailing slash.');
+      }
       await renderFile();
-    })();
+    })().finally(function () {
+      // the first load has settled -- rendered, missing, boomed or errored.
+      // A host holding a loading indicator over this pane (see browse.js)
+      // takes this as the cue to drop it: the viewer renders its chrome at
+      // once and fetches the bytes after, so without it the spinner would
+      // clear onto an empty editor.
+      if (opts.onReady) { try { opts.onReady(); } catch (_) {} }
+    });
 
     // A file that cannot be shown is a STATE OF THE PANE, not an alert over
     // it. A modal gets dismissed and leaves the viewer looking like it holds
@@ -443,12 +594,14 @@
       buildStatus = (info.build && info.build.status) || '';
       chip('chip-blot', info.blot || '');
       chip('chip-mime', mite);
+      $('mime-blot').textContent = info.blot ? 'blot ' + info.blot : '';
       mimeInput.value = mite;
       tools.style.display = '';
       $('mime-row').style.display = '';
       // only runnable types can be downgraded; one header check tells us if
       // the kernel serve-sandbox fired for this file, from any pane
-      if (runnableMite(mite)) {
+      if (prime && prime.sandboxed != null) { if (prime.sandboxed) { sandboxed = true; showSandboxBanner(); } }
+      else if (runnableMite(mite)) {
         try {
           var hr = await fetch(q('raw=1'));
           if (hr.headers.get('x-content-type-options') === 'nosniff') { sandboxed = true; showSandboxBanner(); }
@@ -456,7 +609,7 @@
       }
       if (buildStatus) tabBuild.style.display = '';
       if (editable) {
-        try { edText = present(await readRaw()); }
+        try { edText = present(prime && typeof prime.text === 'string' ? prime.text : await readRaw()); }
         catch (e) { renderUnviewable('nothing to show', (e && e.message) || String(e)); return; }
         edwrap.style.display = '';
       } else if (info.jammed) {
@@ -464,17 +617,26 @@
       } else {
         src.className = 'dim'; src.textContent = 'binary content'; src.style.display = '';
       }
-      setupPanes(); setupWrap(); setupNums(); setupCopy(); setupEditor(); renderSource();
+      var paneReady = setupPanes();
+      setupWrap(); setupNums(); setupCopy(); setupEditor(); renderSource();
+      // the chrome is up, but a rendered pane paints after its renderer loads.
+      // Hold the first load open until it has, so a host's loading block clears
+      // onto the file itself, not onto the bar with nothing under it.
+      if (paneReady && paneReady.then) { try { await paneReady; } catch (_) {} }
+      booted = true;
+      setChrome(chrome);
     }
 
     // a failed read is an ERROR, never content: without the status check the
     // server's message ("that version is not there") lands in the editor and
     // reads as the file's own text
     function readRaw() {
-      return fetch(q('raw=1')).then(function (r) {
-        return r.text().then(function (t) {
-          if (!r.ok) throw new Error(t || ('http ' + r.status));
-          return t;
+      return shared(q('raw=1'), function () {
+        return fetch(q('raw=1')).then(function (r) {
+          return r.text().then(function (t) {
+            if (!r.ok) throw new Error(t || ('http ' + r.status));
+            return t;
+          });
         });
       });
     }
@@ -483,6 +645,22 @@
       return text;
     }
 
+    // +markFocus: data-focus says where gmux should put the keyboard. One
+    // element carries it; nothing carrying it means the pane itself, which
+    // is right for the reader (its keys are on the pane).
+    function markFocus(el) {
+      var had = root.querySelector('[data-focus]');
+      if (had && had !== el) had.removeAttribute('data-focus');
+      if (el) el.setAttribute('data-focus', '');
+    }
+    // +redrawPanes: the panes that render once and cache it, re-rendered if
+    // they are the one on screen and dropped if they are not
+    function redrawPanes() {
+      mimeRendered = false; mimeView.textContent = '';
+      buildRendered = false;
+      if (mimeView.style.display !== 'none') { renderMime(); mimeRendered = true; }
+      if (buildView.style.display !== 'none') { renderBuild(); buildRendered = true; }
+    }
     function show(which) {
       textView.style.display = which === 'text' ? '' : 'none';
       mimeView.style.display = which === 'mime' ? '' : 'none';
@@ -493,25 +671,35 @@
       tabBuild.classList.toggle('on', which === 'build');
       tabView.classList.toggle('on', which === 'view');
       tools.style.display = which === 'text' ? '' : 'none';
-      $('mime-row').style.display = which === 'view' ? 'none' : '';
-      if (which === 'mime' && !mimeRendered) { renderMime(); mimeRendered = true; }
+      // the blot and the mime type are the raw side's: a rendering of the
+      // file does not carry them
+      var rendering = which === 'view' || which === 'mime';
+      $('mime-row').style.display = rendering ? 'none' : '';
+      // a rendered pane paints asynchronously -- a preview loads its renderer
+      // and then draws -- so hand that promise back: the first show can be
+      // held under the host's loading block until the file is on screen
+      var pending;
+      if (which === 'mime' && !mimeRendered) { pending = renderMime(); mimeRendered = true; }
       if (which === 'build' && !buildRendered) { renderBuild(); buildRendered = true; }
       if (which === 'view' && viewer && !viewerHandle) {
         try { viewerHandle = viewer.mount(viewPane, { url: here, onNavigate: opts.onNavigate }) || { destroy: function () {} }; }
         catch (e) { viewPane.textContent = 'viewer failed: ' + e; }
       }
+      return pending;
     }
+    // Preview is not in here: a rendering of the file is the OTHER side of
+    // the pane's rendered/raw toggle, following the file so it redraws when
+    // any pane saves it. What is left is the raw side — the source, and what
+    // the grub built into.
     function setupPanes() {
-      var previewable = !!effectiveKind() || !texty;
+      var fixed = FIXED_PANE[opts.view];
       tabText.addEventListener('click', function () { show('text'); });
-      tabMime.addEventListener('click', function () { show('mime'); });
       tabBuild.addEventListener('click', function () { show('build'); });
       tabView.addEventListener('click', function () { show('view'); });
-      var showTabs = previewable || buildStatus || viewer;
-      tabText.style.display = showTabs ? '' : 'none';
-      tabMime.style.display = showTabs ? '' : 'none';
+      if (fixed) return show(fixed);
+      tabText.style.display = buildStatus || viewer ? '' : 'none';
       if (viewer) { tabView.textContent = viewer.label || 'View'; tabView.style.display = ''; }
-      if (viewer) show('view'); else if (!previewable) show('text'); else show('mime');
+      return show(viewer ? 'view' : 'text');
     }
 
     // +currentText: what Source is showing right now — the editor's buffer
@@ -547,8 +735,8 @@
     }
 
     function setupWrap() {
-      var wrap = true;
-      try { wrap = (localStorage.getItem(wrapKey) == null ? '1' : localStorage.getItem(wrapKey)) === '1'; } catch (_) {}
+      var wrap = opts.wrap !== false;
+      try { var v = localStorage.getItem(wrapKey); if (v != null) wrap = v === '1'; } catch (_) {}
       var applyWrap = function () {
         root.classList.toggle('wrap', wrap);
         wrapBtn.classList.toggle('on', wrap);
@@ -557,11 +745,14 @@
         // display exactly. Read at mount time too (see ensureEditor).
         if (ve) ve.setLineWrapping(wrap);
       };
-      wrapBtn.addEventListener('click', function () {
-        wrap = !wrap;
+      wrapOption = function (on) {
+        if (on === undefined) return wrap;
+        wrap = !!on;
         try { localStorage.setItem(wrapKey, wrap ? '1' : '0'); } catch (_) {}
         applyWrap();
-      });
+        return wrap;
+      };
+      wrapBtn.addEventListener('click', function () { wrapOption(!wrap); });
       applyWrap();
     }
 
@@ -569,8 +760,8 @@
     // spans) and the editor (CodeMirror's own lineNumbers), so the two panes
     // always agree. Default on — the editor already numbered by default.
     function setupNums() {
-      var nums = true;
-      try { nums = (localStorage.getItem(numsKey) == null ? '1' : localStorage.getItem(numsKey)) === '1'; } catch (_) {}
+      var nums = opts.nums !== false;
+      try { var vn = localStorage.getItem(numsKey); if (vn != null) nums = vn === '1'; } catch (_) {}
       var applyNums = function () {
         root.classList.toggle('nums', nums);
         numBtn.classList.toggle('on', nums);
@@ -581,39 +772,34 @@
         try { localStorage.setItem(numsKey, nums ? '1' : '0'); } catch (_) {}
         applyNums();
       });
+      numsOption = function (on) {
+        if (on === undefined) return nums;
+        nums = !!on;
+        try { localStorage.setItem(numsKey, nums ? '1' : '0'); } catch (_) {}
+        applyNums();
+        return nums;
+      };
       applyNums();
     }
 
-    async function renderSource() {
+    function renderSource() {
       if (!editable) return;
+      // the editor is showing: highlighting the whole file into a hidden
+      // element is the file's length in work for nothing
+      if (display.style.display === 'none') return;
       var text = ve ? ve.getValue() : edText;
-      display.textContent = '';
-      if (SHIKI_LANG[ext]) {
-        try {
-          var hl = await getShiki(SHIKI_LANG[ext]);
-          display.innerHTML = hl.codeToHtml(text, { lang: SHIKI_LANG[ext], theme: 'github-light' });
-          return;
-        } catch (_) {}
-      }
-      // plain fallback: still wrap each line in a .line span so the line-number
-      // toggle works the same as it does over Shiki's output
-      var pre = document.createElement('pre'), code = document.createElement('code');
-      text.split('\n').forEach(function (ln, i) {
-        if (i) code.appendChild(document.createTextNode('\n'));
-        var s = document.createElement('span'); s.className = 'line'; s.textContent = ln;
-        code.appendChild(s);
-      });
-      pre.appendChild(code); display.appendChild(pre);
+      return highlight(display, text, name);
     }
 
-    // vim keybindings default on, except on a touch/narrow device where a
-    // physical Escape and chorded motions aren't really available — unless
-    // the person has explicitly toggled it before, which always wins.
+    // this browser's last word, else the host's setting, else on -- except on
+    // a touch or narrow device, where a physical Escape and chorded motions
+    // are not really available.
     function vimPref() {
       try {
         var v = localStorage.getItem('explorer-vim');
         if (v != null) return v === '1';
       } catch (_) {}
+      if (typeof opts.vim === 'boolean') return opts.vim;
       try { return !(window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 760); }
       catch (_) { return true; }
     }
@@ -639,26 +825,138 @@
         if (ve) return ve;
         ve = VimEditor.mount(ed, {
           value: clean,
-          mode: cmModeForExt(ext),
+          mode: VimEditor.modeForName(name),
           mime: mite,
           vim: vimOn,
           lineNumbers: root.classList.contains('nums'),
           lineWrapping: root.classList.contains('wrap'),
-          onChange: function () { syncSaveBtn(); if (live) scheduleLive(); }
+          onChange: function () { syncSaveBtn(); if (live) scheduleLive(); },
+          ex: exTable,
+          opt: {
+            wrap: function (on) { return wrapOption(on); },
+            number: { aliases: ['nu'], set: function (on) { return numsOption(on); } },
+            // vim's own spellings, so :set nu! and :set rnu? work as they read
+            relativenumber: { aliases: ['rnu'], set: cmOption('relative',
+              function () { return !!relNums; },
+              function (on) {
+                relNums = !!on;
+                if (!ve) return;
+                ve.setOption('lineNumberFormatter', numberFormatter());
+                // the gutter is drawn once: without this the numbers freeze
+                // at the line the cursor was on when the option was set
+                if (relNums && !relWatching && ve.on) {
+                  relWatching = true;
+                  ve.on('cursorActivity', function () {
+                    if (relNums && ve) ve.setOption('lineNumberFormatter', numberFormatter());
+                  });
+                }
+              }) },
+            cursorline: { aliases: ['cul'], set: cmOption('cursorline',
+              function () { return !!curLine; },
+              function (on) { curLine = !!on; if (ve) ve.setOption('styleActiveLine', curLine); }) },
+            // a value, not a flag: vim parses `colorcolumn=80` once the
+            // option says it takes a string. Empty clears the rule.
+            colorcolumn: { type: 'string', def: '', aliases: ['cc'], set: function (v) {
+              if (v === undefined) return colorCol;
+              colorCol = String(v || '');
+              var cols = colorCol.split(',').map(function (n) { return parseInt(n, 10); })
+                .filter(function (n) { return n > 0; }).map(function (n) { return { column: n }; });
+              if (ve) ve.setOption('rulers', cols.length ? cols : false);
+              return colorCol;
+            } }
+          }
         });
+        // CodeMirror measures its viewport once, at mount. A pane that was
+        // hidden or unsized then -- an inactive tab, a split still settling --
+        // leaves it blank until a click forces a re-measure. Refreshing when
+        // the editor's box gains or changes size paints it the moment it is
+        // shown, and keeps its gutter and viewport right as the pane resizes.
+        if (window.ResizeObserver) {
+          edResize = new ResizeObserver(function () {
+            if (ve && ed.clientWidth > 0 && ed.clientHeight > 0) ve.refresh();
+          });
+          edResize.observe(ed);
+        }
         return ve;
       }
-      editBtn.addEventListener('click', function () {
-        editing = !editing;
+      // vim's command line, bound to this file and its pane: :w saves, :q
+      // closes the tab (:chrome brings the chrome back), :wq both, :e
+      // <path> opens a path (relative to this file's dir, like vim's; :e
+      // alone re-reads the file), :sp / :vs <path> split the pane (the host's
+      // opts.host = { open(path), close(), splitDown(path), splitRight(path) }).
+      function exCommands() {
+        var host = opts.host || {};
+        var base = baseEx();
+        // :q refuses to drop unsaved text, like vim; :q! (and ZQ) drops it.
+        // This vim passes no bang flag: the `!` arrives as the argument.
+        var banged = function (args, params) { return (args[0] === '!') || !!(params && params.bang) || /^\s*!/.test((params && params.argString) || ''); };
+        var dirty = function () { return !!(ve && writable && ve.getValue() !== clean); };
+        var quit = function (args, params) {
+          if (dirty() && !banged(args || [], params)) {
+            say('unsaved changes: :w, :wq, or :q! to drop them');
+            return;
+          }
+          if (ve && dirty()) { ve.setValue(clean); syncSaveBtn(); }
+          if (host.close) host.close();
+        };
+        // the pane's own :e, kept before the editor's :e is laid over it
+        // (a bare :e re-reads the buffer; one with a path is the pane's)
+        var baseOpen = base.e;
+        var open = function (args) {
+          if (!args[0]) { if (ve) ve.setValue(clean); return; }
+          baseOpen(args);
+        };
+        var mimeCmd = function (args) {
+          var v = (args[0] || '').trim();
+          if (!v) { say('mime type: ' + (mimeInput.value || mite)); return; }
+          mimeInput.value = v; miteChanged = v !== mite; syncSaveBtn();
+          say('mime type ' + v + (miteChanged ? ' — :w to save' : ''));
+        };
+        exTable = Object.assign({}, base, {
+          w: function () { if (writable) save(); },
+          mime: mimeCmd,
+          q: quit,
+          // the same verb twice: vim writes on :wq and only when changed on
+          // :x, and here both only when changed. The explorer owns the verb
+          // list (VERB_HELP in browse.js) and calls through to these when a
+          // file is open; this table is also vim's own `:` line.
+          wq: function () { if (writable && ve && ve.getValue() !== clean) save().then(quit); else quit(); },
+          x: function () { if (writable && ve && ve.getValue() !== clean) save().then(quit); else quit(); },
+          e: open
+        });
+        return exTable;
+      }
+      exCommands();
+      // +setEditing: which surface the text pane shows. The editor is the
+      // one you land on: with vim on, reading IS its resting state, and the
+      // two render the same way anyway. The reader stays for the cases the
+      // editor is worse at -- no vim, and the browser's own find, which
+      // CodeMirror's viewport does not answer.
+      function setEditing(on, focus) {
+        editing = !!on;
         editBtn.classList.toggle('on', editing);
         ed.style.display = editing ? '' : 'none';
         display.style.display = editing ? 'none' : '';
         mimeInput.readOnly = !editing;
-        if (editing) {
-          show('text');
-          ensureEditor().ready.then(function () { ve.refresh(); ve.focus(); });
-        } else renderSource();
-      });
+        if (!editing) { markFocus(null); renderSource(); return; }
+        show('text');
+        ensureEditor().ready.then(function () {
+          ve.refresh();
+          // where the keyboard goes when the host hands this pane focus: the
+          // editor's own input, not the pane element. Marking it is the whole
+          // of this component's part in focus -- a host that wanted the
+          // keyboard here and found nowhere to put it is waiting for exactly
+          // this (see +focusContent).
+          markFocus(ve.inputField ? ve.inputField() : null);
+          if (focus) ve.focus();
+        });
+      }
+      editBtn.addEventListener('click', function () { setEditing(!editing, true); });
+      // which surface the pane opens on: opts.surface, 'editor' unless the
+      // host says 'reader'. Not when there is nothing to edit (a rendering,
+      // an unwritable file), and not when the app declared a view of its
+      // own -- setupPanes already chose that, and the editor must not steal it
+      if (opts.surface !== 'reader' && writable && !viewer && !FIXED_PANE[opts.view]) setEditing(true, false);
       liveBtn.addEventListener('click', function () {
         live = !live; liveBtn.classList.toggle('on', live); syncSaveBtn();
         if (live && ve && ve.getValue() !== clean) scheduleLive();
@@ -692,7 +990,13 @@
               if (cur) ve.setCursor(cur);
               if (!editing) renderSource();
             }
-            mite = mimeInput.value.trim(); miteChanged = false; syncSaveBtn();
+            // the mime the grub serves as NOW: the mark may have kept the
+            // one typed, or not (txt keeps text, drops the mite)
+            try {
+              var ir2 = await fetch(q('info=1'), { headers: { accept: 'application/json' } });
+              if (ir2.ok) { var i2 = await ir2.json(); if (i2 && i2.mite) mite = i2.mite; }
+            } catch (_) {}
+            mimeInput.value = mite; chip('chip-mime', mite); miteChanged = false; syncSaveBtn();
             status.textContent = 'saved ✓';
             mimeRendered = false; mimeView.textContent = '';
             setTimeout(function () { if (status.textContent === 'saved ✓') status.textContent = ''; }, 2500);
@@ -836,7 +1140,58 @@
 
     return {
       setUrl: function (u) { mount(root, Object.assign({}, opts, { url: u })); },
+      // the file moved under us — someone saved it, here or in another pane.
+      // Re-read and redraw, which is how a preview pane shows a save made in
+      // an editor pane beside it.
+      //
+      // Unsaved text is never thrown away: a pane holding edits keeps them
+      // and says the file changed, because the alternative is losing work to
+      // a write nobody in this pane asked for.
+      onUpdate: function () {
+        if (!booted) return;
+        if (ve && writable && ve.getValue() !== clean) {
+          status.textContent = 'changed on disk';
+          return;
+        }
+        if (!editable) { redrawPanes(); return; }
+        readRaw().then(function (t) {
+          var text = present(t);
+          clean = text; edText = text;
+          if (ve) ve.setValue(text);
+          renderSource();
+          redrawPanes();
+        }).catch(function () {});
+      },
+      // the pane's `:` prompt runs these; vim's `:` inside the editor runs the same
+      commands: function () { return exTable || baseEx(); },
+      // the options the pane's :set reaches. Kept out of commands() on
+      // purpose: an ex command named "set" would shadow vim's own :set,
+      // which is what answers these inside the editor (see opts.opt).
+      // Called with no value it answers the query; an unknown name is
+      // undefined, which is how the caller tells it apart from off.
+      option: function (name, on) { return name === 'wrap' ? wrapOption(on) : undefined; },
+      // what another view of this file can start from: see opts.prime
+      snapshot: function () { return { url: here, info: info, text: currentText(), sandboxed: sandboxed }; },
+      // the moment's ?args changed under this element. ?chrome is taken in
+      // place, in either direction. Any other change of args is not ours
+      // to take.
+      onArgs: function (args) {
+        // the host decides what an ABSENT chrome means (its own default), so
+        // absence here is "nobody touched it" and the state stands. Only an
+        // explicit value moves it -- and '0' is a truthy string, so it has
+        // to be compared, never tested.
+        var v = args ? args.chrome : null;
+        var want = v == null ? chrome : v !== '0';
+        var rest = Object.assign({}, args || {}); delete rest.chrome;
+        var mine = Object.assign({}, opts.query || {}); delete mine.chrome;
+        if (JSON.stringify(rest) !== JSON.stringify(mine)) return false;
+        // taken in place either way: this is the chrome and nothing else, so
+        // neither direction changes which rendering the host would mount
+        setChrome(want);
+        return true;
+      },
       destroy: function () {
+        if (edResize) { try { edResize.disconnect(); } catch (_) {} }
         if (viewerHandle && viewerHandle.destroy) { try { viewerHandle.destroy(); } catch (_) {} }
         if (ve) { try { ve.destroy(); } catch (_) {} }
         errOverlay.remove(); root.innerHTML = '';
@@ -844,5 +1199,33 @@
     };
   }
 
-  window.FileView = { mount: mount };
+  // +prefetch: what a mount of `url` would fetch, fetched now and handed
+  // back as a prime (see opts.prime): the info, and the text when the file
+  // is text. Shares requests with any mount in flight. The sandbox header
+  // is left to the mount (sandboxed: null means "check").
+  function prefetch(url) {
+    var sep = url.indexOf('?') >= 0 ? '&' : '?';
+    return shared(url + sep + 'info=1', function () {
+      return fetch(url + sep + 'info=1', { headers: { accept: 'application/json' } }).then(function (ir) {
+        return ir.ok ? ir.json().then(function (j) { return { ok: true, info: j }; })
+                     : ir.text().then(function (t) { return { ok: false, why: t || ('http ' + ir.status) }; });
+      });
+    }).then(function (got) {
+      if (!got.ok) return null;
+      var info = got.info;
+      // a directory answers with children and no kind, which none of the
+      // tests below reject: primed as a file it would mount as one, and the
+      // caller would never reach the branch that lists it. Not a file, no
+      // prime -- the caller fetches and finds out what it is.
+      if (info && !info.kind && Array.isArray(info.children)) return null;
+      if (!info || !info.texty || info.jammed || info.kind === 'missing' || info.kind === 'boom') return { url: url, info: info, text: null, sandboxed: null };
+      return shared(url + sep + 'raw=1', function () {
+        return fetch(url + sep + 'raw=1').then(function (r) {
+          return r.text().then(function (t) { if (!r.ok) throw new Error(t || ('http ' + r.status)); return t; });
+        });
+      }).then(function (text) { return { url: url, info: info, text: text, sandboxed: null }; });
+    }).catch(function () { return null; });
+  }
+
+  window.FileView = { mount: mount, prefetch: prefetch };
 })();

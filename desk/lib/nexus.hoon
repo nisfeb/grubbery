@@ -97,7 +97,7 @@
   ::  at: the grub's position, where its mark resolves from. The path it
   ::  was read at; for a remote grub, its stand-in under /sys/ames.
   $%  [%file =cass:clay lobe=jobe conv=(unit blot:tarball) at=path]
-      [%ball =wave lobe=jobe deep=?]
+      [%ball =wave lobe=jobe deep=? at=path]
       [%none ~]
       [%miss ~]
       [%veto ~]
@@ -149,6 +149,7 @@
       [%bind-self =binding:eyre]
       [%unbind =binding:eyre]
       [%send eyre-id=@ta =eyre-update]
+      [%set-response url=@t entry=(unit cache-entry:eyre)]
   ==
 ::
 +$  eyre-update
@@ -171,6 +172,11 @@
       ::  it as ~.
       conns=(map @ta binding:eyre)
   ==
+::  $eyre-pages: which grub owns each url grubbery has put in eyre's
+::  cache, and a hash of the entry so an unchanged page is not resent.
+::  Stored as a grub at /sys/eyre/main.eyre_pages.
+::
++$  eyre-pages  (map @t [owner=rail:tarball hash=@uv])
 ::  Timer service state.
 ::  Stored as a grub at /sys/behn/main.behn-state.
 ::
@@ -277,6 +283,17 @@
   +$  bend  (pair @ud rail:tarball)   :: fiber-relative: steps up + target grub
   +$  from  bend
   +$  road  (each rail:tarball bend)
+  ::  +from-road: where a poke came from, as a road the io can act on.
+  ::
+  ::  A fiber bend targets a grub, so it holds a bare rail; a road:tarball
+  ::  reaches anything, so the rail becomes a lane and the pair becomes the
+  ::  relative side of a road. Two tags, no computation -- written out at
+  ::  the call site it reads as arithmetic on a type nobody remembers.
+  ::
+  ++  from-road
+    |=  =from
+    ^-  road:tarball
+    [%| p.from [%& q.from]]
   ::
   +$  intake
     $%  [%poke =from =sage:tarball] :: command for a running process (from is relative)
@@ -295,7 +312,7 @@
         [%born =wire res=(each (list [=cass:clay tags=(set @t)]) tang)] :: hist metadata
 
         [%fell =wire]                 :: subscription canceled (weir change, deletion, etc)
-        [%news =wire =wave] :: subscription wave (initial or update)
+        [%news =wire =wave read=(unit view)] :: versions, and the content when it is ours to read
         [%veto =dart] :: notify that a dart was sandboxed
         [%code =wire res=(each (axal (map @ta built)) built)]  :: code subtree or single artifact
         [%here =wire =here]
@@ -308,7 +325,7 @@
         [%peek =wire =cite]
         [%peep =wire res=(each (list [=cass:clay lobe=jobe]) tang)]
         [%code =wire res=(each (axal (map @ta @uv)) (each @uv tang))]
-        [%news =wire =wave]
+        [%news =wire =wave read=(unit cite)]
         [%kept =wire =kept]
         [%made =wire err=(unit tang)]
         [%gone =wire err=(unit tang)]
@@ -337,13 +354,13 @@
   ::
   ::    It carried a crash tang into a restarting fiber, for the single
   ::    purpose of letting that fiber wait for a poke instead of
-  ::    re-running (+rise-wait / +rise-later). Nothing auto-restarts any
+  ::    re-running. Nothing auto-restarts any
   ::    more: a crash or a %fail BANGS the grub, and it is rebuilt only
   ::    when a later take needs it -- so the trigger is already an
   ::    external event and there is nothing to defend against.
   ::
-  ::    Every caller now passes ~, so every +rise-wait is the clean-start
-  ::    path. The type stays only because removing it rewrites ~92 call
+  ::    Every caller now passes ~,
+  ::    The type stays only because removing it rewrites ~92 call
   ::    sites across ~28 nexuses for zero change in behaviour; that churn
   ::    belongs in its own commit, not in the one that changed what a
   ::    crash means. When it goes, +spool stops needing to be
@@ -397,7 +414,7 @@
       |=  input
       ^-  output
       [~ q.state %done value]
-    :: the default for a grub with no handler: wait on rise, CRASH on
+    :: the default for a grub with no handler: wait on start, CRASH on
     :: any real input. the failing input nacks its poke; the crashed
     :: process then nacks further pokes immediately; a prod restarts
     :: it to wait again, crashing on the next input. pokes into
@@ -523,11 +540,11 @@
 ::  jobes; leaf content and bangs are always nobes. Use the alias
 ::  in every signature so kind confusion is visible at the type.
 ::
-::  Jects hash the file-as-experienced: noun, mark (compile key
-::  included), health. A mark recompile changes what a file means,
-::  so it changes the file's identity; reload detection, vale, snap,
-::  and subscribers depend on exactly this. Deliberate — don't
-::  "purify" these to content-only hashes. Anything wanting pure
+::  Jects hash the file-as-experienced: noun, mark blot, health. The
+::  governing build and namespace are derived at read, not stored, so
+::  a mark recompile no longer rewrites a grub's identity -- only a
+::  change to the noun, blot, gain, or bang does. Reload detection,
+::  vale, snap, and subscribers key off this. Anything wanting pure
 ::  data identity (dedup, signatures, version control) builds it as
 ::  a separate projection on top.
 ::
@@ -535,12 +552,12 @@
 +$  nobe  lobe:clay                ::  hash naming a noun (nouns.silo)
 +$  leaf
   $:  lobe=nobe
-      mark=[=blot:tarball ckey=@uv ns=path]
+      =blot:tarball
       gain=?
       bang=(unit nobe)
   ==
 +$  tree
-  $:  nek=(unit [=neck:tarball ckey=@uv ns=path])
+  $:  nek=(unit neck:tarball)
       gain=?
       bang=(unit nobe)
       fil=(map @ta jobe)
@@ -628,25 +645,10 @@
     ?~  jot  ~
     ?.  ?=(%tree -.ject.u.jot)  ~
     `tree.ject.u.jot
-  ::  nek: nexus identity + ckey from existing tree ject
-  =/  nek=(unit [=neck:tarball ckey=@uv ns=path])
-    ?~  existing-tree  ~
-    ?~  nek.u.existing-tree  ~
-    =/  =neck:tarball  neck.u.nek.u.existing-tree
-    ::  the namespace whose artifact governs this nexus: the first
-    ::  candidate (code-candidates order) whose keys have its source
-    =/  src=rail:tarball  (source-rail:tarball %nex neck)
-    =/  hit=(unit [ns=fold:tarball ckey=@uv])
-      =/  cands=(list fold:tarball)  (code-candidates:tarball dir)
-      |-
-      ?~  cands  ~
-      =/  lod=(unit lode)  (~(get by code) i.cands)
-      ?~  lod  $(cands t.cands)
-      =/  k=(unit @uv)  (~(get by keys.u.lod) src)
-      ?~  k  $(cands t.cands)
-      `[i.cands u.k]
-    ?~  hit  `[neck 0v0 /]
-    `[neck ckey.u.hit ns.u.hit]
+  ::  nek: the nexus identity (its neck), carried from the existing tree
+  ::  ject. The governing build (ckey) and namespace are resolved at
+  ::  read, not stored.
+  =/  nek=(unit neck:tarball)  ?~(existing-tree ~ nek.u.existing-tree)
   ::  fil: each grub's current ject-lobe from hist (skip deleted/tombed)
   =/  fil=(map @ta jobe)
     %-  ~(rep by file.node)
@@ -828,6 +830,7 @@
     ?~  node  ~
     (~(get by file.u.node) name.here)
   ::  record a file's top cass; a rail only ever rises
+  ::
   ++  put-file
     |=  [here=rail:tarball =cass:clay]
     ^-  ^peak
@@ -1158,13 +1161,12 @@
       ?~  got  ~
       ?.  ?=(%leaf -.ject.u.got)  ~
       `leaf.ject.u.got
-    ::  Skip if blot, governing marc, namespace, and content are unchanged
+    ::  Skip if blot, gain, and content are unchanged. Interpretation
+    ::  (which build, which namespace) is derived at read, not stored.
     =/  noun-lobe=nobe  (hash noun)
     ?:  ?&  ?=(^ prev-leaf)
             =(noun-lobe lobe.u.prev-leaf)
-            =(blot blot.mark.u.prev-leaf)
-            =(ckey ckey.mark.u.prev-leaf)
-            =(ns ns.mark.u.prev-leaf)
+            =(blot blot.u.prev-leaf)
             =(gain gain.u.prev-leaf)
         ==
       [noun-lobe silo hist]
@@ -1175,7 +1177,7 @@
       ?^  (~(get by nouns.silo) noun-lobe)  silo
       silo(nouns (~(put by nouns.silo) noun-lobe [0 noun]))
     =/  [ject-lobe=jobe newer-silo=^silo]
-      (~(put-ject si new-silo) [%leaf noun-lobe [blot ckey ns] gain prev-bang])
+      (~(put-ject si new-silo) [%leaf noun-lobe blot gain prev-bang])
     ::  the pace this one replaces goes if it was %temp (delete, not
     ::  tomb); a %firm one is kept history
     =/  [dropped-silo=^silo dropped-hist=^hist]
@@ -1271,6 +1273,57 @@
   |=  [old=born new=born]
   ^-  (set lane:tarball)
   (diff-born-at / old new %state)
+::
+::  +reach: watched targets that a change set reaches
+::
+::  Each target comes with its watchers and with the changed lanes that
+::  reach it.
+::
++$  reach
+  (map lane:tarball [watchers=subscribers relevant=(set lane:tarball)])
+::
+::  +reach-fwd: find the watched targets that a change set reaches
+::
+::  A dir target is reached by every changed lane under it or equal to
+::  it. A file target is reached only by that exact file. So the walk
+::  follows each changed lane's path down fwd, reading the dir watchers
+::  at every prefix and, for a changed file, the file watchers of its
+::  name at the end. The cost follows the depth of the changed paths and
+::  not the number of watchers on the ship.
+::
+++  reach-fwd
+  |=  $:  fwd=(axal [dir=subscribers fil=(map @ta subscribers)])
+          changed=(set lane:tarball)
+      ==
+  ^-  reach
+  =/  lanes=(list lane:tarball)  ~(tap in changed)
+  =|  hits=reach
+  |-  ^+  hits
+  ?~  lanes  hits
+  =/  chg=lane:tarball  i.lanes
+  =/  rest=path  ?-(-.chg %& path.p.chg, %| p.chg)
+  =|  here=path
+  =/  node=_fwd  fwd
+  =.  hits
+    |-  ^+  hits
+    =?  hits  &(?=(^ fil.node) ?=(^ dir.u.fil.node))
+      (reach-put hits [%| here] dir.u.fil.node chg)
+    ?~  rest
+      ?.  &(?=(%& -.chg) ?=(^ fil.node))  hits
+      =/  fw=subscribers  (fall (~(get by fil.u.fil.node) name.p.chg) ~)
+      ?~  fw  hits
+      (reach-put hits [%& here name.p.chg] fw chg)
+    =/  kid=(unit _fwd)  (~(get by dir.node) i.rest)
+    ?~  kid  hits
+    $(rest t.rest, here (snoc here i.rest), node u.kid)
+  $(lanes t.lanes)
+::
+++  reach-put
+  |=  [hits=reach target=lane:tarball watchers=subscribers chg=lane:tarball]
+  ^+  hits
+  =/  old=[watchers=subscribers relevant=(set lane:tarball)]
+    (~(gut by hits) target [watchers ~])
+  (~(put by hits) target [watchers (~(put in relevant.old) chg)])
 ::
 ++  diff-born-at
   |=  [here=fold:tarball old=born new=born mode=?(%all %state)]
@@ -1444,45 +1497,6 @@
 +$  upki  (unit rail:tarball) :: urbit PKI source in the namespace
 +$  last  [now=@da eny=@uvJ]  :: monotonic time and entropy
 ::
-:: ++  deaf
-::   |=  tap=(trap)
-::   ^-  (each * (list tank))
-::   =/  ton  (mock [tap %9 2 %0 1] ~)
-::   ?-  -.ton
-::     %0  [%& p.ton]
-::   ::
-::     %1  =/  sof=(unit path)  ((soft path) p.ton)
-::         [%| ?~(sof leaf+"deaf.hunk" (smyt u.sof)) ~]
-::   ::
-::     %2  [%| p.ton]
-::   ==
-:: ::  Scry-free mule: like +mule but blocks .^ calls
-:: ::  FSCK: Runs the code twice, including slogs, etc.
-:: ::        +mule doesn't do that because it's jetted.
-:: ::
-:: ++  hoss
-::   |*  tap=(trap)
-::   =/  mud  (deaf tap)
-::   ?-  -.mud
-::     %&  [%& p=$:tap]
-::     %|  [%| p=p.mud]
-::   ==
-:: ::
-:: ++  mohr
-::   |*  [tul=mold pul=mold]
-::   |=  [tap=(trap tul) gul=$@(~ $-(^ (unit (unit))))]
-::   =/  ton  (mock [tap %9 2 %0 1] gul)
-::   ?-  -.ton
-::     %0  [%0 p=`tul`!<(tul [-:!>(*tul) p.ton])]
-::   ::
-::     %1  ?@  gul  !!
-::         :-  %1  ^=  p
-::         ?~  pax=((soft pul) p.ton)
-::           |^p.ton
-::         &^u.pax
-::   ::
-::     %2  [%2 p=p.ton]
-::   ==
 ::  Relativize an absolute source rail to a fiber bend.
 ::
 ++  relativize-from

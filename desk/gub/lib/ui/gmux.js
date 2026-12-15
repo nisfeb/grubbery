@@ -19,6 +19,8 @@
 //     division. close(pane) is the inverse — the surviving sibling's history
 //     comes back UP to the parent. So the same picture (a division on screen) can
 //     have its history at the parent (navigated) or in a child (split).
+//   · splitRight/DownWhole(id)  the same, but EVERY tab migrates down and the
+//     new side is born empty; the parent is left holding only the division.
 //
 // Four cursors read this one structure: selection (which pane), zoom (which
 // viewport), tab (which history-line), history (which entry in time).
@@ -45,7 +47,8 @@
 //     seatToggle/seatPane/seatUp/seatRoot · focusPane · climb/descend/sibling · setBar · toggleBars
 //   data: serialize() · restore(spec) · instantiate(spec)
 //
-//   KEYS (after prefix): % / | split right · " / - split down · c collapse · e expand · f flip · r rotate ·
+//   KEYS (after prefix): % split right (this tab) · | split right (whole pane) ·
+//     " split down (this tab) · - split down (whole pane) · c collapse · e expand · f flip · r rotate ·
 //     z seat toggle (fill the window with this pane) · x close · b lock bars · o cycle · m mark · ␣ swap ·
 //     n nest · m mark · M give this pane's tabs to the marked pane and go ·
 //     [ ] climb/descend · Tab sibling · Esc reset · h highlight · 1-9 jump ·
@@ -93,6 +96,7 @@ const CSS = `
      first row and the quickbar come out the same height by construction, not by font math */
   .ps-bar-btn { all:unset; cursor:pointer; padding:0 6px; height:22px; box-sizing:border-box; display:inline-flex; align-items:center; border-radius:4px; color:#57606a; font-size:14px; line-height:1; }
   .ps-bar-btn:hover { background:#eaeef2; color:#24292f; }
+  .ps-bar-shut:hover { background:#ffebe9; color:#cf222e; }
   .ps-bar-btn[disabled] { opacity:.3; cursor:default; }
   .ps-bar-tabs { display:flex; align-items:center; gap:2px; flex:0 1 auto; min-width:0; overflow-x:auto; scrollbar-width:none; }
   .ps-bar-tabs::-webkit-scrollbar { display:none; }
@@ -111,6 +115,10 @@ const CSS = `
   .ps-tab-edit::placeholder { color:#8b949e; font-weight:400; }
   .ps-tab.editing { cursor:text; }
   .ps-tab-ic { font-weight:400; opacity:.85; }
+  /* the app's declared mark: sized to the text beside it, never taller than
+     the tab, and square whatever the file's own proportions are */
+  .ps-tab-img { width:13px; height:13px; object-fit:contain; flex:none; display:block; border-radius:2px; }
+  .ps-tab.dead .ps-tab-img { opacity:.45; filter:grayscale(1); }
   .ps-tab-x { opacity:.5; padding:0 2px; border-radius:3px; font-weight:400; }
   .ps-tab-x:hover { opacity:1; background:#d7dde3; }
   .ps-nav { flex:1 1 auto; min-width:40px; display:flex; align-items:center; border:1px solid #e2e7ee; background:#fff; border-radius:6px; }
@@ -142,6 +150,20 @@ const CSS = `
   .ps-hm-x:hover { background:#d7dde3; color:#cf222e; }
   .ps-hm-row:hover { background:#eaeef2; }
   .ps-hm-row.on { background:#ddf4ff; color:#0969da; font-weight:600; }
+  /* every structure action in one menu: a glyph column, then what it does.
+     Host-level like .ps-histmenu, so a pane's overflow:hidden cannot clip it. */
+  .ps-panemenu { position:absolute; z-index:31; display:none; flex-direction:column; min-width:238px; overflow-y:auto; background:#fff; border:1px solid #d0d7de; border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,.15); padding:4px; }
+  .ps-panemenu.on { display:flex; }
+  .ps-mi { all:unset; cursor:pointer; display:grid; grid-template-columns:18px 1fr auto; align-items:center; gap:9px; padding:7px 10px; border-radius:6px; font:13px -apple-system,BlinkMacSystemFont,sans-serif; color:#24292f; white-space:nowrap; }
+  .ps-mi:hover { background:#f2f4f7; }
+  .ps-mi-ic { color:#8b949e; text-align:center; font-size:13px; line-height:1; }
+  .ps-mi:hover .ps-mi-ic { color:#24292f; }
+  .ps-mi-key { color:#8b949e; font:12px ui-monospace,SFMono-Regular,Menlo,monospace; text-align:right; padding-left:14px; }
+  .ps-mi:hover .ps-mi-key { color:#57606a; }
+  .ps-mfoot { padding:6px 10px 2px; color:#8b949e; font:11px -apple-system,BlinkMacSystemFont,sans-serif; border-top:1px solid #eaeef2; margin-top:4px; }
+  .ps-mi.ps-danger:hover, .ps-mi.ps-danger:hover .ps-mi-ic { background:#ffebe9; color:#cf222e; }
+  .ps-mlbl { padding:8px 10px 3px; font:10px -apple-system,BlinkMacSystemFont,sans-serif; letter-spacing:.06em; text-transform:uppercase; color:#8b949e; }
+  .ps-msep { height:1px; margin:4px 8px; background:#e2e7ee; }
   .ps-hm-ic { opacity:.85; }
   /* one pill, anchored top-left of the SELECTED pane; materializes ITS bar */
   /* thin quick-action dropdown: ONE host-level element (like the old pill, so it
@@ -173,6 +195,9 @@ let SEQ = 0;
 const DIR = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
 const MODS = { Shift: 1, Control: 1, Alt: 1, Meta: 1 };
 const base = (p) => (p || '').split('/').filter(Boolean).pop() || p || '';
+// the "and keep where I am" modifier on a click. ⌘ on a mac, Ctrl elsewhere,
+// which is the pair every browser uses for it.
+const mod = (e) => !!(e && (e.metaKey || e.ctrlKey));
 
 class Gmux extends HTMLElement {
   renderPath = null;
@@ -189,7 +214,169 @@ class Gmux extends HTMLElement {
                                 // within the root, or null (showing the full structure).
                                 // Shared with the phone client — desktop and mobile both
                                 // just sit, there's no separate zoom concept for either.
+  // What gmux can be asked to do, by name, and which key asks it.
+  //
+  // COMMANDS is the behaviour: a name, what group it files under, what it
+  // does for a reader, and the thing it runs. KEYMAP is only the binding,
+  // so a host can hand over its own (see the keymap setter) and nothing
+  // about the commands changes. They meet at the name.
+  //
+  // A command with `fixed` is not bound through the keymap -- a range or the
+  // arrows, which #onKey reads directly -- and `fixed` is how it is written
+  // for a reader. One without `run` is handled there too.
+  static COMMANDS = {
+    'split-right':       { group: 'Split', label: 'split right, this tab beside itself', run: (g) => g.splitRight() },
+    'split-down':        { group: 'Split', label: 'split down, this tab beneath itself', run: (g) => g.splitDown() },
+    'split-right-whole': { group: 'Split', label: 'split right, the whole pane, new side empty', run: (g) => g.splitRightWhole() },
+    'split-down-whole':  { group: 'Split', label: 'split down, the whole pane, new side empty', run: (g) => g.splitDownWhole() },
+    'close-pane':        { group: 'Split', label: 'close this pane \u2014 one with something in it asks first',
+                           then: 'Enter', run: (g) => g.close() },
+    'nest':              { group: 'Split', label: 'nest \u2014 put this tab in a pane of its own, with its own tabs and splits',
+                           run: (g) => { g.nest(); g.#flashHint('nested: this tab now holds a pane of its own', 2500); } },
+    'promote':           { group: 'Split', label: 'promote \u2014 take this pane\u2019s tabs back out into the tab holding it',
+                           run: (g) => g.promote() },
+
+    'new-tab':    { group: 'Tabs', label: 'new tab, empty', run: (g) => g.newTab(g.#activeId) },
+    'close-tab':  { group: 'Tabs', label: 'close this tab', run: (g) => g.closeTab(g.#activeId, g.cursor ? g.cursor.activeTab : -1) },
+    'prev-tab':   { group: 'Tabs', label: 'previous tab', run: (g) => g.#cycleTab(-1) },
+    'next-tab':   { group: 'Tabs', label: 'next tab', run: (g) => g.#cycleTab(1) },
+    'back':       { group: 'Tabs', label: 'back, in this tab\u2019s history', run: (g) => g.back() },
+    'forward':    { group: 'Tabs', label: 'forward, in this tab\u2019s history', run: (g) => g.forward() },
+
+    'focus-next':    { group: 'Move', label: 'focus the next pane', run: (g) => g.focusNext() },
+    'focus-sibling': { group: 'Move', label: 'focus this pane\u2019s sibling', run: (g) => g.sibling() },
+    'climb':         { group: 'Move', label: 'climb \u2014 to what holds this pane', run: (g) => g.climb() },
+    'descend':       { group: 'Move', label: 'descend \u2014 into this pane', run: (g) => g.descend() },
+    'focus-content': { group: 'Move', label: 'into the content \u2014 put the keyboard back in this pane',
+                       run: (g) => g.focusContent() },
+    'focus-nth':     { group: 'Move', label: 'focus the nth pane', fixed: '1\u20139' },
+    'focus-move':    { group: 'Move', label: 'focus the pane that way', fixed: '\u2190\u2191\u2193\u2192' },
+    'mark':          { group: 'Move', label: 'mark \u2014 this pane: the one a swap trades, or a move relocates',
+                       run: (g) => g.#flashHint(g.markToggle() ? 'marked \u2014 space to swap it with another pane, M to move it to one' : 'mark cleared') },
+    'swap':          { group: 'Move', label: 'swap \u2014 this pane and the marked one trade places; no prefix once marked', after: 'mark', run: (g) => g.swap() },
+    'move-tabs':     { group: 'Move', label: 'move the marked pane here; it goes \u2014 mark the pane to move, come to where it lands, then M, no prefix', after: 'mark',
+                       run: (g) => { if (g.moveTabs()) g.#flashHint('tabs moved \u2014 the marked pane is gone, what held it stayed', 2500); } },
+    'escape':        { group: 'Move', label: 'back out \u2014 of a zoom, a resize, or a close that is waiting', run: (g) => g.escape() },
+
+    'flip':        { group: 'Arrange', label: 'flip \u2014 this pane and the one beside it trade places', run: (g) => g.flip() },
+    'rotate':      { group: 'Arrange', label: 'rotate a quarter turn clockwise \u2014 horizontal siblings become vertical and vice versa', run: (g) => g.rotate() },
+    'minimize':    { group: 'Arrange', label: 'toggle: collapse this pane, expand its sibling', run: (g) => g.collapse() },
+    'expand':      { group: 'Arrange', label: 'toggle: expand this pane, collapse its sibling', run: (g) => g.expand() },
+    'full-screen': { group: 'Arrange', label: 'zoom \u2014 this pane alone, filling the workspace', run: (g) => g.seatToggle() },
+    'resize':      { group: 'Arrange', label: 'resize \u2014 the arrows keep resizing until any other key', fixed: 'Shift \u2190\u2191\u2193\u2192' },
+
+    'bar-full':      { group: 'View', label: 'the full bar, or none of it', run: (g) => g.toggleBarFull(g.#activeId) },
+    'bar-tabs':      { group: 'View', label: 'the full bar, or just its tabs', run: (g) => g.setNav(g.#activeId) },
+    'refresh':       { group: 'View', label: 'refresh this moment in place', run: (g) => g.refresh(g.#activeId) },
+    'focus-navbar':  { group: 'View', label: 'type a path in the navbar', run: (g) => g.focusNav(g.#activeId) },
+    'cycle-view':    { group: 'View', label: 'the next render mode for this pane', run: (g) => g.cycleView(g.#activeId) },
+  };
+  // the keys as they come. A host replaces or extends this through `keymap`.
+  static KEYMAP = {
+    '%': 'split-right', '"': 'split-down', '|': 'split-right-whole', '-': 'split-down-whole',
+    'x': 'close-pane', 'n': 'nest', 'N': 'promote', 'M': 'move-tabs',
+    't': 'new-tab', 'w': 'close-tab', '<': 'prev-tab', '>': 'next-tab', ',': 'back', '.': 'forward',
+    'o': 'focus-next', 'Tab': 'focus-sibling', '[': 'climb', ']': 'descend',
+    'i': 'focus-content',
+    'm': 'mark', ' ': 'swap', 'Escape': 'escape',
+    'f': 'flip', 'r': 'rotate', 'c': 'minimize', 'e': 'expand', 'E': 'expand', 'z': 'full-screen',
+    'T': 'bar-full', 'b': 'bar-tabs', 'R': 'refresh',
+    ':': 'focus-navbar', 'v': 'cycle-view',
+  };
+  #userKeys = null;
+  // The bindings in force. A host that was given a keymap is using THAT, whole
+  // -- a key it does not mention is a key that does nothing. The defaults live
+  // here in the code, and `defaultKeys` is what a host seeds or resets from,
+  // so a file of bindings is the present state rather than a diff against
+  // something it cannot see.
+  //
+  // A switch the host declared is bound by NAME like anything else: resolving
+  // a name costs gmux no knowledge of what the switch does, which is the only
+  // thing it must not have.
+  get defaultKeys() {
+    const out = Object.assign({}, Gmux.KEYMAP);
+    for (const t of this.paneToggles || []) if (t.key && t.id) out[t.key] = t.id;
+    return out;
+  }
+  get #keys() { return this.#userKeys || this.defaultKeys; }
+  // nothing, or an empty map, means the defaults. A name that names nothing is
+  // dropped loudly rather than binding a key to silence.
+  set keymap(m) {
+    if (!m || !Object.keys(m).length) { this.#userKeys = null; this.#hintLine = null; return; }
+    const out = {};
+    for (const [k, name] of Object.entries(m)) {
+      if (name == null) continue;                        // left out is left unbound
+      if (!Gmux.COMMANDS[name] && !(this.paneToggles || []).some((t) => t.id === name)) {
+        console.warn('gmux: nothing named ' + name + ' (key ' + k + ')'); continue;
+      }
+      out[k] = name;
+    }
+    this.#userKeys = out;
+    this.#hintLine = null;
+  }
+  get keymap() { return Object.assign({}, this.#keys); }
+  // the keys #onKey reads directly: a range, the arrows, and the Enter that
+  // confirms a close. They are not in the keymap, so an editor has to be told
+  // they are taken or it will happily bind a command over one.
+  static RESERVED = { '1': 'focus-nth', '2': 'focus-nth', '3': 'focus-nth', '4': 'focus-nth',
+                      '5': 'focus-nth', '6': 'focus-nth', '7': 'focus-nth', '8': 'focus-nth',
+                      '9': 'focus-nth', 'ArrowLeft': 'focus-move', 'ArrowRight': 'focus-move',
+                      'ArrowUp': 'focus-move', 'ArrowDown': 'focus-move', 'Enter': 'the close confirm',
+                      'Escape': 'escape' };
+  // how a key is written for a reader. The glyphs for these are standard and
+  // still have to be explained, which is a key you cannot read.
+  static keyName(k) { return ({ ' ': 'Space', 'Tab': 'Tab', 'Escape': 'Esc' })[k] || k; }
+  // the key a command is reached by, for a menu or a help page to print
+  // beside it. Static against any keymap, so a page with no host of its own
+  // can still show what the keys are.
+  static keyFor(name, keys = Gmux.KEYMAP) {
+    for (const [k, n] of Object.entries(keys)) if (n === name) return Gmux.keyName(k);
+    const c = Gmux.COMMANDS[name];
+    return (c && c.fixed) || '';
+  }
+  // Every command as a reader sees it: what reaches it, and what it does.
+  //
+  //   then   a second key finishes it, after this one
+  //   after  a command that has to run first; its key is the first step
+  //
+  static keyHelp(keys = Gmux.KEYMAP) {
+    return Object.entries(Gmux.COMMANDS).map(([name, c]) => ({
+      name, k: Gmux.keyFor(name, keys), group: c.group, label: c.label,
+      then: c.then || null, after: c.after ? Gmux.keyFor(c.after, keys) : null,
+      afterName: c.after || null,     // so an editor can resolve it against its own pending bindings
+    }));
+  }
+  keyFor(name) { return Gmux.keyFor(name, this.#keys); }
+  // this host's commands and the switches it was given, which carry their own
+  keyHelp() {
+    const mine = (this.paneToggles || []).filter((t) => t.id)
+      .map((t) => ({ name: t.id, k: this.keyFor(t.id), group: 'View', label: t.label || (t.off || t.id) }));
+    return Gmux.keyHelp(this.#keys).concat(mine);
+  }
+  #hintLine = null;
+  // a reminder while the prefix waits: the keys by group, and where the full
+  // list is. Every label would be 700 characters in a small box.
+  hintLine() {
+    if (this.#hintLine) return this.#hintLine;
+    const by = new Map();
+    for (const e of this.keyHelp()) {
+      if (!e.k) continue;
+      if (!by.has(e.group)) by.set(e.group, []);
+      by.get(e.group).push(e.k);
+    }
+    const parts = [...by].map(([g, ks]) => g.toLowerCase() + ' ' + ks.join(' '));
+    this.#hintLine = 'gmux \u00b7 ' + parts.join(' \u00b7 ');
+    return this.#hintLine;
+  }
   viewModes = null;    // optional [{id, glyph, title}] → a per-pane render-mode toggle on the bar; host's renderPath reads viewOf(id)
+  // optional [{id, key, glyph, title, on, off, get(paneId), set(paneId, want), shows(paneId)}]
+  // → per-pane switches the HOST owns. Unlike viewModes, gmux keeps none of
+  // this state: it asks the host what the switch reads and tells it when the
+  // switch is thrown, because the state belongs to the moment and not to the
+  // tab. A switch the thing in the pane cannot answer says so through shows().
+  // Its `key` is bound like a command's: the host owns the switch, so the
+  // host names the key, and the menu and any help page read it from here.
+  paneToggles = null;
 
   #root = null;                 // the root PANE
   #panes = new Map();           // id -> pane
@@ -209,11 +396,13 @@ class Gmux extends HTMLElement {
   #awaiting = false;
   #awaitTimer = null;
   #saveTimer = null;
+  #hintTimer = null;
   #hint = null;
   #selBox = null;
   #markBox = null;
   #barToggle = null;            // the one host-level quickbar dropdown element
   #histMenu = null;
+  #paneMenu = null;
 
   connectedCallback() {
     ensureStyle();
@@ -227,27 +416,33 @@ class Gmux extends HTMLElement {
     // the selection sits in, or the selected pane itself
     const pid = () => (this.#pillPane || this.cursor || {}).id || this.#activeId;
     this.#barToggle.append(
-      act('▾', 'materialize the full topbar', () => this.setBar(pid(), true)),
-      act('⇄', 'flip the two panes of this division', () => this.flip(pid())),
-      act('⟳', 'turn this division a quarter turn clockwise', () => this.rotate(pid())),
-      act('⤓', 'collapse pane', () => this.collapse(pid())),
-      act('⤒', 'give these tabs to the marked pane (m marks one)', () => this.moveTabs(pid())),
-      act('⬉', 'select parent container', () => this.selectParent(pid())),
-      act('⛶', 'seat this pane: fill the whole window', () => this.seatPane(pid())),
-      act('↑', 'up a level', () => this.seatUp(pid())),
-      act('⤢', 'go to root', () => this.seatRoot()),
-      act('×', 'close pane', () => this.closeLeaf(pid())));
+      act('\u25be', 'materialize the full topbar', () => { this.setNav(pid(), true); this.setBar(pid(), true); }));
     const count = document.createElement('span'); count.className = 'ps-qb-count';   // sticky countdown, right-aligned
     this.#barToggle.append(count); this.#barToggle._count = count;
+    // the same menu the full bar carries, so a hidden bar is not a lesser one
+    const qbMore = document.createElement('button');
+    qbMore.className = 'ps-qb-btn ps-bar-more';
+    qbMore.textContent = '\u22ee';
+    qbMore.title = 'pane menu';
+    qbMore.addEventListener('mousedown', (e) => e.stopPropagation());
+    qbMore.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const mine = this.#paneMenu && this.#paneMenu.classList.contains('on') && this.#paneMenu.__anchor === qbMore;
+      this.#closePaneMenu();
+      if (!mine) { this.#holdPill(); this.#openPaneMenu(pid(), qbMore); }
+    });
+    this.#barToggle.append(qbMore, act('×', 'close pane', () => this.closeLeaf(pid())));
     this.#barToggle.addEventListener('mouseenter', () => this.#holdPill());         // interacting → keep it open
     this.#barToggle.addEventListener('mouseleave', () => this.#schedulePillHide(5000));
     this.#histMenu = this.#chrome('ps-histmenu');
+    this.#paneMenu = this.#chrome('ps-panemenu');
     // capture: once the prefix is down (or a move/resize repeat is armed) the
     // next key is ours before any content handler (a navigator's list) can
     // take it; at every other time #onKey lets the key pass untouched
     this.addEventListener('keydown', this.#onKey, true);
     window.addEventListener('keydown', this.#onKeyGlobal, true);     // armed-swap: bare Space anywhere
     this.addEventListener('mousedown', (e) => { if (this.#histMenu && this.#histMenu.classList.contains('on') && !this.#histMenu.contains(e.target) && !(e.target.closest && e.target.closest('.ps-histcaret'))) this.#closeHistMenu(); }, true);
+    this.addEventListener('mousedown', (e) => { if (this.#paneMenu && this.#paneMenu.classList.contains('on') && !this.#paneMenu.contains(e.target) && !(e.target.closest && e.target.closest('.ps-bar-more'))) this.#closePaneMenu(); }, true);
     this.addEventListener('sv-resize', this.#onSvResize);
     this.addEventListener('sv-collapse', this.#onSvCollapse);
     window.addEventListener('resize', this.#reposition);
@@ -276,6 +471,8 @@ class Gmux extends HTMLElement {
 
   get activeId() { return this.#activeId; }
   get cursor() { return this.#panes.get(this.#activeId) || null; }
+  // the prefix is down: the next key is gmux's, whoever else listens
+  get prefixed() { return this.#awaiting; }
   get leafIds() { const out = []; this.#eachVisibleLeaf(this.#root, l => out.push(l.id)); return out; }
 
   // ---- tree construction ----
@@ -309,6 +506,25 @@ class Gmux extends HTMLElement {
       e.preventDefault(); e.stopPropagation();
       this.#activeId = id; this.climb();
     }, true);
+    // a click that landed on nothing focusable (the crumbs, a header, the
+    // space below a listing) left the keyboard on the page body: the pane
+    // is selected but its keys are dead. Land the keyboard on the content,
+    // as the keyboard's own pane moves do. A field or link keeps its focus.
+    dom.addEventListener('mouseup', (e) => {
+      if (e.shiftKey || e.target.closest('.ps-pane') !== dom || this.#activeId !== id) return;
+      setTimeout(() => {
+        const a = document.activeElement;
+        if (a && a !== document.body && a !== this && dom.contains(a)) return;
+        // a drag that selected text ends in a mouseup too, and focusing
+        // anything collapses the selection the instant it is made — the
+        // text is highlighted and gone. A click leaves a collapsed
+        // selection and still lands the keyboard, which is the point of
+        // this; shift is excluded above for the same reason.
+        const sel = window.getSelection && window.getSelection();
+        if (sel && !sel.isCollapsed && sel.anchorNode && dom.contains(sel.anchorNode)) return;
+        this.focusContent(id);
+      }, 0);
+    });
     // sticky quickbar: hovering the selected pane's top edge drops the thin
     // quick-action bar; it lingers (grace timer) and the bar itself holds it
     // open while you interact (wired where the element is built).
@@ -325,7 +541,7 @@ class Gmux extends HTMLElement {
   #makeBar(id) {
     const bar = document.createElement('div');
     bar.className = 'ps-bar';
-    const btn = (t, title, fn) => { const b = document.createElement('button'); b.className = 'ps-bar-btn'; b.textContent = t; b.title = title; b.addEventListener('click', (e) => { e.stopPropagation(); fn(); }); return b; };
+    const btn = (t, title, fn) => { const b = document.createElement('button'); b.className = 'ps-bar-btn'; b.textContent = t; b.title = title; b.addEventListener('click', (e) => { e.stopPropagation(); fn(e); }); return b; };
     // row 1 — tabs + structure controls
     const row1 = document.createElement('div'); row1.className = 'ps-bar-row';
     const tabs = document.createElement('div'); tabs.className = 'ps-bar-tabs';
@@ -333,24 +549,36 @@ class Gmux extends HTMLElement {
     // pane's current path deduped against the active tab every time --
     // which is always showing it -- so the button only re-selected it.
     const add = btn('+', 'new tab', () => this.newTab(id));
-    const viewBtn = btn('', 'rendering mode', () => this.#cycleView(id));
+    const more = document.createElement('button');
+    more.className = 'ps-bar-btn ps-bar-more';
+    more.textContent = '\u22ee';
+    more.title = 'pane menu';
+    more.addEventListener('mousedown', (e) => e.stopPropagation());
+    more.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const mine = this.#paneMenu && this.#paneMenu.classList.contains('on') && this.#paneMenu.__anchor === more;
+      this.#closePaneMenu();
+      if (!mine) this.#openPaneMenu(id, more);
+    });
+    // two axes, two buttons: the hamburger says how much bar, the arrow says
+    // whether there is one. A single control cycling both made "hide" the
+    // thing you reached by passing through tabs-only.
     const menu = btn('≡', 'full bar / tabs only', () => this.setNav(id)); menu.classList.add('ps-bar-menu');
-    const hide = btn('▴', 'hide bar', () => this.setBar(id, false)); hide.classList.add('ps-bar-menu');   // stays in tabs-only too
+    const hide = btn('\u25b4', 'hide bar', () => this.setBar(id, false)); hide.classList.add('ps-bar-menu');   // stays in tabs-only too
+    // closing is one click, not two: it stays on the bar rather than going
+    // into the menu with the layout actions
+    const shut = btn('×', 'close pane', () => this.closeLeaf(id)); shut.classList.add('ps-bar-shut');
     const spacer = document.createElement('div'); spacer.className = 'ps-bar-spacer';
-    row1.append(menu, hide, tabs, add, spacer, viewBtn,
-      btn('◨', 'split right', () => this.splitRight(id)), btn('⬓', 'split down', () => this.splitDown(id)),
-      btn('⇄', 'flip the two panes of this division', () => this.flip(id)),
-      btn('⟳', 'turn this division a quarter turn clockwise', () => this.rotate(id)),
-      btn('⤓', 'collapse pane', () => this.collapse(id)),
-      btn('⤒', 'give these tabs to the marked pane (m marks one)', () => this.moveTabs(id)),
-      btn('⬉', 'select parent container', () => this.selectParent(id)),
-      btn('⛶', 'seat this pane: fill the whole window', () => this.seatPane(id)), btn('↑', 'up a level', () => this.seatUp(id)), btn('⤢', 'go to root', () => this.seatRoot()),
-      btn('×', 'close pane', () => this.closeLeaf(id)));
+    row1.append(hide, menu, tabs, add, spacer, more, shut);
     // row 2 — history + navbar
     const row2 = document.createElement('div'); row2.className = 'ps-bar-row';
     // refresh: re-render the current moment in place (what it shows is
     // refetched; history, tabs and scroll stay)
-    const reload = btn('↻', 'refresh this moment', () => this.refresh(id));
+    // ⌘-click makes a second tab on this same moment instead, beside this
+    // one -- what a browser's reload button does, and the plainest way to
+    // put the same thing side by side
+    const reload = btn('↻', 'refresh this moment (⌘ for a copy in a new tab)',
+                       (e) => (mod(e) ? this.cloneTab(id, 0) : this.refresh(id)));
     // copy the moment as TEXT. The path field renders an @name as a chip,
     // which is the right thing to read and the wrong thing to select --
     // dragging across a chip gets you nothing to paste. The button hands
@@ -367,10 +595,12 @@ class Gmux extends HTMLElement {
         input.focus(); input.select();
       }
     });
-    const back = document.createElement('button'); back.className = 'ps-bar-btn'; back.textContent = '◀'; back.title = 'back (hold for history)';
-    const fwd = document.createElement('button'); fwd.className = 'ps-bar-btn'; fwd.textContent = '▶'; fwd.title = 'forward (hold for history)';
-    this.#wireHold(back, id, () => this.back(id), 'back');     // click = step, hold = history dropdown
-    this.#wireHold(fwd, id, () => this.forward(id), 'forward');
+    const back = document.createElement('button'); back.className = 'ps-bar-btn'; back.textContent = '◀'; back.title = 'back (hold for history, ⌘ for a new tab)';
+    const fwd = document.createElement('button'); fwd.className = 'ps-bar-btn'; fwd.textContent = '▶'; fwd.title = 'forward (hold for history, ⌘ for a new tab)';
+    // click = step, hold = history dropdown, ⌘-click = step a COPY of this
+    // tab, beside it, leaving this one where it stands
+    this.#wireHold(back, id, (e) => (mod(e) ? this.cloneTab(id, -1) : this.back(id)), 'back');
+    this.#wireHold(fwd, id, (e) => (mod(e) ? this.cloneTab(id, 1) : this.forward(id)), 'forward');
     const nav = document.createElement('div'); nav.className = 'ps-nav';
     const input = document.createElement('input');
     input.type = 'text'; input.spellcheck = false; input.placeholder = 'path…';
@@ -381,7 +611,10 @@ class Gmux extends HTMLElement {
     input.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Enter') { const v = (chip ? chip.get() : input.value).trim(); if (v) { this.focusPane(id); this.navigate(id, v); if (this.onNavigate) try { this.onNavigate(id, v); } catch (_) {} } }
-      else if (e.key === 'Escape') { const p = this.#curPath(id) || ''; if (chip) chip.set(p); else input.value = p; input.blur(); }
+      // Esc puts the path back and hands the keyboard to the pane, the way
+      // every prefixed key ends. Blurring and stopping left focus nowhere,
+      // and the next keystroke went to the page.
+      else if (e.key === 'Escape') { const p = this.#curPath(id) || ''; if (chip) chip.set(p); else input.value = p; input.blur(); this.focusContent(id); }
     });
     nav.append(copy, input);                                                 // copy sits inside the field, left of the chip
     copy.classList.add('ps-nav-copy');
@@ -391,7 +624,7 @@ class Gmux extends HTMLElement {
     // `open` rules), edited in the layout file: nothing on the bar sets it
     row2.append(back, fwd, reload, nav);
     bar.append(row1, row2);
-    bar._back = back; bar._fwd = fwd; bar._tabs = tabs; bar._nav = input; bar._view = viewBtn; bar._chip = chip;
+    bar._back = back; bar._fwd = fwd; bar._tabs = tabs; bar._nav = input; bar._chip = chip;
     return bar;
   }
 
@@ -430,7 +663,29 @@ class Gmux extends HTMLElement {
       const named = !!tab.label || !!m.offered;
       b.className = 'ps-tab' + (i === pane.activeTab ? ' on' : '') + (named ? ' named' : '') + (m.dead ? ' dead' : '');
       b.title = this.#tabTitle(tab) + (m.dead ? '\n(deleted)' : '') + '\n(double-click to name)';
-      if (m.icon && !named) { const ic = document.createElement('span'); ic.className = 'ps-tab-ic'; ic.textContent = m.icon; b.appendChild(ic); }
+      // the app's own mark on this moment, if its rules gave it one. Unlike
+      // the kind glyph it SURVIVES naming: the glyph says what a tab is and
+      // the name says that better, but the icon says whose it is, and that
+      // is still worth knowing on a tab you have named yourself.
+      // The host knows a moment's icon only once that moment has rendered,
+      // and a RESTORED workspace has rendered nothing: its layouts are
+      // rebuilt from the spec, so the path that asks never runs. So the tab
+      // keeps the last icon drawn on it and wears that until the host says
+      // otherwise -- a cache, written back into the workspace so it survives
+      // the reload, and replaced the moment the rules are actually read.
+      // `undefined` from the host is "not asked yet"; '' is "asked, none".
+      const known = m.img !== undefined;
+      const img = known ? m.img : (tab.icon || '');
+      if (known && (m.img || '') !== (tab.icon || '')) { tab.icon = m.img || null; this.#persist(); }
+      if (img) {
+        const im = document.createElement('img'); im.className = 'ps-tab-img';
+        im.src = img; im.alt = ''; im.decoding = 'async'; im.loading = 'lazy';
+        // a declaration naming a file that is not there must cost a broken
+        // image icon on every tab, not a missing one
+        im.addEventListener('error', () => im.remove());
+        b.appendChild(im);
+      }
+      if (m.icon && !named && !img) { const ic = document.createElement('span'); ic.className = 'ps-tab-ic'; ic.textContent = m.icon; b.appendChild(ic); }
       const txt = document.createElement('span'); txt.className = 'ps-tab-t'; txt.textContent = m.label; b.appendChild(txt);
       b.addEventListener('click', (e) => { e.stopPropagation(); this.selectTab(pane.id, i); });
       b.addEventListener('dblclick', (e) => { e.stopPropagation(); e.preventDefault(); this.#editTabName(pane, i, b, txt); });
@@ -448,33 +703,31 @@ class Gmux extends HTMLElement {
     bar._nav.placeholder = (bar._chip && bar._chip.chipped && !bar._nav.value) ? '' : ph;
     let hint = ''; if (this.pathHint && navVal) { try { hint = this.pathHint(navVal) || ''; } catch (_) {} }
     bar._nav.title = hint;
-    // per-pane render-mode toggle — an ACTION button, so it shows the mode it
-    // will switch TO (not the current one).
-    if (this.viewModes && this.viewModes.length) {
-      const cur = this.#tabView(pane) || this.viewModes[0].id;
-      const i = this.viewModes.findIndex(v => v.id === cur);
-      const next = this.viewModes[(i + 1) % this.viewModes.length];
-      bar._view.textContent = next.glyph; bar._view.title = 'switch to ' + (next.title || next.id); bar._view.style.display = '';
-    } else bar._view.style.display = 'none';
   }
   // {icon,label} for one entry — host's tabInfo(path) wins for leaf entries.
   #entryMeta(e) {
     if (!e) return { icon: '', label: 'empty' };
-    // `dead` (from the host's tabInfo): the path this entry shows is gone
+    // A layout or a nested pane: its SOURCE moment is what it shows, so
+    // that moment's icon and its `dead` are this tab's too. An app's root
+    // is usually a layout, which makes this the case that matters most;
+    // the glyph stands in where no icon was declared (#renderBar prefers
+    // the icon when there is one).
     if (e.div || e.pane) {
-      const s = this.#entrySrc(e); let dead = false;
-      if (s && this.tabInfo) { try { const m = this.tabInfo(s); dead = !!(m && m.dead); } catch (_) {} }
-      return { icon: '▣', label: s ? base(s) : 'layout', dead };
+      const s = this.#entrySrc(e); let dead = false, img;
+      if (s && this.tabInfo) { try { const m = this.tabInfo(s); dead = !!(m && m.dead); img = m ? m.img : undefined; } catch (_) {} }
+      return { icon: '▣', img, label: s ? base(s) : 'layout', dead };
     }
-    if (this.tabInfo) { try { const m = this.tabInfo(e.path); if (m) return { icon: m.icon || '', label: m.label || base(e.path) || 'empty', dead: !!m.dead }; } catch (_) {} }
-    return { icon: '', label: base(e.path) || 'empty' };
+    if (this.tabInfo) { try { const m = this.tabInfo(e.path); if (m) return { icon: m.icon || '', img: m.img, label: m.label || base(e.path) || 'empty', dead: !!m.dead }; } catch (_) {} }
+    return { icon: '', img: undefined, label: base(e.path) || 'empty' };
   }
   // a tab's chip: the user's name (tab.label) over the moment's offered name
-  // (entry.name, given when content opened it) over the derived description
+  // (entry.name, given when content opened it) over the derived description.
+  // The declared icon rides along through all three: it belongs to the
+  // moment, not to how the tab came to be called what it is.
   #tabMeta(tab) {
     const e = tab.entries[tab.cursor], m = this.#entryMeta(e);
-    if (tab.label) return { icon: m.icon, label: tab.label, dead: m.dead };
-    if (e && e.name) return { icon: '', label: e.name, dead: m.dead, offered: true };
+    if (tab.label) return { icon: m.icon, img: m.img, label: tab.label, dead: m.dead };
+    if (e && e.name) return { icon: '', img: m.img, label: e.name, dead: m.dead, offered: true };
     return m;
   }
   // the tab's entry list (its history) for a back/forward dropdown.
@@ -530,11 +783,101 @@ class Gmux extends HTMLElement {
   #wireHold(el, id, step, dir) {
     let timer = null, held = false;
     el.addEventListener('mousedown', () => { held = false; timer = setTimeout(() => { held = true; timer = null; this.#openHistMenu(id, el, dir); }, 350); });
-    el.addEventListener('mouseup', () => { if (timer) { clearTimeout(timer); timer = null; } if (!held) step(); });
+    el.addEventListener('mouseup', (e) => { if (timer) { clearTimeout(timer); timer = null; } if (!held) step(e); });
     el.addEventListener('mouseleave', () => { if (timer) { clearTimeout(timer); timer = null; } });
     el.addEventListener('click', (e) => { e.preventDefault(); });   // handled via mousedown/up
   }
   #closeHistMenu() { if (this.#histMenu) { this.#histMenu.classList.remove('on'); this.#histMenu.__anchor = null; } }
+  #closePaneMenu() { if (this.#paneMenu) { this.#paneMenu.classList.remove('on'); this.#paneMenu.__anchor = null; } }
+  // every structure action for one pane, grouped by what it does to the
+  // layout. Built on open so the rendering-mode row can name the mode it
+  // will switch TO, which depends on the pane's current tab.
+  #openPaneMenu(id, anchor) {
+    const menu = this.#paneMenu, p = this.#panes.get(id);
+    if (!menu || !p) return;
+    menu.textContent = '';
+    let anyKey = false;
+    const row = (glyph, label, title, fn, key) => {
+      const b = document.createElement('button');
+      b.className = 'ps-mi';
+      if (title) b.title = title;
+      const ic = document.createElement('span'); ic.className = 'ps-mi-ic'; ic.textContent = glyph;
+      const tx = document.createElement('span'); tx.className = 'ps-mi-tx'; tx.textContent = label;
+      // the key alone: every one of them is the prefix then this, and the
+      // footer says the prefix once rather than each row repeating it
+      const kx = document.createElement('span'); kx.className = 'ps-mi-key'; kx.textContent = key || '';
+      if (key) anyKey = true;
+      b.append(ic, tx, kx);
+      b.addEventListener('mousedown', (ev) => ev.stopPropagation());
+      b.addEventListener('click', (ev) => { ev.stopPropagation(); this.#closePaneMenu(); fn(); });
+      menu.appendChild(b);
+    };
+    const head = (t) => { const d = document.createElement('div'); d.className = 'ps-mlbl'; d.textContent = t; menu.appendChild(d); };
+    const sep = () => { const d = document.createElement('div'); d.className = 'ps-msep'; menu.appendChild(d); };
+    const toggles = (this.paneToggles || []).filter((t) => !t.shows || t.shows(id));
+    if ((this.viewModes && this.viewModes.length) || toggles.length) {
+      head('View');
+      if (this.viewModes && this.viewModes.length) {
+        const cur = this.#tabView(p) || this.viewModes[0].id;
+        const i = this.viewModes.findIndex(v => v.id === cur);
+        const next = this.viewModes[(i + 1) % this.viewModes.length];
+        row(next.glyph, 'Switch to ' + (next.title || next.id), '', () => this.#cycleView(id), this.keyFor('cycle-view'));
+      }
+      for (const t of toggles) {
+        const on = !!(t.get && t.get(id));
+        row(t.glyph || '\u25a3', on ? (t.off || ('Hide ' + t.id)) : (t.on || ('Show ' + t.id)),
+            t.title || '', () => t.set && t.set(id, !on), this.keyFor(t.id));
+      }
+      sep();
+    }
+    head('Split');
+    row('\u25e8', 'Split right', 'the new side opens on this same thing', () => this.splitRight(id), this.keyFor('split-right'));
+    row('\u2b13', 'Split down', 'the new side opens on this same thing', () => this.splitDown(id), this.keyFor('split-down'));
+    row('\u25e8', 'Split right, empty', 'this pane and its tabs move left; the new side opens on nothing', () => this.splitRightWhole(id), this.keyFor('split-right-whole'));
+    row('\u2b13', 'Split down, empty', 'this pane and its tabs move up; the new side opens on nothing', () => this.splitDownWhole(id), this.keyFor('split-down-whole'));
+    // only when something holds it: a row that cannot act is worse than none
+    if (p.parent && !p.parent.div && p.parent.host) {
+      row('\u2912', 'Out of this nesting', 'this pane\u2019s tabs go back into the tab holding it, and the pane goes',
+          () => this.promote(id), this.keyFor('promote'));
+    }
+    sep();
+    head('Arrange');
+    row('\u21c4', 'Swap the two sides', 'this pane and the one beside it trade places', () => this.flip(id), this.keyFor('flip'));
+    row('\u27f3', 'Rotate a quarter turn', 'clockwise', () => this.rotate(id), this.keyFor('rotate'));
+    // one row per direction, each its own toggle. Only where there is a
+    // sibling to give the space to or take it from.
+    if (p.parent && p.parent.div) {
+      row('\u2913', 'Minimize', 'this pane collapses and its sibling fills; again to undo',
+          () => this.collapse(id), this.keyFor('minimize'));
+      row('\u2912', 'Expand', 'this pane fills and its sibling collapses; again to undo',
+          () => this.expand(id), this.keyFor('expand'));
+    }
+    const seated = !!(this.seat && this.#addrWithin(this.#root, p) === this.seat);
+    row('\u26f6', seated ? 'Exit full screen' : 'Full screen', '', () => this.seatToggle(p), this.keyFor('full-screen'));
+    // anchored under the trigger and right-aligned with it, then held inside
+    // the host: a pane near the right edge still shows the whole menu, and a
+    // pane near the bottom gets it above the trigger instead. Whichever side
+    // it lands on bounds its height, so a menu with nowhere to go scrolls
+    // rather than running off the host.
+    const cr = this.getBoundingClientRect(), r = anchor.getBoundingClientRect();
+    menu.style.maxHeight = '';
+    menu.style.top = '0px';
+    menu.style.left = '0px';
+    menu.classList.add('on');
+    const w = menu.offsetWidth, h = menu.offsetHeight;
+    const below = cr.height - (r.bottom - cr.top) - 6;
+    const above = (r.top - cr.top) - 6;
+    if (h > below && above > below) {
+      const cap = Math.max(80, above);
+      menu.style.maxHeight = cap + 'px';
+      menu.style.top = Math.max(0, (r.top - cr.top) - Math.min(h, cap) - 2) + 'px';
+    } else {
+      menu.style.maxHeight = Math.max(80, below) + 'px';
+      menu.style.top = (r.bottom - cr.top + 2) + 'px';
+    }
+    menu.style.left = Math.max(0, Math.min(r.right - cr.left - w, cr.width - w - 4)) + 'px';
+    menu.__anchor = anchor;
+  }
   // browser-style directional dropdown: 'back' = past (nearest first), 'forward'
   // = future (nearest first), 'all' = whole line newest-first.
   #openHistMenu(id, anchor, dir) {
@@ -605,6 +948,10 @@ class Gmux extends HTMLElement {
       if (kept) { this.#renderBar(pane); return; }
     }
     // detach old body without destroying a division's child panes
+    // the keyboard was in the old content: it must not fall to the page
+    // body while the new content loads, or every key is dead (the prefix
+    // included) until the content lands
+    const held = !!(prev && prev.contains(document.activeElement));
     if (prev) {
       // a division's split-view and a pane moment's nested pane are live
       // objects: detach, never destroy
@@ -627,13 +974,21 @@ class Gmux extends HTMLElement {
       // a pane moment: the nested pane (tabs of its own) fills the body
       this.#placePane(entry.pane, pane.body, null);
     } else if (entry && entry.path != null) {
-      const el = this.renderPath ? this.renderPath(entry.path, pane.id) : document.createTextNode(entry.path);
+      // a tab that stashed the element it was showing gets it back as is:
+      // tabs moved by a close or a move arrive this way
+      const tab = pane.tabs[pane.activeTab];
+      if (!rebuild && tab && tab.el) { const el = tab.el; tab.el = null; pane.body.appendChild(el); this.#renderBar(pane); return; }
+      // pane.prime: a live element showing this same moment elsewhere (a
+      // split's original), offered once to the host as a source to copy from
+      const from = pane.prime || null; pane.prime = null;
+      const el = this.renderPath ? this.renderPath(entry.path, pane.id, from) : document.createTextNode(entry.path);
       if (el) pane.body.appendChild(el);
     } else {
       const el = this.leafFactory ? this.leafFactory(pane.id) : this.#empty();
       if (el) pane.body.appendChild(el);
     }
     this.#renderBar(pane);
+    if (held && this.#activeId === pane.id) this.#refocus();
   }
   // re-render a pane's current entry in place (the host asks when what the
   // pane shows has moved underneath it); scroll position survives
@@ -658,13 +1013,52 @@ class Gmux extends HTMLElement {
 
   open(path, disposition = 'beside') {
     if (disposition === 'here') { this.navigate(this.#activeId, path); return this.#activeId; }
-    const id = this.splitRight();
-    if (id) this.navigate(id, path);
-    return id;
+    // the sibling is born on the opened path: one mount, not a copy of this
+    // moment that is then navigated away
+    return this.#split(this.#activeId, 'horizontal', path);
   }
   // push a leaf entry onto the active tab (drops the forward tail). History stays.
   // `name` is the moment's offered name (content's description of it).
   navigate(id, path, name) { this.#pushEntry(id ?? this.#activeId, name ? { path, name } : { path }); }
+  // the current moment re-spelled in place (its ?args changed: how the same
+  // path is looked at), no history entry: back still goes where it went
+  replaceMoment(id, path) {
+    const pane = this.#panes.get(id ?? this.#activeId); if (!pane) return;
+    const tab = pane.tabs[pane.activeTab], e = tab && tab.entries[tab.cursor];
+    if (!e || e.path == null) return;
+    e.path = path;
+    this.#renderPane(pane); this.#afterStructure(); this.#persist();
+  }
+  // ---- a tab's command history ----
+  // The lines typed at this tab's command line, oldest first. It lives on
+  // the tab beside its entries, so it is written back with the workspace
+  // and comes home with it. A tab made before this has none: the reader
+  // answers empty and the first line typed makes the list.
+  tabHist(id) {
+    const p = this.#panes.get(id ?? this.#activeId); if (!p) return [];
+    const t = p.tabs[p.activeTab]; if (!t) return [];
+    return t.hist || [];
+  }
+  // record one line. A line the same as the one before it is not recorded,
+  // and one beginning with a space is not recorded at all (HIST_IGNORE_SPACE).
+  tabHistAdd(id, line) {
+    const p = this.#panes.get(id ?? this.#activeId); if (!p) return;
+    const t = p.tabs[p.activeTab]; if (!t) return;
+    if (typeof line !== 'string' || !line.trim() || line.charAt(0) === ' ') return;
+    if (!t.hist) t.hist = [];
+    if (t.hist.length && t.hist[t.hist.length - 1] === line) return;
+    t.hist.push(line); this.#persist();
+  }
+  // the current moment re-spelled, content kept: the host learned how the
+  // path is properly written (a listing's trailing slash) and the element
+  // on screen already IS that moment
+  respell(id, path) {
+    const pane = this.#panes.get(id ?? this.#activeId); if (!pane) return;
+    const tab = pane.tabs[pane.activeTab], e = tab && tab.entries[tab.cursor];
+    if (!e || e.path == null || e.path === path) return;
+    e.path = path;
+    this.#renderBar(pane); this.#persist();
+  }
   // ---- routing: where a moment from a pane goes ----
   // A view says WHAT (a moment); its context says WHERE. A layout carries one
   // table, `open: {<origin>: {to, mode}}`, at its root (a division or a pane):
@@ -924,6 +1318,9 @@ class Gmux extends HTMLElement {
   }
   // the source a pane's current moment came from (a layout file), or null
   srcOf(id) { const p = this.#panes.get(id ?? this.#activeId); return p ? this.#entrySrc(this.#curEntry(p)) : null; }
+  // the element renderPath gave us for this pane's current moment, so the
+  // host can ask the thing it mounted about itself (see paneToggles.shows)
+  contentOf(id) { const p = this.#panes.get(id ?? this.#activeId); return (p && p.body && p.body.firstChild) || null; }
   // every pane whose current moment came from a layout file: [{id, src}].
   // A restored workspace holds the built structure, not the file, so the
   // host re-follows these sources after a restore (the follow is its)
@@ -944,7 +1341,11 @@ class Gmux extends HTMLElement {
   // bring that tab's mode (and the bar's toggle) with it.
   #tabView(pane) { const t = pane && pane.tabs[pane.activeTab]; return (t && t.view) || null; }
   viewOf(id) { const p = this.#panes.get(id ?? this.#activeId); return this.#tabView(p); }
-  setView(id, v) { const p = this.#panes.get(id ?? this.#activeId); if (!p) return; const t = p.tabs[p.activeTab]; if (!t) return; t.view = v || null; this.#renderPane(p); this.#persist(); }
+  // rebuild, never update-in-place: +updateContent is asked whether it can
+  // keep the element for a new moment and only sees the path, so an unchanged
+  // path answers yes and the view change is swallowed. The view IS the
+  // content, so there is nothing to keep.
+  setView(id, v) { const p = this.#panes.get(id ?? this.#activeId); if (!p) return; const t = p.tabs[p.activeTab]; if (!t) return; t.view = v || null; this.#renderPane(p, true); this.#persist(); }
   cycleView(id) { return this.#cycleView(id); }
   #cycleView(id) {
     if (!this.viewModes || !this.viewModes.length) return;
@@ -965,6 +1366,49 @@ class Gmux extends HTMLElement {
   }
   back(id) { const p = this.#panes.get(id ?? this.#activeId); if (!this.#canBack(p)) return; p.tabs[p.activeTab].cursor--; this.#renderPane(p); this.#afterStructure(); this.#persist(); }
   forward(id) { const p = this.#panes.get(id ?? this.#activeId); if (!this.#canFwd(p)) return; p.tabs[p.activeTab].cursor++; this.#renderPane(p); this.#afterStructure(); this.#persist(); }
+  // cloneTab(id, delta): this tab again, beside it, with its cursor where
+  // the button would have put it -- back, forward, or where it already is.
+  // One operation for all three: a tab IS its entries and a cursor, so the
+  // step is the only difference between them.
+  //
+  // It does NOT go through newTab, which selects a tab already showing the
+  // moment rather than making a second one -- and a second one is the whole
+  // request here.
+  cloneTab(id, delta) {
+    const p = this.#panes.get(id ?? this.#activeId); if (!p) return;
+    const tab = p.tabs[p.activeTab]; if (!tab) return;
+    const at = tab.cursor + (delta || 0);
+    if (at < 0 || at >= tab.entries.length) return;        // nowhere to step: inert, like the button
+    const want = tab.entries[at];
+    if (!want) return;
+    // The whole history comes across, as PATHS. A division or a nested pane
+    // is a live object this pane owns and cannot be handed to a second tab,
+    // but the moment it was built FROM is a path like any other: the copy
+    // carries that, and builds the layout again when it lands there. An
+    // entry naming nothing at all is the only one dropped, and the cursor
+    // moves with what survives. The COMMAND history comes along too -- it
+    // is what was typed at this tab, not a property of any one moment. The
+    // name does not: two tabs under one name is worse than one with none.
+    const asPath = (e) => {
+      if (!(e.div || e.pane)) return e.path != null ? Object.assign({}, e) : null;
+      const src = this.#entrySrc(e);
+      return src ? { path: src } : null;
+    };
+    const mapped = tab.entries.map(asPath);
+    if (!mapped[at]) return;                               // the moment asked for names nothing
+    const entries = [], kept = [];
+    mapped.forEach((e, i) => { if (e) { entries.push(e); kept.push(i); } });
+    p.tabs.splice(p.activeTab + 1, 0, {
+      entries,
+      cursor: kept.indexOf(at),
+      label: null,
+      hist: (tab.hist || []).slice(),
+      view: tab.view || null,                              // the render mode is the tab's, so the copy opens the same way
+    });
+    // beside, not in front: the tab you were on is the tab you keep. The
+    // splice is after activeTab, so the active one does not move.
+    this.#renderPane(p); this.#afterStructure(); this.#persist();
+  }
   // newTab(id, path, name): `name` is the moment's offered name (content's
   // description, kept on the entry); the tab's own name stays the user's.
   newTab(id, path, name) {
@@ -982,7 +1426,10 @@ class Gmux extends HTMLElement {
     if (path != null && p.tabs.length === 1 && cur && cur.cursor < 0) { cur.entries = [entry]; cur.cursor = 0; this.#renderPane(p); this.#afterStructure(); this.#persist(); return; }
     const body = p.body.firstChild;
     if (body && body.tagName !== 'SPLIT-VIEW' && !body.classList.contains('ps-pane')) { cur.el = body; body.remove(); }   // the leaving tab keeps its content
-    p.tabs.push({ entries: path != null ? [entry] : [], cursor: path != null ? 0 : -1, label: null });
+    // a new tab starts fresh, command history included: it is the tab's,
+    // exactly as its browsing history is. A SPLIT copies both, since both
+    // sides of a split are the same tab seen twice.
+    p.tabs.push({ entries: path != null ? [entry] : [], cursor: path != null ? 0 : -1, label: null, hist: [] });
     p.activeTab = p.tabs.length - 1;
     this.#renderPane(p); this.#afterStructure(); this.#persist();
   }
@@ -1012,6 +1459,13 @@ class Gmux extends HTMLElement {
     const tmp = document.createElement('div'); tmp.appendChild(tab.el); tab.el = null;
     try { if (this.onDestroy) this.onDestroy(pane.id, tmp); } catch (_) {}
   }
+  // close the active tab; a pane left with nothing in it goes too, unless
+  // it is the root (the root stays, empty). The editor's :q.
+  closeActiveTab(id) {
+    const p = this.#panes.get(id ?? this.#activeId); if (!p) return;
+    this.closeTab(p.id, p.activeTab);
+    if (p.parent && !p.tabs.some((t) => t.cursor >= 0)) this.close(p, true);
+  }
   closeTab(id, i) {
     const p = this.#panes.get(id ?? this.#activeId); if (!p || i < 0 || i >= p.tabs.length) return;
     const [tab] = p.tabs.splice(i, 1);
@@ -1038,13 +1492,26 @@ class Gmux extends HTMLElement {
   // focus the pane's navbar (materializing its bar if hidden) and select the text,
   // ready for the user to type a path. Enter navigates, Esc restores & blurs.
   focusNav(id) { const p = this.#panes.get(id ?? this.#activeId); if (!p) return; if (!p.showBar) this.setBar(p.id, true); const input = p.bar && p.bar._nav; if (input) { input.focus(); input.select(); } }
+  // the bar's two ends in one call: everything, or nothing but the hover
+  // bar. The bar's own buttons move one axis each -- the hamburger how much
+  // bar, the arrow whether there is one.
+  toggleBarFull(id) {
+    const p = this.#panes.get(id ?? this.#activeId); if (!p) return;
+    if (p.showBar) { this.setBar(p.id, false); return; }
+    this.setNav(p.id, true);
+    this.setBar(p.id, true);
+  }
   toggleBars() { this.#hoverToggle = !this.#hoverToggle; this.classList.toggle('ps-no-hovertoggle', !this.#hoverToggle); this.#positionBarToggle(); return this.#hoverToggle; }
 
   // ---- splitting: STRUCTURAL. active tab's history migrates to the child that
   // keeps the original content; the parent tab becomes the division. ----
 
-  splitRight(id) { return this.#split(id ?? this.#activeId, 'horizontal'); }
-  splitDown(id) { return this.#split(id ?? this.#activeId, 'vertical'); }
+  splitRight(id, path) { return this.#split(id ?? this.#activeId, 'horizontal', path); }
+  splitDown(id, path) { return this.#split(id ?? this.#activeId, 'vertical', path); }
+  //  the whole pane goes down instead of just the tab you are on: every tab
+  //  moves to the near side and the far side is born empty
+  splitRightWhole(id) { return this.#split(id ?? this.#activeId, 'horizontal', null, true); }
+  splitDownWhole(id) { return this.#split(id ?? this.#activeId, 'vertical', null, true); }
 
   // flip: the two sides of this division trade CONTENTS. The frame does not
   // move with them — same axis, same ratio, same folded slot — so flipping
@@ -1098,20 +1565,66 @@ class Gmux extends HTMLElement {
     return true;
   }
 
-  #split(id, orientation) {
+  #split(id, orientation, path, whole) {
     const pane = this.#panes.get(id);
     if (!pane) return null;
     const scroll = this.#snapshotScroll();     // reuse the live DOM across the split → preserve scroll
     const tab = pane.tabs[pane.activeTab];
     const curEntry = tab.entries[tab.cursor];
     const liveBody = pane.body.firstChild;      // the content already on screen
-    // childA keeps the original content AND inherits this tab's whole history.
+    // childA keeps the original content AND inherits this tab's whole
+    // history, command history included: it IS this tab, moved down.
     const childA = this.#makePane();
-    childA.tabs = [{ entries: tab.entries, cursor: tab.cursor }];
-    childA.activeTab = 0;
-    if (pane.showBar) { childA.showBar = true; childA.dom.classList.add('ps-bar-on'); }  // bar rides with the content
-    if (pane.tabs.length <= 1) { pane.showBar = false; pane.dom.classList.remove('ps-bar-on'); }  // sole tab is now just the division → no bar; KEEP it if other tabs remain
-    const childB = this.#makePane();   // fresh empty pane
+    if (whole) {
+      //  every tab moves down, in order, the active one still active. The
+      //  pane above is left holding the division and nothing else, so its
+      //  bar goes with the tabs it was showing.
+      childA.tabs = pane.tabs;
+      childA.activeTab = pane.activeTab;
+      childA.showBar = true; childA.dom.classList.add('ps-bar-on');
+    } else {
+      // the render mode is the TAB's, so a tab moved down carries it: a raw
+      // pane splits into two raw panes. The chrome needs no carrying -- it is
+      // a ?arg on the moment, and the entries come across whole.
+      childA.tabs = [{ entries: tab.entries, cursor: tab.cursor, hist: tab.hist || [], view: tab.view || null }];
+      childA.activeTab = 0;
+      if (pane.showBar) { childA.showBar = true; childA.dom.classList.add('ps-bar-on'); }  // bar rides with the content
+    }
+    if (whole || pane.tabs.length <= 1) { pane.showBar = false; pane.dom.classList.remove('ps-bar-on'); }  // holding only the division → no bar; KEEP it if other tabs remain
+    const childB = this.#makePane();
+    //  both sides came from one pane and are the same kind of thing, so the
+    //  sibling is dressed like it: the bar it had, and its nav setting, which
+    //  a fresh pane would otherwise default back on
+    if (childA.showBar) { childB.showBar = true; childB.dom.classList.add('ps-bar-on'); }
+    childA.nav = childB.nav = pane.nav;
+    if (!pane.nav) { childA.dom.classList.add('ps-nav-off'); childB.dom.classList.add('ps-nav-off'); }
+    // a split is two views of the same tab: the sibling gets the same
+    // history, cursor and all, since after a split neither side is "the
+    // original". Entries are paths, so the copy is free. A division or a
+    // nested pane is not a moment to stand on; a split from one of those
+    // gives an empty sibling.
+    if (path != null) {
+      // a sibling asked for on a path of its own (open beside): born there,
+      // with a browsing history that starts there. The COMMAND history
+      // comes along: it is what was typed at this pane, not a property of
+      // the moment, so both sides of a split inherit it.
+      childB.tabs = [{ entries: [{ path }], cursor: 0, label: null, hist: (tab.hist || []).slice(), view: tab.view || null }];
+      childB.activeTab = 0;
+      this.#renderPane(childB);
+    } else if (!whole && curEntry && curEntry.path != null) {
+      // a layout entry in the stack (a division or a nested pane from an
+      // earlier split) is a live object one pane owns, not a path to copy:
+      // a stack holding one gives the sibling the current moment alone
+      const plain = tab.entries.every((e) => e.path != null && !e.div && !e.pane);
+      childB.tabs = [{ entries: plain ? tab.entries.map((e) => Object.assign({}, e)) : [Object.assign({}, curEntry)], cursor: plain ? tab.cursor : 0, label: null, hist: (tab.hist || []).slice(), view: tab.view || null }];
+      childB.activeTab = 0;
+      // and it renders: a second live view of that moment, following the
+      // ship on its own. childA keeps the element already on screen below;
+      // the sibling is told which element that is, so the host can prime
+      // its view with what is already loaded instead of fetching it again.
+      childB.prime = liveBody;
+      this.#renderPane(childB);
+    }
     const sv = document.createElement('split-view');
     sv.setAttribute('orientation', orientation); sv.setAttribute('min', '40');
     const div = { dir: orientation, ratio: 0.5, fold: null, src: null, owner: pane, a: childA, b: childB, sv };
@@ -1122,7 +1635,9 @@ class Gmux extends HTMLElement {
     if (liveBody && curEntry && !curEntry.div && !curEntry.pane) { pane.body.removeChild(liveBody); childA.body.textContent = ''; childA.body.appendChild(liveBody); this.#renderBar(childA); }
     else this.#renderPane(childA);
     // the parent tab loses its history to childA; it now holds the division.
-    tab.entries = [{ div }]; tab.cursor = 0;
+    // Whole: the pane had every tab taken, so it is left with one holding it.
+    if (whole) { pane.tabs = [{ entries: [{ div }], cursor: 0 }]; pane.activeTab = 0; }
+    else { tab.entries = [{ div }]; tab.cursor = 0; }
     this.#renderPane(pane);                     // pane.body is now empty → mounts the division
     this.#afterStructure();
     this.#restoreScroll(scroll);
@@ -1177,6 +1692,11 @@ class Gmux extends HTMLElement {
       return;
     }
     this.#cancelClose();
+    //  the seat is an address and closing re-shapes the tree under it, so
+    //  hold the PANE it names across the surgery. Split-then-close is an
+    //  identity (autopromote, below), so a zoom should survive it; only a
+    //  zoom on the pane being closed is really gone.
+    const seated = this.seat ? this.#descend(this.#root, this.seat) : null;
     if (this.seat) this.seatRoot();
     const par = pane.parent;
     if (!par) {
@@ -1234,7 +1754,19 @@ class Gmux extends HTMLElement {
     //   autopromoted ITS sibling, and the sibling came along for the ride.
     //
     const held = owner.tabs.indexOf(ownerTab);
+    //  the survivor's chrome comes up with its tabs. A split hands the bar
+    //  DOWN and strips it from the pane left holding the division, so on the
+    //  way back the owner has no state of its own to keep -- unless it still
+    //  has tabs besides the one that held the division, in which case the bar
+    //  is about those and stays as it is.
+    const soleHolder = owner.tabs.length === 1;
     this.#giveTabsTo(sib, owner);
+    if (soleHolder) {
+      owner.showBar = sib.showBar;
+      owner.dom.classList.toggle('ps-bar-on', !!sib.showBar);
+      owner.nav = sib.nav;
+      owner.dom.classList.toggle('ps-nav-off', !sib.nav);
+    }
     if (held >= 0) {
       owner.tabs.splice(held, 1);                       // it existed only to hold the division
       if (owner.activeTab > held) owner.activeTab--;
@@ -1243,10 +1775,73 @@ class Gmux extends HTMLElement {
     if (owner.activeTab >= owner.tabs.length) owner.activeTab = owner.tabs.length - 1;
     this.#forgetPane(sib);
     this.#renderPane(owner);
+    //  the survivor's tabs were promoted into the owner, so a zoom that was
+    //  on the survivor belongs on the owner now
+    this.#reseat(seated === sib ? owner : seated);
     this.#restoreScroll(scroll);
     this.cursorTo(firstVisibleLeaf(owner, this));
     this.#emit('ps-close', {}); this.#persist();
     this.#refocus();
+  }
+  // +promote: a held pane's tabs go up into the tab that held it, and the pane
+  // goes. The inverse of nest: nest puts a tab's content in a pane of its own,
+  // this takes it back out, and nest-then-promote is the identity.
+  //
+  //   ALL of its tabs move, in their order, with the active one still active,
+  //   and they arrive where the holding tab was rather than at the end --
+  //   coming out of a nesting is going back to where you were, not arriving
+  //   somewhere new. The holding tab existed only to hold the pane, so it
+  //   goes with it.
+  //
+  //   Only a HELD pane answers. One side of a division has a sibling, not a
+  //   holder, and taking its tabs up would leave the other side behind: that
+  //   is what close does, deliberately, with a confirm.
+  promote(id) {
+    const pane = this.#panes.get(id ?? this.#activeId);
+    if (!pane) return false;
+    const par = pane.parent;
+    const owner = par && !par.div ? par.host : null;
+    const held = owner ? owner.tabs.findIndex((t) => ((t.entries[t.cursor] || {}).pane === pane)) : -1;
+    if (held < 0) { this.#flashHint('nothing holds this pane \u2014 promote comes back out of a nesting'); return false; }
+    const scroll = this.#snapshotScroll();
+    const seated = this.seat ? this.#descend(this.#root, this.seat) : null;
+    //  its chrome comes up with its tabs, the way a closed split's survivor
+    //  hands its bar to the pane left holding it -- unless the owner has tabs
+    //  of its own, whose bar is about those and stays as it is
+    const soleHolder = owner.tabs.length === 1;
+    const mine = pane.tabs.length;
+    this.#giveTabsTo(pane, owner);
+    if (soleHolder) {
+      owner.showBar = pane.showBar;
+      owner.dom.classList.toggle('ps-bar-on', !!pane.showBar);
+      owner.nav = pane.nav;
+      owner.dom.classList.toggle('ps-nav-off', !pane.nav);
+    }
+    //  giveTabsTo appends; the tabs belong where the holding tab stood
+    const moved = owner.tabs.splice(owner.tabs.length - mine, mine);
+    owner.tabs.splice(held, 1, ...moved);
+    owner.activeTab = held + (pane.activeTab || 0);
+    if (!owner.tabs.length) owner.tabs.push({ entries: [], cursor: -1 });
+    if (owner.activeTab >= owner.tabs.length) owner.activeTab = owner.tabs.length - 1;
+    this.#forgetPane(pane);
+    this.#renderPane(owner);
+    this.#reseat(seated === pane ? owner : seated);
+    this.#restoreScroll(scroll);
+    this.cursorTo(firstVisibleLeaf(owner, this));
+    this.#emit('ps-promote', { id: owner.id, from: pane.id });
+    this.#persist();
+    this.#refocus();
+    return true;
+  }
+  //  +reseat: put the zoom back on a pane a structural edit kept. Silent when
+  //  the pane is gone or no longer has an address — a seat that cannot be
+  //  read is no seat.
+  #reseat(pane) {
+    if (!pane || !this.#panes.has(pane.id)) return;
+    const addr = this.#addrWithin(this.#root, pane);
+    if (addr == null) return;
+    this.seat = addr;
+    this.#afterStructure();
   }
   // +promote: move a HELD pane's tabs into the pane holding it, and let it go.
   //
@@ -1274,6 +1869,11 @@ class Gmux extends HTMLElement {
   //
   #giveTabsTo(src, dst) {
     const mine = src.tabs;
+    // the active tab's content is on screen, not in its stash: stash it,
+    // so the destination puts the same element back instead of rendering
+    // the moment again (the way a tab switch keeps a leaving tab's content)
+    const live = src.body.firstChild, cur = mine[src.activeTab];
+    if (live && cur && live.tagName !== 'SPLIT-VIEW' && !live.classList.contains('ps-pane')) { cur.el = live; live.remove(); }
     dst.tabs.push(...mine);
     dst.activeTab = dst.tabs.length - mine.length + (src.activeTab || 0);
     dst.tabs.forEach((t) => t.entries.forEach((e) => this.#reparentDiv(e, dst)));
@@ -1310,27 +1910,27 @@ class Gmux extends HTMLElement {
     else if (t.cursor >= t.entries.length) t.cursor = t.entries.length - 1;
     return host;
   }
-  // +moveTabs: give this pane's tabs to the MARKED pane, and go.
+  // +moveTabs: give the MARKED pane's tabs to this one; the marked pane goes.
   //
-  //   Mark a destination with m, then move. The tabs append there; this pane
-  //   goes; and what contained it is left as it stands — a division holding
-  //   the sibling alone, or an empty tab. Nothing follows along and nothing
-  //   collapses, which is what "promote" got wrong: it closed itself, close
-  //   autopromoted the survivor, and the sibling came too.
+  //   You mark the pane you want to MOVE, come to where it should land, and
+  //   press M. Its tabs append here; it goes; and what contained it is left
+  //   as it stands — a division holding the sibling alone, or an empty tab.
+  //   Nothing follows along and nothing collapses, which is what "promote"
+  //   got wrong: it closed itself, close autopromoted the survivor, and the
+  //   sibling came too.
   //
   moveTabs(id) {
-    const src = id ? this.#panes.get(id) : this.cursor;
-    const dst = this.#mark;
-    if (!src) return false;
-    if (!dst) { this.#flashHint('mark a destination first — m on the pane the tabs should go to'); return false; }
-    if (dst === src) { this.#flashHint('a pane cannot take its own tabs'); return false; }
-    // #within(anc, pane) asks whether PANE sits under ANC. The move to refuse
-    // is into a destination that lives inside the source — the source is about
-    // to go, taking the destination with it. A source inside the DESTINATION is
-    // the ordinary case (a child handing its tabs up to its host), so the test
-    // reads this way round and not the other.
-    if (this.#within(src, dst)) { this.#flashHint('that destination is inside this pane'); return false; }
-    if (!src.parent) { this.#flashHint('nothing contains this pane: close it instead'); return false; }
+    const src = this.#mark;
+    const dst = id ? this.#panes.get(id) : this.cursor;
+    if (!dst) return false;
+    if (!src) { this.#flashHint('mark the pane to move first \u2014 m on it, then come here and press M'); return false; }
+    if (src === dst) { this.#flashHint('that is the marked pane \u2014 go to where it should land, then press M'); return false; }
+    // moving `src` removes it, so a destination that lives INSIDE src would go
+    // with it: refuse. #within(anc, pane) asks whether PANE sits under ANC, so
+    // this asks "is dst inside src". The ordinary case — src inside the
+    // destination, a pane handing its tabs up to a container — is allowed.
+    if (this.#within(src, dst)) { this.#flashHint('can\u2019t move a pane into one it contains'); return false; }
+    if (!src.parent) { this.#flashHint('the marked pane is not contained: close it instead'); return false; }
     const scroll = this.#snapshotScroll();
     this.#giveTabsTo(src, dst);
     const left = this.#unhook(src);
@@ -1373,7 +1973,10 @@ class Gmux extends HTMLElement {
     if (div.fold) { sv.setAttribute('primary', primaryEnd ? 'end' : 'start'); sv.setAttribute('collapsed', ''); }
     else { sv.setAttribute('primary', 'start'); sv.removeAttribute('collapsed'); }
   }
-  #afterStructure() { this.#applySeat(); this.#refIndex = null; this.#reconnectDivs(); this.#reposition(); }
+  // the seat is applied LAST: #reconnectDivs rebinds every pane to its
+  // division and lays the split-views out, which would put a hoisted pane
+  // back in its slot and leave the window on a hidden root
+  #afterStructure() { this.#refIndex = null; this.#reconnectDivs(); this.#applySeat(); this.#reposition(); }
   // walk the visible tree, (re)binding each division's owner + child parents, so
   // backrefs stay correct after history/tab moves, and lay out split-views.
   #reconnectDivs() {
@@ -1440,9 +2043,42 @@ class Gmux extends HTMLElement {
     p = firstVisibleLeaf(p, this);                                   // a container: its first leaf is where content is
     const c = p.body.firstChild;
     if (!c || c.tagName === 'SPLIT-VIEW' || c.classList.contains('ps-pane')) return;
-    const t = c.querySelector('[data-focus]') || c.querySelector('[data-nk]') || c;
+    const want = c.querySelector('[data-focus]') || c.querySelector('[data-nk]');
+    const t = want || c;
     if (t.tabIndex < 0 && !t.hasAttribute('tabindex')) t.tabIndex = -1;
     try { t.focus({ preventScroll: true }); } catch (_) {}
+    // Nothing in it says where the keyboard goes yet: the content mounts on
+    // its own clock (an editor is a fetch and a lazy script away), and this
+    // ran the instant the pane did. So the focus becomes an INTENT the
+    // content can satisfy when it is ready, instead of a push that lands on
+    // the pane element and stays there. Every content gets this by marking
+    // data-focus whenever it becomes focusable -- none of them has to know
+    // the host already tried.
+    if (!want) this.#awaitFocus(c);
+  }
+  #focusWatch = null;
+  #awaitFocus(c) {
+    this.#dropFocusWatch();
+    if (!window.MutationObserver) return;
+    const mo = new MutationObserver(() => {
+      const t = c.querySelector('[data-focus]');
+      if (!t) return;
+      this.#dropFocusWatch();
+      // only if the intent still stands: focus sitting on the pane itself (or
+      // nowhere) means nobody has chosen otherwise since.
+      const a = document.activeElement;
+      if (a === c || a === document.body || a == null) { try { t.focus({ preventScroll: true }); } catch (_) {} }
+    });
+    mo.observe(c, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-focus'] });
+    this.#focusWatch = { mo, timer: setTimeout(() => this.#dropFocusWatch(), 5000) };
+  }
+  //  one at a time, and never left watching: a pane that never becomes
+  //  focusable would hold an observer for the life of the page
+  #dropFocusWatch() {
+    if (!this.#focusWatch) return;
+    clearTimeout(this.#focusWatch.timer);
+    this.#focusWatch.mo.disconnect();
+    this.#focusWatch = null;
   }
   // the pane one level up: the owner of the division this pane sits in, or
   // the host whose tab holds this pane (a pane moment)
@@ -1468,6 +2104,10 @@ class Gmux extends HTMLElement {
   }
   sibling() { const c = this.cursor; if (c && c.parent && c.parent.div) { const d = c.parent.div; this.cursorTo(c.parent.slot === 'a' ? d.b : d.a); } }
   escape() {
+    // a set mark is a pending intent (swap, move): escape is backing out, so
+    // it drops it, the way m again does -- otherwise the only way to un-mark
+    // is to remember which pane holds the mark and toggle it there.
+    if (this.#mark) this.clearMark();
     if (this.seat) this.seatRoot();
     else this.#render();
   }
@@ -1562,7 +2202,15 @@ class Gmux extends HTMLElement {
   }
   #hidePill() { if (this.#barToggle) this.#barToggle.classList.remove('on'); this.#undisplace(); this.#holdPill(); this.#pillPane = null; }
   #holdPill() { if (this.#pillTimer) { clearInterval(this.#pillTimer); this.#pillTimer = null; } const el = this.#barToggle && this.#barToggle._count; if (el) el.textContent = ''; }
-  #schedulePillHide(ms) { this.#holdPill(); this.#pillEnd = Date.now() + ms; this.#tickPill(); this.#pillTimer = setInterval(() => this.#tickPill(), 200); }
+  // the quickbar's menu opens OUTSIDE it, so leaving the bar for the menu
+  // must not start the countdown — the bar would vanish from under its own
+  // dropdown while it is being read.
+  #schedulePillHide(ms) {
+    this.#holdPill();
+    if (this.#paneMenu && this.#paneMenu.classList.contains('on')
+        && this.#paneMenu.__anchor && this.#paneMenu.__anchor.closest('.ps-quickbar')) return;
+    this.#pillEnd = Date.now() + ms; this.#tickPill(); this.#pillTimer = setInterval(() => this.#tickPill(), 200);
+  }
   #tickPill() {
     const rem = this.#pillEnd - Date.now();
     if (rem <= 0) { this.#hidePill(); return; }
@@ -1682,7 +2330,9 @@ class Gmux extends HTMLElement {
     if (!this.#root) return;
     let want = this.seat ? this.#descend(this.#root, this.seat) : null;
     if (want === this.#root) want = null;   // root already fills the window on its own
-    if (want !== this.#seatHoist) {
+    //  a hoisted pane that something else reparented is no longer seated,
+    //  whatever we remember: reconcile on the DOM, not on the memory
+    if (want !== this.#seatHoist || (want && want.dom.parentElement !== this)) {
       const scroll = this.#snapshotScroll();   // reparenting a pane zeroes its scrollers — keep them
       if (this.#seatHoist) {
         const p = this.#seatHoist, pp = p.parent;
@@ -1713,8 +2363,8 @@ class Gmux extends HTMLElement {
     this.#applyDivLayout(par.div); this.#render(); this.#persist();
   }
   // expand: fold the COUNTERPART's slot → the selected pane fills (toggle).
-  expand() {
-    const pane = this.cursor, par = pane && pane.parent;
+  expand(id) {
+    const pane = id != null ? this.#panes.get(id) : this.cursor, par = pane && pane.parent;
     if (!par || !par.div) return;
     const other = par.slot === 'a' ? 'b' : 'a';
     par.div.fold = (par.div.fold === other) ? null : other;
@@ -1742,7 +2392,16 @@ class Gmux extends HTMLElement {
   clearMark() { this.#mark = null; this.#renderMark(); }
   swap() {
     const c = this.cursor;
-    if (this.#mark && this.#mark !== c) { if (this.#swapPanes(c, this.#mark)) { this.clearMark(); this.cursorTo(c); this.#persist(); } return; }
+    // the cursor goes with the MARKED pane, not with the one you completed
+    // on: marking is choosing the content you mean to move, so afterwards you
+    // are looking at it, in the place you brought it to. Keeping the other
+    // one threw your focus across the screen to where the marked pane had
+    // been, which is the one place you were not looking.
+    if (this.#mark && this.#mark !== c) {
+      const moved = this.#mark;
+      if (this.#swapPanes(c, moved)) { this.clearMark(); this.cursorTo(moved); this.#persist(); }
+      return;
+    }
     const p = c && c.parent;
     if (!p || !p.div) return;
     const div = p.div, scroll = this.#snapshotScroll();
@@ -1771,7 +2430,7 @@ class Gmux extends HTMLElement {
   cursorToAddr(addr) { if (!this.#root || typeof addr !== 'string') return false; const t = this.#descend(this.#root, addr); if (!t) return false; this.cursorTo(t); return true; }
   #serPane(pane) {
     if (!pane) return null;
-    return { id: pane.ref || undefined, tabs: pane.tabs.map(t => ({ entries: t.entries.map(e => this.#serEntry(e)), cursor: t.cursor, label: t.label || undefined, view: t.view || undefined })), activeTab: pane.activeTab, bar: pane.showBar || undefined, nav: pane.nav === false ? false : undefined, open: pane.open || undefined };
+    return { id: pane.ref || undefined, tabs: pane.tabs.map(t => ({ entries: t.entries.map(e => this.#serEntry(e)), cursor: t.cursor, label: t.label || undefined, view: t.view || undefined, icon: t.icon || undefined, hist: (t.hist && t.hist.length) ? t.hist : undefined })), activeTab: pane.activeTab, bar: pane.showBar || undefined, nav: pane.nav === false ? false : undefined, open: pane.open || undefined };
   }
   #serEntry(e) {
     const name = e.name || undefined;
@@ -1820,8 +2479,11 @@ class Gmux extends HTMLElement {
         return out;
       }),
       cursor: typeof t.cursor === 'number' ? t.cursor : (t.entries && t.entries.length ? 0 : -1),
+      // the lines typed at this tab's command line, oldest first
+      hist: Array.isArray(t.hist) ? t.hist.filter(x => typeof x === 'string') : [],
       label: (typeof t.label === 'string' && t.label) || null,
       view: (typeof t.view === 'string' && t.view) || null,
+      icon: (typeof t.icon === 'string' && t.icon) || null,   // the last icon drawn: shown until the rules are read again
     }));
     pane.activeTab = typeof spec.activeTab === 'number' ? spec.activeTab : 0;
     pane.open = (spec.open && typeof spec.open === 'object') ? spec.open : null;
@@ -1892,13 +2554,24 @@ class Gmux extends HTMLElement {
     return { key: raw.pop(), ctrl: raw.includes('ctrl'), meta: raw.includes('meta') || raw.includes('cmd'), alt: raw.includes('alt') };
   }
   #isPrefix(e) { const p = this.#prefix; return e.key.toLowerCase() === p.key && e.ctrlKey === p.ctrl && e.metaKey === p.meta && e.altKey === p.alt; }
-  // a set mark ARMS a swap: bare Space completes it from anywhere on the page
-  // (no prefix, even mid-move), as long as you're not typing in a field. Lives
-  // at window level so it fires regardless of which element holds focus.
+  // A set mark ARMS its completions: every command declaring `after: 'mark'`
+  // answers its own key BARE from anywhere on the page, no prefix, as long as
+  // you are not typing in a field. Lives at window level so it fires whichever
+  // element holds focus.
+  //
+  //   Both of them, not just the swap. One completion taking a bare key while
+  //   the other wanted the prefix again is the kind of difference nobody can
+  //   be told once and remember.
   #onKeyGlobal = (e) => {
-    if (!this.#mark || e.key !== ' ' || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!this.#mark || e.ctrlKey || e.metaKey || e.altKey) return;
     if (isEditable(e.target) || isEditable(document.activeElement)) return;
-    this.#endRepeat(); this.swap(); e.preventDefault(); e.stopPropagation();
+    const cmd = Gmux.COMMANDS[this.#keys[e.key]];
+    if (!cmd || cmd.after !== 'mark' || !cmd.run) return;
+    // #endRepeat hands focus to the content, so it comes BEFORE the move and
+    // the focus AFTER it: a swap re-appends both panes, and focus given out
+    // first lands on an element that then moves
+    this.#endRepeat(); cmd.run(this); this.focusContent();
+    e.preventDefault(); e.stopPropagation();
   };
   #cancelClose() { if (!this.#pendingClose) return; this.#pendingClose = null; this.#flashHint(''); }
   #onKey = (e) => {
@@ -1913,6 +2586,7 @@ class Gmux extends HTMLElement {
       this.#cancelClose(); return;                                // anything else backs out
     }
     if (this.#histMenu && this.#histMenu.classList.contains('on') && e.key === 'Escape') { this.#closeHistMenu(); e.preventDefault(); e.stopPropagation(); return; }
+    if (this.#paneMenu && this.#paneMenu.classList.contains('on') && e.key === 'Escape') { this.#closePaneMenu(); e.preventDefault(); e.stopPropagation(); return; }
     if (this.#repeat && !this.#awaiting) {
       if (MODS[e.key]) return;
       const d = DIR[e.key];
@@ -1923,7 +2597,7 @@ class Gmux extends HTMLElement {
     if (!this.#awaiting) {
       if (this.#isPrefix(e)) {
         this.#awaiting = true;
-        this.#flashHint('gmux · % split · " stack · c/e collapse/expand · z seat · f flip · r rotate · x close · t/w tab · T bar · : path · i content · <> tab · ,. back/fwd · R refresh · m mark · ␣ swap · [ ] climb/descend · Tab sibling · h highlight · b bars · 1-9 jump · ←↑↓→ move · ⇧←↑↓→ resize');
+        this.#flashHint(this.hintLine());
         clearTimeout(this.#awaitTimer);
         this.#awaitTimer = setTimeout(() => { this.#awaiting = false; this.#flashHint(''); }, 2500);
         e.preventDefault(); e.stopPropagation();
@@ -1935,50 +2609,47 @@ class Gmux extends HTMLElement {
     this.#awaiting = false; clearTimeout(this.#awaitTimer); this.#flashHint('');
     let handled = true;
     const dir = DIR[k];
-    if (k === '%' || k === '|') this.splitRight();
-    else if (k === '"' || k === '-') this.splitDown();
-    else if (k === 'x') this.close();
-    else if (k === 'n') { this.nest(); this.#flashHint('nested: this tab now holds a pane of its own'); }
-    else if (k === 'M') { if (this.moveTabs()) this.#flashHint('tabs moved — this pane is gone, what held it stayed'); }
-    else if (k === 'z') this.seatToggle();
-    else if (k === 'b') { const on = this.toggleBars(); this.#flashHint('pane bars: ' + (on ? 'toggleable on hover' : 'locked')); }
-    else if (k === 'f') this.flip();                   // swap the two sides of this division
-    else if (k === 'c') this.collapse();
-    else if (k === 'e' || k === 'E') this.expand();
-    else if (k === 'h') { const lv = this.cycleHighlight(); this.#flashHint('highlight: ' + ['none', 'active only', 'full'][lv]); }
-    else if (k === 'o') this.focusNext();
-    else if (k === ' ') this.swap();
-    else if (k === 'm') { const on = this.markToggle(); this.#flashHint(on ? 'marked — space on another pane swaps' : 'mark cleared'); }
-    else if (k === 't') this.newTab(this.#activeId);   // always an EMPTY tab: passing a path would dedupe against the tab you are standing in
-    else if (k === 'T') this.setBar(this.#activeId);   // toggle the selected pane's bar
-    else if (k === ':') this.focusNav(this.#activeId); // jump to the navbar to type a path
-    else if (k === 'i') { /* into the content: its input or navigator (focusContent runs below) */ }
-    else if (k === 'w') this.closeTab(this.#activeId, this.cursor ? this.cursor.activeTab : -1);
-    else if (k === '<' || k === ',') { if (k === '<') this.#cycleTab(-1); else this.back(); }
-    else if (k === '>' || k === '.') { if (k === '>') this.#cycleTab(1); else this.forward(); }
-    else if (k === '[') this.climb();
-    else if (k === ']') this.descend();
-    else if (k === 'Tab') this.sibling();
-    else if (k === 'Escape') this.escape();
+    //  The table above owns every key that is just "do this". What is left
+    //  here is what a table cannot say: a range, and the arrows, whose
+    //  meaning changes with shift and which arm a repeat.
+    const named = this.#keys[k];
+    const cmd = Gmux.COMMANDS[named];
+    const tog = cmd ? null : (this.paneToggles || []).find((t) => t.id === named);
+    if (cmd) { if (cmd.run) cmd.run(this); }
+    else if (tog) { const id = this.#activeId; if (!tog.shows || tog.shows(id)) tog.set(id, !tog.get(id)); }
     else if (k >= '1' && k <= '9') this.focusIndex(+k - 1);
-    else if (k === 'r') this.rotate();                 // a quarter turn clockwise; four of them are the identity
-    else if (k === 'R') this.refresh(this.#activeId);   // refresh the moment in place
     else if (dir && e.shiftKey) { this.nudge(dir); this.#arm('resize'); }
     // a prefixed arrow moves ONCE and hands the keys to the pane it landed in,
-    // so ↓ ↑ there walk its navigator right away; another move is another
-    // prefix. Only resize (r, ⇧arrows) keeps the arrows as a repeat.
+    // so down/up there walk its navigator right away; another move is another
+    // prefix. Only resize (shift-arrows) keeps the arrows as a repeat.
     else if (dir) this.focusMove(dir);
     else handled = false;
-    if (handled) { e.preventDefault(); e.stopPropagation(); }
-    // the keyboard chose a pane: give its content the keys. Not while a
-    // move/resize repeat is armed (the arrows are ours until it ends) and not
-    // after `:`, which put the caret in the navbar on purpose
+    // the prefix owns the key that follows it, bound or not. An unbound one
+    // does nothing and stops here: letting it through hands the keystroke to
+    // whatever holds focus, so the chord ends by pressing the row, link or
+    // button the pane happens to be sitting on.
+    e.preventDefault(); e.stopPropagation();
+    // the keyboard chose a pane: give its content the keys. Only when the key
+    // did something -- an unbound one chose nothing. Not while a move/resize
+    // repeat is armed (the arrows are ours until it ends) and not after `:`,
+    // which put the caret in the navbar on purpose
     if (handled && !this.#repeat && k !== ':') this.focusContent();
   };
   #cycleTab(delta) { const p = this.cursor; if (!p || p.tabs.length < 2) return; this.selectTab(p.id, (p.activeTab + delta + p.tabs.length) % p.tabs.length); }
   #arm(kind) { this.#repeat = kind; this.#flashHint((kind === 'resize' ? 'resize' : 'move') + ': ←↑↓→  (any other key or Esc to exit)'); }
   #endRepeat() { this.#repeat = null; this.#flashHint(''); this.focusContent(); }
-  #flashHint(msg) { if (!this.#hint) return; this.#hint.textContent = msg; this.#hint.classList.toggle('on', !!msg); }
+  // A hint with no `ms` persists until the next one replaces it: the awaiting
+  // menu and a move/resize repeat are live state, shown for as long as they
+  // hold. A completion toast ("tabs moved") has no ongoing state behind it, so
+  // it passes an `ms` and clears itself -- otherwise it sits there until the
+  // next prefix, which reads as stuck.
+  #flashHint(msg, ms) {
+    if (!this.#hint) return;
+    clearTimeout(this.#hintTimer);
+    this.#hint.textContent = msg;
+    this.#hint.classList.toggle('on', !!msg);
+    if (msg && ms) this.#hintTimer = setTimeout(() => { if (this.#hint && this.#hint.textContent === msg) this.#flashHint(''); }, ms);
+  }
   #emit(name, detail) { this.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true })); }
 }
 

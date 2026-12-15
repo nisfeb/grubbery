@@ -16,8 +16,27 @@
 ++  test-stash  |.((chk [~ %stash ~] 'stash'))
 ++  test-stash-pop  |.((chk [~ %stash-pop ~] 'stash pop'))
 ++  test-stash-list  |.((chk [~ %stash-list ~] 'stash list'))
+++  test-stash-show  |.((chk [~ %stash-show 0 ~] 'stash show'))
 ::  "stash pop" must NOT be swallowed by the bare "stash" rule
 ++  test-stash-pop-not-shadowed  |.((chk [~ %stash-pop ~] 'stash    pop'))
+++  test-stash-show-not-shadowed  |.((chk [~ %stash-show 0 ~] 'stash    show'))
+::  stash show takes an index, and a path to read one file out of it
+++  test-stash-show-index  |.((chk [~ %stash-show 1 ~] 'stash show 1'))
+++  test-stash-show-path
+  |.((chk [~ %stash-show 0 `'/code/tile.json'] 'stash show 0 /code/tile.json'))
+::  reset --hard <ref>: branch, origin/<branch>, or a hash
+++  test-reset-hard-branch  |.((chk [~ %reset-hard 'main'] 'reset --hard main'))
+++  test-reset-hard-origin
+  |.((chk [~ %reset-hard 'origin/main'] 'reset --hard origin/main'))
+++  test-reset-hard-hash
+  |.  %+  chk  [~ %reset-hard '3482b7e4036f1f5e9c2a1d8e7b6c5a4f3e2d1c0b']
+  'reset --hard 3482b7e4036f1f5e9c2a1d8e7b6c5a4f3e2d1c0b'
+::  a bare reset must NOT parse: git's bare reset keeps the working tree,
+::  and this one would not
+++  test-reset-bare-rejected  |.((chk ~ 'reset main'))
+++  test-reset-no-ref-rejected  |.((chk ~ 'reset --hard'))
+++  test-stash-show-index-path
+  |.((chk [~ %stash-show 2 `'/code/icon.svg'] 'stash show 2 /code/icon.svg'))
 ::  commit — quoted, bare, and --message forms
 ++  test-commit-quoted  |.((chk [~ %commit 'hello world' ~] 'commit -m "hello world"'))
 ++  test-commit-bare  |.((chk [~ %commit 'hi' ~] 'commit -m hi'))

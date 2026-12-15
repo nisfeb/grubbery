@@ -23,9 +23,10 @@
 ::    /requests/      HTTP request grubs       (host)
 ::    /desk/code/     %code nexus synced from source — governs the
 ::                    guest world and nothing else. Carries the code
-::                    plus bill.json, which declares which nexuses to
-::                    create in /desk/data on first install (only when
-::                    empty). bill.json is the ONLY desk-level file;
+::                    plus bill.json, which declares which nexuses live
+::                    in /desk/data: the bill is the whole set, so a
+::                    release makes the names it adds and removes the
+::                    ones it drops. bill.json is the ONLY desk-level file;
 ::                    everything a nexus says about itself (alias, weir,
 ::                    tile, icon) is per-nexus, declared in its own
 ::                    on-load and read by the shell's desk-data descent.
@@ -59,13 +60,26 @@
 ++  on-load
   |=  =ball:tarball
   ^-  bole:tarball
-  =/  code-dir=bole:tarball  [`[`[/ %code] ~ %.n ~] ~]
+  ::  code-dir: a code nexus, sealed with a [~ ~ ~] (permit-nothing) weir.
+  ::  It keeps its neck — /desk/code must BE a code nexus — but it is
+  ::  source the kernel compiles, not something that acts: nothing here
+  ::  pokes, reads or makes anywhere. The seal is what tells the serve
+  ::  gate so: a publisher's html or svg under here is served inert,
+  ::  because it could not poke /sys/eyre itself. An app that wants to
+  ::  serve a page materializes it in its own namespace.
+  =/  code-dir=bole:tarball  [`[`[/ %code] `[~ ~ ~] %.n ~] ~]
   ::  inert-dir: a neck-less directory sealed with a [~ ~ ~] (permit-nothing)
   ::  weir — files sit peekable, governed by nothing, able to reach nothing.
   =/  inert-dir=bole:tarball  [`[~ `[~ ~ ~] %.n ~] ~]
   %+  spin:loader  ball
   :~  (manifest:loader 0)
       [%fall %& [/ %'source.json'] [[/ %json] (source-to-json *source-config)]]
+      ::  where.json: this desk's own place in the namespace, written by
+      ::  whoever made it (the shell pokes it beside source.json). A desk
+      ::  does not ask the kernel where it is; it is told. Seeded null,
+      ::  and read with a fallback to the shell's desks dir, which is
+      ::  where a desk made through the shell lives.
+      [%fall %& [/ %'where.json'] [[/ %json] ~]]
       ::  hold.json: the shell's update window (+desk-held). Held, the desk
       ::  follows and pulls nothing until the shell releases it.
       [%fall %& [/ %'hold.json'] [[/ %json] [%b %.n]]]
@@ -139,7 +153,6 @@
       ::  source.json: watch remote source, sync code on updates
       ::
       [~ %'source.json']
-    ;<  ~  bind:m  (rise-wait:io prod "%desk config: failed")
     |-
     =*  restart  $
     ;<  src-json=json  bind:m  (get-state-as:io ,json)
@@ -203,8 +216,8 @@
         ;<  ~  bind:m  (drop:io /ver ver-road)
         ;<  ~  bind:m  ?~(link (pure:m ~) (drop:io /link u.link))
         restart
-      ::  snapshot the world, then pull the new release
-      ;<  ~  bind:m  (do-snapshot rail)
+      ::  save the world, then pull the new release
+      ;<  ~  bind:m  (ensure-snapshot rail)
       ;<  ~  bind:m  (sync-release ver-road code-road ver-name rail)
       $
         %poke
@@ -227,7 +240,6 @@
       ::  grants (peek on /desk/code + version.json for each open group).
       ::
       [~ %'share.usergroups']
-    ;<  ~  bind:m  (rise-wait:io prod "%desk share: failed")
     |-
     ;<  cur=(set path)  bind:m  (get-state-as:io ,(set path))
     ;<  =sage:tarball  bind:m  take-poke:io
@@ -248,12 +260,11 @@
     ;<  ~  bind:m  (replace:io new)
     $
       ::  asks.sig: (re)compute the desk-level ask.json from the
-      ::  children's weir.json asks. Recomputes once at rise (so a reload
+      ::  children's weir.json asks. Recomputes once on load (so a reload
       ::  refreshes it) and on every poke — the UI button pokes this.
       ::  apply-bill calls the same +aggregate-asks after each sync.
       ::
       [~ %'asks.sig']
-    ;<  ~  bind:m  (rise-wait:io prod "%desk asks: failed")
     |-
     ;<  ~  bind:m  (aggregate-asks rail)
     ;<  =sage:tarball  bind:m  take-poke:io
@@ -264,7 +275,6 @@
       ::  to clear back to live. State is the checked-out N.
       ::
       [~ %'checkout.desk_snap']
-    ;<  ~  bind:m  (rise-wait:io prod "%desk checkout: failed")
     |-
     ;<  =sage:tarball  bind:m  take-poke:io
     =/  jon=json  !<(json q.sage)
@@ -311,7 +321,6 @@
       ::  main.sig: HTTP endpoint for desk management UI
       ::
       [~ %'main.sig']
-    ;<  ~  bind:m  (rise-wait:io prod "%desk /main: failed")
     ::  repair a neck-less /desk/code before anything reads it
     ;<  ~  bind:m  (ensure-code-nexus rail)
     ;<  here=rail:tarball  bind:m  get-here-abs:io
@@ -358,7 +367,6 @@
       ::  /requests/*: individual HTTP request handlers
       ::
       [[%requests ~] @]
-    ;<  ~  bind:m  (rise-wait:io prod "%desk /requests: failed")
     =/  eyre-id=@ta  name.rail
     ;<  [src=@p req=inbound-request:eyre]  bind:m  (get-state-as:io ,[src=@p inbound-request:eyre])
     ;<  here=rail:tarball  bind:m  get-here-abs:io
@@ -387,29 +395,29 @@
       (pure:m ~)
     ?:  =('POST' method.request.req)
       (handle-post eyre-id suffix req rail)
-    (handle-get eyre-id suffix args rail)
-      ::  version.*: on every version change, bootstrap the data nexuses
-      ::  the new bill declares (idempotent), and take the baseline
-      ::  snapshot if the counter is still 0 (a no-op otherwise). We own
-      ::  the version file, not snapshot.ud, so do-snapshot's `over` of the
+    (handle-get eyre-id suffix args rail (rear nex-path))
+      ::  version.*: on every version change, save the world and then
+      ::  bootstrap the data nexuses the new bill declares (idempotent).
+      ::  The save comes first because the bootstrap prunes every
+      ::  /desk/data child the new bill no longer names. We own the
+      ::  version file, not snapshot.ud, so do-snapshot's `over` of the
       ::  counter is an ordinary external write — no self-news loop.
       ::
       [~ @]
     =/  nam=@ta  name.rail
     ?.  =('version.' (end [3 8] nam))  stay:m
-    ;<  ~  bind:m  (rise-wait:io prod "%desk version: failed")
     ;<  init=wave:nexus  bind:m
       (keep:io /self (nex-road:io rail [%& / nam]) ~)
     |-
     ::  act only on a REAL version. A null root version.json is the "not
     ::  synced yet" marker — nothing to bill or snapshot until the first
-    ::  pull writes it. apply-bill + initial-snapshot are both idempotent,
-    ::  so re-running them on each real change is safe.
+    ::  pull writes it. ensure-snapshot dedupes and apply-bill is
+    ::  idempotent, so re-running them on each real change is safe.
     ;<  ver=(unit @t)  bind:m  (own-version rail)
     ;<  ~  bind:m
       ?~  ver  (pure:m ~)
-      ;<  ~  bind:m  (apply-bill rail)
-      (initial-snapshot rail)
+      ;<  ~  bind:m  (ensure-snapshot rail)
+      (apply-bill rail)
     ;<  *  bind:m  (take-news-or-poke /self)
     $
   ==
@@ -518,7 +526,7 @@
   (weld /sys/ames/ships/[(scot %p target)]/root source-path)
 ::  resolve-source: a source string as the path it names NOW. `@name/...`
 ::  resolves the name through /sys/link, waiting for the link when it is
-::  not there yet (a desk may rise before the app it follows); any other
+::  not there yet (a desk may load before the app it follows); any other
 ::  spelling is +parse-path.
 ::
 ++  resolve-source
@@ -617,10 +625,10 @@
   ::  its desk page, and its route still hung — it came back only when the
   ::  desk nexus was reloaded by hand so the repair below could run. Then
   ::  reproduced on a test ship: with the neck absent, a sync left the
-  ::  instance banged; a rise fixed it in one pass.
+  ::  instance banged; a reload fixed it in one pass.
   ::
   ::  +ensure-code-nexus IS that repair, and it was only ever called on
-  ::  rise — which a subscriber does not do by itself. Call it here too,
+  ::  load — which a subscriber does not do by itself. Call it here too,
   ::  where a release actually arrives. On a healthy desk it is one peek
   ::  that returns at once (the neck already matches), so this costs a
   ::  sync nothing; on a wedged one it fixes the neck and restarts the
@@ -636,10 +644,11 @@
     (make:io (nex-road:io rail [%& / ver-name]) |+[content ~])
   (over:io (nex-road:io rail [%& / ver-name]) content)
 ::
-::  apply-bill: ensure every nexus the bill declares exists in /desk/data.
+::  apply-bill: make /desk/data hold exactly the nexuses the bill declares.
 ::  Idempotent and runs on every install AND version bump — it MAKES the
-::  entries that aren't there and SKIPS the ones that are, so a bumped
-::  bill adds its new nexuses and re-runs never collide.
+::  entries that aren't there, SKIPS the ones that are, and hands the rest
+::  to +prune-bill, so a bumped bill adds its new nexuses, drops the ones
+::  it retired, and re-runs never collide.
 ::
 ::  TODO: a desk should ship only the marks it owns. The retired wallet
 ::  repo carried a mar/ full of copies of kernel marks (json, mime, hoon,
@@ -690,17 +699,23 @@
       ~
     `[k p.v]
   ~?  dbg  [%desk-bill (lent entries)]
+  ::  the bill's KEYS, which is what +prune-bill keeps: an entry whose
+  ::  value this version cannot read still protects its instance.
+  =/  billed=(set @ta)
+    (silt (turn ~(tap in ~(key by p.u.bill)) |=(k=@t `@ta`k)))
   =|  made-any=?
   |-
   ?~  entries
+    ;<  gone-any=?  bind:m  (prune-bill rail billed)
     ::  refresh the desk-level ask now that the children are settled — the
     ::  same action asks.sig triggers by hand. Always, since a sync can
     ::  change a child's weir.json without adding a new child.
     ;<  ~  bind:m  (aggregate-asks rail)
-    ::  nudge the shell: new apps exist — sweep now so their followers
-    ::  spawn and their asks notify immediately. Soft: a missing shell
-    ::  must not fail the install.
-    ?.  made-any  (pure:m ~)
+    ::  nudge the shell: the instances moved — sweep now so a new app's
+    ::  follower spawns and its ask notifies immediately, and a removed
+    ::  one stops claiming its link name. Soft: a missing shell must not
+    ::  fail the install.
+    ?.  |(made-any gone-any)  (pure:m ~)
     ;<  *  bind:m
       (poke-soft:io [%& %& /apps/shell %'sweep.sig'] [[/ %sig] ~])
     (pure:m ~)
@@ -722,6 +737,46 @@
   ;<  ~  bind:m  (make:io data-road &+bole)
   =.  made-any  %.y
   $(entries t.entries)
+::
+::  +prune-bill: remove every /desk/data child the bill no longer declares.
+::  A desk's instances ARE its bill: a name that leaves the bill is an app
+::  the publisher retired, and its directory does not merely linger — it
+::  stays a claimant on the app's link name, ahead of whichever desk
+::  carries that app now, so @name resolves to the retired copy. Dropping
+::  the directory is what releases the name; the shell's sweep then rewrites
+::  dest.lanes from the live claimants.
+::
+::  The data is recoverable, not gone: code lands only on a version bump and
+::  +do-snapshot firms the whole world before the release, so the child's
+::  tree sits in the newest snapshot. Poke checkout.desk_snap with {n: N} to
+::  materialize it under /checkout/data and read it back. Report the name
+::  with N so the route is legible from the log alone.
+::
+::  N is snapshot.ud's PREDECESSOR: +do-snapshot tags its firm with the
+::  counter as it stands and then stores the successor, so snapshot.ud is
+::  the next number to hand out and the newest captured world is one below
+::  it. A counter still at 0 has no snapshot to name.
+::
+++  prune-bill
+  |=  [=rail:tarball billed=(set @ta)]
+  =/  m  (fiber:fiber:nexus ,?)
+  ^-  form:m
+  ;<  dv=view:nexus  bind:m  (peek:io (nex-road:io rail [%| /desk/data]) ~)
+  =/  kids=(list @ta)
+    ?.  ?=([%ball *] dv)  ~
+    ~(tap in ~(key by dir.ball.dv))
+  ;<  snap=(unit @ud)  bind:m
+    (peek-as:io (nex-road:io rail [%& / %'snapshot.ud']) ,@ud)
+  =/  newest=(unit @ud)
+    ?~  snap  ~
+    ?:(=(0 u.snap) ~ `(dec u.snap))
+  =/  gone-any=?  %.n
+  |-  ^-  form:m
+  ?~  kids  (pure:m gone-any)
+  ?:  (~(has in billed) i.kids)  $(kids t.kids)
+  ~&  >  [%desk-bill-orphan app=i.kids snapshot=newest]
+  ;<  *  bind:m  (cull-soft:io (nex-road:io rail [%| /desk/data/[i.kids]]))
+  $(kids t.kids, gone-any %.y)
 ::
 ::  +aggregate-asks: union every /desk/data child's weir.json ask into a
 ::  single desk-level ask.json — a list of {app, poke, peek, make}, one
@@ -767,7 +822,7 @@
 ::  /desk/code was created as a plain directory (by an older kernel, or by
 ::  hand) keeps a neck-less code dir forever: the .hoon files land with the
 ::  right blots, nothing compiles them, apply-bill finds no built nexus, and
-::  the app never rises. Reloads do not fix it, and neither does a pull —
+::  the app never loads. Reloads do not fix it, and neither does a pull —
 ::  +sync-dir deliberately PRESERVES the destination's neck so an overwrite
 ::  cannot strip what on-load established.
 ::
@@ -776,8 +831,8 @@
 ::  banged with "no code nexus at <desk>/desk/code/nex/<app>". Seen on a
 ::  real subscriber (2026-09-15) with lattice and auspex wedged that way.
 ::
-::  So assert it on every rise AND after every sync (+sync-release calls
-::  this once the mirror has landed, because a subscriber never rises on
+::  So assert it on every load AND after every sync (+sync-release calls
+::  this once the mirror has landed, because a subscriber never reloads on
 ::  its own): read the dir, and if its neck is not
 ::  [/ %code], re-fold the SAME contents under the right one. Contents are
 ::  untouched (this is the neck-only case of what +sync-dir does with a
@@ -969,8 +1024,11 @@
 ::  snapshot counter (the snapshot's stable identity). An optional
 ::  freeform note rides alongside. Content-addressed, so an axis that
 ::  didn't change dedupes to a no-op firm. The counter is the only label
-::  — no version-derived tagging. Every live-mutating action snapshots
-::  first, so this is the universal "save the world" primitive.
+::  — no version-derived tagging.
+::
+::    Reached through +ensure-snapshot and not called directly: every
+::    live-mutating action must save first, and that is a rule the code
+::    can keep rather than each call site remembering it.
 ::
 ::  wipe-history: drop every firmed revision of the /desk fold
 ::  except the live top — a clean slate before the baseline snapshot.
@@ -988,18 +1046,22 @@
   ?~  targets  (pure:m ~)
   ;<  ~  bind:m  (lose:io (nex-road:io rail [%| /desk]) [%numb `i.targets `i.targets])
   $(targets t.targets)
-::  initial-snapshot: take the baseline snapshot iff none exist yet (the
-::  counter is still 0). Wipes any prior /desk history first — resetting
-::  the counter throws the history away, so snapshot 0 is a clean slate.
-::  Idempotent across restarts.
+::  ensure-snapshot: the save point. Every action that is about to change
+::  the live world calls this and nothing else — the baseline and the
+::  ordinary case are one arm, so a caller cannot reach for the wrong one.
 ::
-++  initial-snapshot
+::    The first save wipes any prior /desk history, because resetting the
+::    counter throws that history away and snapshot 0 is meant to be a
+::    clean slate. Every save after it is a plain firm, which dedupes to
+::    nothing when the world has not moved.
+::
+++  ensure-snapshot
   |=  =rail:tarball
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   ;<  n=(unit @ud)  bind:m
     (peek-as:io (nex-road:io rail [%& / %'snapshot.ud']) ,@ud)
-  ?.  =(0 (fall n 0))  (pure:m ~)
+  ?.  =(0 (fall n 0))  (do-snapshot rail)
   ;<  ~  bind:m  (wipe-history rail)
   (do-snapshot rail)
 ::
@@ -1172,6 +1234,28 @@
   ;<  co=(unit (unit @ud))  bind:m
     (peek-as:io (nex-road:io rail [%& / %'checkout.desk_snap']) ,(unit @ud))
   (pure:m ?~(co ~ u.co))
+::  +desk-where: this desk's own place in the namespace, as written into
+::  where.json by whoever made it. A desk does not ask the kernel where
+::  it is; it is told, by the shell at creation.
+::
+::  Nobody said: a desk made through the shell lives at
+::  /apps/shell/desks/<dir>, so that is assumed AND WRITTEN DOWN, once.
+::  That covers every desk made before where.json existed, and after the
+::  first read the desk is told like any other. `dir` is its directory
+::  name, which the request loop already has; nothing here derives a
+::  position from the rail it was called with.
+::
+++  desk-where
+  |=  [=rail:tarball dir=@ta]
+  =/  m  (fiber:fiber:nexus ,@t)
+  ^-  form:m
+  =/  road=road:tarball  (nex-road:io rail [%& / %'where.json'])
+  ;<  jon=(unit json)  bind:m  (peek-as:io road ,json)
+  ?:  ?=([~ %s *] jon)  (pure:m p.u.jon)
+  ?:  =(%$ dir)  (pure:m '')
+  =/  guess=@t  (crip "/apps/shell/desks/{(trip dir)}")
+  ;<  ~  bind:m  (put:io road [[/ %json] s+guess])
+  (pure:m guess)
 ::  +axis-dir: which directory to READ for an axis — its live dir, or
 ::  /checkout/<axis> when a world snapshot is checked out.
 ::
@@ -1518,8 +1602,8 @@
     ?:  ?=([~ %n *] d)  [%snap (rash p.u.d dem)]
     %live
   ~?  dbg  [%desk-compose code=code-src data=data-src]
-  ::  snapshot the current world first — this recomposition is recoverable
-  ;<  ~  bind:m  (do-snapshot rail)
+  ::  save the current world first — this recomposition is recoverable
+  ;<  ~  bind:m  (ensure-snapshot rail)
   ::  resolve each axis as a neck-preserving bole. %none code = a fresh,
   ::  empty /code nexus (keeps its neck so it's inert but well-formed).
   ;<  code-bole=bole:tarball  bind:m
@@ -1594,7 +1678,7 @@
   [[code ~] `(as-octs:mimes:html msg)]
 ::
 ++  handle-get
-  |=  [eyre-id=@ta suffix=path args=quay:eyre =rail:tarball]
+  |=  [eyre-id=@ta suffix=path args=quay:eyre =rail:tarball dir=@ta]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   ?:  ?=([%cat ?(%code %data) *] suffix)
@@ -1696,30 +1780,6 @@
     =/  bod=octs  (as-octs:mimes:html (en:json:html json))
     ;<  ~  bind:m  (send-simple:http-res:io eyre-id (mime-response:http-utils [/application/json bod]))
     (pure:m ~)
-  ?:  ?=([%raw ?(%code %data) *] suffix)
-    ::  raw bytes of one file, in its mark's mime form — for <img> etc.
-    =/  dir=path  (axis-dir rail i.t.suffix =('live' (fall (quay-get args 'mode') 'live')))
-    =/  want=(unit @t)  (quay-get args 'path')
-    ?~  want
-      ;<  ~  bind:m  (respond eyre-id rail 400 'path required')
-      (pure:m ~)
-    =/  full=path  (stab u.want)
-    ;<  hit=(unit bfile)  bind:m  (locate-file rail dir ~ full)
-    ?~  hit
-      ;<  ~  bind:m  (respond eyre-id rail 404 'no such file')
-      (pure:m ~)
-    ;<  got=(unit mime)  bind:m  (mime-of rail dir ~ u.hit)
-    ?~  got
-      ;<  ~  bind:m  (respond eyre-id rail 404 'no mime form')
-      (pure:m ~)
-    ::  a followed desk's files are its publisher's: one that would run
-    ::  in a browser goes out as inert text, as the kernel's
-    ::  serve-sandbox sends a sandboxed grub's
-    =/  out=simple-payload:http
-      ?:  (runnable-mime:http-utils p.u.got)  (inert-response:http-utils q.u.got)
-      (mime-response:http-utils u.got)
-    ;<  ~  bind:m  (send-simple:http-res:io eyre-id out)
-    (pure:m ~)
   ?:  ?=([%tree ?(%code %data) *] suffix)
     ::  file tree of an axis — its live dir, or /checkout when checked out
     =/  live=?  =('live' (fall (quay-get args 'mode') 'live'))
@@ -1763,7 +1823,7 @@
       ;<  ~  bind:m
         (send-simple:http-res:io eyre-id (mime-response:http-utils [/application/json bod]))
       (pure:m ~)
-    =/  code-path=path           (parse-path code.u.config)
+    ;<  code-path=path  bind:m  (resolve-source code.u.config)
     =/  code-road=road:tarball   [%& %| code-path]
     =/  ver-road=road:tarball    [%& %& code-path %'version.json']
     ;<  src-view=view:nexus  bind:m  (peek:io code-road ~)
@@ -1803,9 +1863,14 @@
     ;<  share=(unit (set path))  bind:m
       (peek-as:io (nex-road:io rail [%& / %'share.usergroups']) ,(set path))
     ;<  co=(unit @ud)  bind:m  (checkout-snap rail)
+    ;<  where=@t  bind:m  (desk-where rail dir)
     =/  =json
       %-  pairs:enjs:format
-      :~  ['source' (fall src-json ~)]
+      :~  ::  where this desk lives in the namespace: the page builds ball
+          ::  urls from it (its files are served by the kernel, gated
+          ::  there), rather than guessing the path from its own url
+          ['path' s+where]
+          ['source' (fall src-json ~)]
           ['version' ?~(ver ~ s+u.ver)]
           ['snapshots' (snaps-to-json desk-born)]
           ['share' a+(turn ~(tap in (fall share ~)) |=(g=path s+(spat g)))]
@@ -1955,12 +2020,12 @@
   ?~  config
     ~&  >>  %desk-fetch-no-source
     (pure:m ~)
-  =/  code-path=path           (parse-path code.u.config)
+  ;<  code-path=path  bind:m  (resolve-source code.u.config)
   =/  code-road=road:tarball   [%& %| code-path]
   =/  ver-road=road:tarball    [%& %& code-path %'version.json']
   =/  ver-name=@ta             %'version.json'
   ~?  dbg  [%desk-do-fetch code.u.config]
-  ;<  ~  bind:m  (do-snapshot rail)
+  ;<  ~  bind:m  (ensure-snapshot rail)
   (sync-release ver-road code-road ver-name rail)
 ::
 ++  handle-post
@@ -2021,7 +2086,7 @@
   ::
       [%snapshot ~]
     ::  take a world snapshot now (both axes together)
-    ;<  ~  bind:m  (do-snapshot rail)
+    ;<  ~  bind:m  (ensure-snapshot rail)
     (respond eyre-id rail 200 'snapshotted')
   ::
       [%clear ~]
