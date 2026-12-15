@@ -17,6 +17,7 @@
 ::  the permissions page, the peers panes, and the notifications inbox
 /<  feather-icons  /lib/feather-icons.hoon
 /<  app-js         shell/ui/app.js
+/<  permit-summary-js  shell/ui/permit-summary.js
 /<  app-css        shell/ui/style.css
 /<  permits-html   shell/ui/permits.html
 /<  home-html      shell/ui/home.html
@@ -87,6 +88,7 @@
           [%fall %& [/ui %'http.sig'] [[/ %sig] ~]]
           [%fall %| /ui/requests empty-dir:loader]
           [%over %& [/ui %'app.js'] [[/ %mime] app-js]]
+          [%over %& [/ui %'permit-summary.js'] [[/ %mime] permit-summary-js]]
           [%over %& [/ui %'style.css'] [[/ %mime] app-css]]
           [%over %& [/ui %'permits.html'] [[/ %mime] permits-html]]
           [%over %& [/ui %'peers.js'] [[/ %mime] peers-js]]
@@ -914,9 +916,12 @@
           ;<  ~  bind:m  (send-simple:http-res:io eyre-id (mime-response:http-utils mime))
           (pure:m ~)
         ::  static assets: the shell's javascript and stylesheet
-        ?:  |(?=([%'app.js' ~] suffix) ?=([%'style.css' ~] suffix))
+        ?:  ?|  ?=([%'app.js' ~] suffix)
+                ?=([%'permit-summary.js' ~] suffix)
+                ?=([%'style.css' ~] suffix)
+            ==
           =/  fname=@ta  ?>(?=([@ ~] suffix) i.suffix)
-          =/  ctype=@t   ?:(?=([%'app.js' ~] suffix) 'text/javascript' 'text/css')
+          =/  ctype=@t   ?:(?=([%'style.css' ~] suffix) 'text/css' 'text/javascript')
           ;<  fv=view:nexus  bind:m
             (peek:io (nex-road:io rail [%& /ui fname]) `[/ %mime])
           ?.  ?=([%file *] fv)
