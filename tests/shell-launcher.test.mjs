@@ -197,16 +197,17 @@ test('app.js compiles with valid JS syntax', () => {
   assert.doesNotThrow(() => new vm.Script(appJs, { filename: 'app.js' }));
 });
 
-test('home.html cleans up category labels and removes Other tab', () => {
+test('home.html cleans up category labels and removes redundant Other and Utilities tabs', () => {
   assert.match(homeHtml, /data-kind="app"[^>]*>Apps</);
   assert.match(homeHtml, /data-kind="suite"[^>]*style="display:none"[^>]*>Suites</);
-  assert.match(homeHtml, /data-kind="utility"[^>]*>Utilities</);
+  assert.doesNotMatch(homeHtml, /data-kind="utility"/);
   assert.doesNotMatch(homeHtml, /data-kind="other"/);
   assert.doesNotMatch(homeHtml, /<option value="other">/);
   assert.match(homeHtml, /<option value="utility">Utilities<\/option>/);
   assert.doesNotMatch(homeHtml, /Boiler Room/);
   assert.ok(homeHtml.indexOf('data-kind="app"') < homeHtml.indexOf('data-kind="suite"'));
-  assert.ok(homeHtml.indexOf('data-kind="suite"') < homeHtml.indexOf('data-kind="utility"'));
+  assert.match(homeHtml, /id="utilities-strip" class="util-grid"/);
+  assert.doesNotMatch(styleCss, /\.util-grid\s*\{[^}]*overflow-x:\s*auto/);
 });
 
 test('empty suites (such as empty Groundwire Suite) are always hidden and hide Suites tab', () => {
@@ -271,8 +272,18 @@ test('multi-app suites show the Suites tab; emptying falls back to Apps', () => 
   assert.equal(vm.runInContext('tileTab', sandbox), 'app');
 });
 
-test('Apps vs Utilities tab filtering segregates infrastructure from primary apps', () => {
+test('Apps grid and Utilities grid segregate infrastructure from primary apps', () => {
   const { sandbox, byId } = makeDom();
+  const NodeCtor = byId.get('tiles').constructor;
+  const add = (id) => {
+    const el = new NodeCtor('div');
+    el.id = id;
+    byId.set(id, el);
+    return el;
+  };
+  add('utilities-dock');
+  add('utilities-strip');
+
   vm.runInContext(`
     prefs = { 'hide-solo-suites': true };
     deskCards = [];
@@ -288,20 +299,19 @@ test('Apps vs Utilities tab filtering segregates infrastructure from primary app
     ]);
   `, sandbox);
 
-  // Main Apps tab shows primary apps (including omitted/other kind), never infrastructure
+  // Main Apps grid shows primary apps (including omitted/other kind), never infrastructure
   const appNames = byId.get('tiles').children
     .filter((c) => c.dataset.tile)
     .map((c) => c.dataset.tile);
   assert.deepEqual(appNames, ['calendar.json', 'lattice.json', 'legacy.json']);
   assert.equal(byId.get('tiles-top').children.length, 0);
 
-  // Utilities tab shows infrastructure & utilities plus its section banner
-  vm.runInContext(`setTileTab('utility');`, sandbox);
-  const utilityNames = byId.get('tiles').children
+  // Single Utilities grid below Apps shows infrastructure & utilities in order
+  assert.equal(byId.get('utilities-dock').style.display, '');
+  const utilityNames = byId.get('utilities-strip').children
     .filter((c) => c.dataset.tile)
     .map((c) => c.dataset.tile);
   assert.deepEqual(utilityNames, ['explorer', 'forge', 'gabulote', 'gevolut', 'trunk']);
-  assert.match(byId.get('tiles-top').textContent, /Utilities.*Infrastructure & system utilities/);
 });
 
 test('tile info card uses clean Section and Source labels', () => {
@@ -417,9 +427,11 @@ test('Bento Today surface, Utilities dock, command filter, and mobile breakpoint
   const filteredApps = byId.get('tiles').children.filter((c) => c.classList.contains('tile')).map((c) => c.dataset.tile);
   assert.deepEqual(filteredApps, ['calendar']);
 
-  // Switching to Utilities tab hides Utilities dock to avoid duplication
-  vm.runInContext(`cmdQuery = ''; setTileTab('utility');`, sandbox);
+  // Active command search hides Utilities grid to avoid duplicating matches shown in #tiles
   assert.equal(byId.get('utilities-dock').style.display, 'none');
+  // Clearing search restores Utilities grid
+  vm.runInContext(`cmdQuery = ''; paintTiles();`, sandbox);
+  assert.equal(byId.get('utilities-dock').style.display, '');
 });
 
 test('widget hardening: malformed payloads, tone allowlist, same-origin + ungranted gating, stale clear, and drag deferral', async () => {
@@ -560,10 +572,10 @@ test('search spans apps and utilities across tabs, Ship Pulse avoids stale defau
   assert.deepEqual(suiteSearch, ['forge']);
   assert.equal(byId.get('utilities-dock').style.display, 'none');
 
-  // M7: Searching from Utilities tab still finds Apps
-  vm.runInContext(`setTileTab('utility'); cmdQuery = 'alpha'; paintTiles();`, sandbox);
-  const utilSearch = byId.get('tiles').children.filter((c) => c.dataset.tile).map((c) => c.dataset.tile);
-  assert.deepEqual(utilSearch, ['pack/a.json']);
+  // M7: Searching from Apps finds both apps and utilities
+  vm.runInContext(`setTileTab('app'); cmdQuery = 'alpha'; paintTiles();`, sandbox);
+  const appSearch = byId.get('tiles').children.filter((c) => c.dataset.tile).map((c) => c.dataset.tile);
+  assert.deepEqual(appSearch, ['pack/a.json']);
 
   // M3: Broken tile image removes has-img so fallback initial remains visible
   const brokenTile = vm.runInContext(`buildTile({ name: 'broken', title: 'Broken', color: '#333', image: '/missing.png' })`, sandbox);

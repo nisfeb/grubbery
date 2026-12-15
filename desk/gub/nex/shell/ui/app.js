@@ -991,7 +991,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var dock = document.getElementById('utilities-dock');
     var strip = document.getElementById('utilities-strip');
     if (!dock || !strip) return;
-    if (showingHidden || tileTab === 'utility' || cmdQuery) {
+    if (showingHidden || cmdQuery) {
       dock.style.display = 'none';
       return;
     }
@@ -1007,11 +1007,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     dock.style.display = '';
     strip.innerHTML = '';
     ordered.forEach(function(t) {
-      var a = document.createElement('a');
-      a.className = 'util-pill';
-      a.href = (t.href && safeUrl(t.href)) ? t.href : '#';
-      if (t.href && safeUrl(t.href)) { a.target = '_blank'; a.rel = 'noopener'; }
-      a.title = t.info || t.title || t.name;
+      var card = document.createElement('div');
+      card.className = 'util-pill' + (t.suspended ? ' suspended' : '');
+      card.dataset.tile = t.name;
+      card.title = t.info || t.title || t.name;
       var ico = document.createElement('span');
       ico.className = 'util-pill-ico';
       if (t.color) ico.style.backgroundColor = t.color;
@@ -1027,15 +1026,50 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       } else {
         ico.textContent = ((t.title || t.name || '?').trim().charAt(0) || '?').toUpperCase();
       }
-      a.appendChild(ico);
-      a.appendChild(document.createTextNode(t.title || t.name));
+      card.appendChild(ico);
+      var body = document.createElement('div');
+      body.className = 'util-pill-body';
+      var ttl = document.createElement('div');
+      ttl.className = 'util-pill-title';
+      ttl.textContent = t.title || t.name;
+      body.appendChild(ttl);
       if (t.suspended) {
         var stag = document.createElement('span');
         stag.className = 'util-pill-tag';
         stag.textContent = 'Suspended';
-        a.appendChild(stag);
+        body.appendChild(stag);
+      } else if (t.info) {
+        var inf = document.createElement('div');
+        inf.className = 'util-pill-info';
+        inf.textContent = t.info;
+        body.appendChild(inf);
       }
-      strip.appendChild(a);
+      card.appendChild(body);
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'util-pill-menu tile-menu-btn';
+      btn.title = isAppTile(t) ? 'App settings' : 'Tile settings';
+      btn.setAttribute('aria-label', btn.title);
+      btn.setAttribute('aria-haspopup', 'menu');
+      btn.setAttribute('aria-expanded', 'false');
+      btn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>';
+      btn.onclick = function(e) { e.preventDefault(); e.stopPropagation(); openTileMenu(card, btn, t.name); };
+      card.appendChild(btn);
+      card.addEventListener('contextmenu', function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        openTileMenu(card, btn, t.name, { x: e.clientX, y: e.clientY });
+      });
+      if (t.href && safeUrl(t.href)) {
+        var a = document.createElement('a');
+        a.className = 'util-pill-link';
+        a.href = t.href;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        a.setAttribute('aria-label', t.title || t.name);
+        card.appendChild(a);
+      }
+      strip.appendChild(card);
     });
   }
   function updateClock() {
@@ -1922,6 +1956,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
   }
   function setTileTab(k) {
+    if (k !== 'suite') k = 'app';
     if (k === 'suite' && !suitesShown().length) k = 'app';
     tileTab = k;
     syncTabButtons();

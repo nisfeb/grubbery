@@ -226,7 +226,6 @@
             <div id="tile-tabs">
               <button class="ttab active" data-kind="app" onclick="setTileTab('app')">Apps</button>
               <button class="ttab" data-kind="suite" onclick="setTileTab('suite')" style="display:none">Suites</button>
-              <button class="ttab" data-kind="utility" onclick="setTileTab('utility')" title="Infrastructure &amp; system utilities">Utilities</button>
             </div>
             <button id="hidden-btn" class="hdr-btn" onclick="toggleHiddenView()" style="display:none">Hidden</button>
           </div>
@@ -239,13 +238,13 @@
           </div>
         </div>
       </section>
-      <footer id="utilities-dock" class="utilities-dock" style="display:none" aria-label="System utilities">
+      <section id="utilities-dock" class="utilities-dock" style="display:none" aria-label="System utilities">
         <div class="util-label">
           <strong>Utilities</strong>
-          <span>System &amp; infra</span>
+          <span>System &amp; infrastructure</span>
         </div>
-        <div id="utilities-strip" class="util-strip"></div>
-      </footer>
+        <div id="utilities-strip" class="util-grid"></div>
+      </section>
     </main>
   </div>
   <script src="/apps/grubbery/permit-summary.js"></script>
