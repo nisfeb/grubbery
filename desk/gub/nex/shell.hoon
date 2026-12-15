@@ -1945,13 +1945,13 @@
     ::  before switching onto a non-origin relay, verify the relay actually
     ::  shares this desk; if not, keep an existing remote ship source or
     ::  fall back to the origin so apps never stall on an unshared relay.
-    ;<  want=@t  bind:m
+    ;<  serves=?  bind:m
       ?.  ?&(?=(^ tracked) !=(u.tracked distributor))
-        (pure:(fiber:fiber:nexus ,@t) candidate)
-      ;<  serves=?  bind:m  (relay-serves-desk u.tracked name)
-      ?:  serves  (pure:(fiber:fiber:nexus ,@t) candidate)
-      ~&  >>  [%shell-relay-unshared u.tracked name]
-      %-  pure:(fiber:fiber:nexus ,@t)
+        (pure:(fiber:fiber:nexus ,?) %.y)
+      (relay-serves-desk u.tracked name)
+    =/  want=@t
+      ?:  serves  candidate
+      ~&  >>  [%shell-relay-unshared ?~(tracked distributor u.tracked) name]
       ?:  (is-ship-source:dist-lib cur-code)  cur-code
       (desk-source:dist-lib distributor name)
     ?:  =(cur-code want)
