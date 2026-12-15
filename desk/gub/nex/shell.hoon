@@ -3438,7 +3438,8 @@
       (normalize-kind:tile-cat name raw-kind)
       ::  'own' marks a shell-shipped tile; a user's pinned link has none.
       (fall (bind (~(get by m) 'own') |=(=json ?>(?=(%b -.json) p.json))) %.n)
-      (fall (bind (~(get by m) 'widget') |=(=json ?>(?=(%s -.json) p.json))) '')
+      =/  wid=(unit json)  (~(get by m) 'widget')
+      ?.(?=([~ %s *] wid) '' p.u.wid)
   ==
 ::
 ++  read-app-tiles

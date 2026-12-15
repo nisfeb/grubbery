@@ -230,7 +230,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           d.style.cursor = 'pointer';
           d.onclick = function() {
             if (!acked) bellAck(n.id);
-            if (md.url && safeUrl(md.url)) window.open(md.url, '_blank');
+            if (md.url && safeUrl(md.url)) window.open(md.url, '_blank', 'noopener');
           };
         }
         el.appendChild(d);
@@ -437,12 +437,18 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var end = minutesOf(document.getElementById('win-end').value);
     if (on && start === end) { msg.textContent = 'The window needs a start and an end.'; return; }
     msg.textContent = 'saving\u2026';
+    var payload = { on: on, start: start, end: end, offset: hereOffset() };
     fetch('/apps/grubbery/update-window', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ on: on, start: start, end: end, offset: hereOffset() })
+      body: JSON.stringify(payload)
     }).then(function(r) {
       msg.textContent = r.ok ? 'saved' : 'not saved (' + r.status + ')';
+      if (r.ok) {
+        updateWinState = payload;
+        updateWinLoaded = true;
+        renderBento();
+      }
     }).catch(function() { msg.textContent = 'not saved'; });
   }
   function copyShip() {
@@ -453,7 +459,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
 
   function openBell(e) {
-    e.preventDefault();
+    if (e && e.preventDefault) e.preventDefault();
     document.getElementById('bell-backdrop').classList.add('open');
     bellRender();
     bellFetch().then(bellRender);
@@ -500,6 +506,46 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function safeUrl(u) {
     var s = String(u || '').replace(/[\u0000-\u0020]/g, '');
     return !/^[a-z][a-z0-9+.\-]*:/i.test(s) || /^(https?|mailto):/i.test(s);
+  }
+  // widget feeds are fetched directly by the shell: same-origin paths only
+  function sameOriginUrl(u) {
+    if (!u || typeof u !== 'string') return false;
+    var s = u.trim();
+    if (!s || !safeUrl(s)) return false;
+    if (typeof location !== 'undefined' && location && location.origin && location.origin !== 'null') {
+      try {
+        var parsed = new URL(s, location.href);
+        return parsed.origin === location.origin && (parsed.protocol === 'http:' || parsed.protocol === 'https:');
+      } catch (e) {
+        return false;
+      }
+    }
+    return s.charAt(0) === '/' && s.charAt(1) !== '/';
+  }
+  var WIDGET_TONES = { accent: 1, green: 1, amber: 1, red: 1, muted: 1 };
+  function toneClass(t) {
+    return (typeof t === 'string' && Object.prototype.hasOwnProperty.call(WIDGET_TONES, t)) ? (' ' + t) : '';
+  }
+  function sanitizeWidgetData(data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    var clean = {};
+    if (typeof data.stat === 'string') clean.stat = data.stat;
+    if (data.badge && typeof data.badge === 'object' && !Array.isArray(data.badge)) {
+      clean.badge = {
+        text: data.badge.text != null ? String(data.badge.text) : '',
+        tone: typeof data.badge.tone === 'string' ? data.badge.tone : ''
+      };
+    }
+    if (data.highlight && typeof data.highlight === 'object' && !Array.isArray(data.highlight)) {
+      clean.highlight = data.highlight;
+    }
+    if (Array.isArray(data.items)) {
+      clean.items = data.items.filter(function(it) { return it && typeof it === 'object' && !Array.isArray(it); });
+    }
+    if (Array.isArray(data.metrics)) {
+      clean.metrics = data.metrics.filter(function(m) { return m && typeof m === 'object' && !Array.isArray(m); });
+    }
+    return clean;
   }
   bellFetch();
 
@@ -755,7 +801,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     ico.className = 'tile-icon';
     var bg = document.createElement('div');
     bg.className = 'tile-bg';
-    bg.style.background = t.color || '#333';
+    bg.style.backgroundColor = t.color || '#333';
     ico.appendChild(bg);
     var init = document.createElement('span');
     init.className = 'tile-initial';
@@ -818,10 +864,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
     var acts = document.createElement('div');
     acts.className = 'tile-actions';
-    var wBadge = widgetData[t.name] && widgetData[t.name].badge;
+    var wBadge = !(t.root && needsGrant[t.root]) && widgetData[t.name] && widgetData[t.name].badge;
     if (wBadge && wBadge.text) {
       var chip = document.createElement('span');
-      chip.className = 'tile-chip' + (wBadge.tone ? ' ' + String(wBadge.tone).replace(/[^a-z-]/g, '') : '');
+      chip.className = 'tile-chip' + toneClass(wBadge.tone);
       chip.textContent = String(wBadge.text);
       acts.appendChild(chip);
     }
@@ -855,6 +901,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       a.draggable = false;
       a.href = t.href;
       a.target = '_blank';
+      a.rel = 'noopener';
       a.onclick = function(e) {
         if (Date.now() < suppressClickUntil) {
           e.preventDefault();
@@ -885,6 +932,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var widgetData = {};  // tile name -> parsed widget.json payload
   var cmdQuery = '';
   var updateWinState = null;
+  var updateWinLoaded = false;
+  var pendingWidgetRepaint = false;
 
   function applyTheme(theme) {
     var dark = theme === 'dark';
@@ -918,12 +967,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var dock = document.getElementById('utilities-dock');
     var strip = document.getElementById('utilities-strip');
     if (!dock || !strip) return;
-    if (showingHidden || tileTab === 'utility') {
+    if (showingHidden || tileTab === 'utility' || cmdQuery) {
       dock.style.display = 'none';
       return;
     }
     var utils = allTiles.filter(function(t) {
-      return !t.hidden && tabOf(t) === 'utility' && matchesCmd(t);
+      return !t.hidden && tabOf(t) === 'utility';
     });
     if (!utils.length) {
       dock.style.display = 'none';
@@ -937,11 +986,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var a = document.createElement('a');
       a.className = 'util-pill';
       a.href = (t.href && safeUrl(t.href)) ? t.href : '#';
-      if (t.href && safeUrl(t.href)) a.target = '_blank';
+      if (t.href && safeUrl(t.href)) { a.target = '_blank'; a.rel = 'noopener'; }
       a.title = t.info || t.title || t.name;
       var ico = document.createElement('span');
       ico.className = 'util-pill-ico';
-      if (t.color) ico.style.background = t.color;
+      if (t.color) ico.style.backgroundColor = t.color;
       if (t.image) {
         var img = document.createElement('img');
         img.src = t.image;
@@ -986,26 +1035,62 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       })
       .catch(function() {});
     fetch('/apps/grubbery/update-window')
-      .then(function(r) { return r.json(); })
-      .then(function(w) { updateWinState = w || null; renderBento(); })
+      .then(function(r) { return r.ok ? r.json() : null; })
+      .then(function(w) {
+        if (w && typeof w === 'object') {
+          updateWinState = w;
+          updateWinLoaded = true;
+          renderBento();
+        }
+      })
       .catch(function() {});
   }
+  function scheduleWidgetRepaint() {
+    if (dragState) {
+      pendingWidgetRepaint = true;
+      return;
+    }
+    paintTiles();
+  }
   function loadWidgets() {
+    var pruned = false;
+    Object.keys(widgetData).forEach(function(name) {
+      var t = tileData[name];
+      if (!t || t.hidden || (t.root && needsGrant[t.root])) {
+        delete widgetData[name];
+        tileEls[name] = null;
+        pruned = true;
+      }
+    });
+    if (pruned) scheduleWidgetRepaint();
     var targets = allTiles.filter(function(t) {
-      return !t.hidden && t.widget && safeUrl(t.widget);
+      return !t.hidden && t.widget && sameOriginUrl(t.widget) && !(t.root && needsGrant[t.root]);
     });
     if (!targets.length) return;
     targets.forEach(function(t) {
-      fetch(t.widget)
+      fetch(t.widget, { redirect: 'error' })
         .then(function(r) { return r.ok ? r.json() : null; })
         .then(function(data) {
-          if (!data || typeof data !== 'object') return;
-          widgetData[t.name] = data;
+          var clean = sanitizeWidgetData(data);
+          if (!clean) {
+            if (Object.prototype.hasOwnProperty.call(widgetData, t.name)) {
+              delete widgetData[t.name];
+              tileEls[t.name] = null;
+              scheduleWidgetRepaint();
+            }
+            return;
+          }
+          widgetData[t.name] = clean;
           tileEls[t.name] = null;
-          paintTiles();
-          renderBento();
+          scheduleWidgetRepaint();
         })
-        .catch(function() {});
+        .catch(function() {
+          if (Object.prototype.hasOwnProperty.call(widgetData, t.name)) {
+            delete widgetData[t.name];
+            tileEls[t.name] = null;
+            scheduleWidgetRepaint();
+          }
+        });
     });
   }
   function makeBentoCard(opts) {
@@ -1018,11 +1103,18 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (opts.iconBg || opts.iconImg || opts.iconText) {
       var ico = document.createElement('span');
       ico.className = 'bento-icon';
-      if (opts.iconBg) ico.style.background = opts.iconBg;
+      if (opts.iconBg) {
+        ico.style.backgroundColor = opts.iconBg;
+        if (isLightColor(opts.iconBg)) ico.style.color = '#16181f';
+      }
       if (opts.iconImg) {
         var im = document.createElement('img');
         im.src = opts.iconImg;
         im.alt = '';
+        im.onerror = function() {
+          this.style.display = 'none';
+          ico.textContent = opts.iconText || '';
+        };
         ico.appendChild(im);
       } else {
         ico.textContent = opts.iconText || '';
@@ -1045,7 +1137,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (opts.actionHref && safeUrl(opts.actionHref)) {
         act = document.createElement('a');
         act.href = opts.actionHref;
-        if (opts.actionBlank) act.target = '_blank';
+        if (opts.actionBlank) { act.target = '_blank'; act.rel = 'noopener'; }
       } else {
         act = document.createElement('button');
         act.type = 'button';
@@ -1059,10 +1151,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return card;
   }
   function renderAppWidgetCard(tile, w, col) {
+    w = (w && typeof w === 'object') ? w : {};
     var card = makeBentoCard({
       col: col,
-      title: w.title || tile.title || tile.name,
-      stat: w.stat || '',
+      title: tile.title || tile.name,
+      stat: typeof w.stat === 'string' ? w.stat : '',
       iconBg: tile.color || '#5b46c4',
       iconImg: tile.image || '',
       iconText: ((tile.title || tile.name || '?').charAt(0) || '?').toUpperCase(),
@@ -1090,58 +1183,65 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       card.appendChild(hl);
     }
     if (Array.isArray(w.items) && w.items.length) {
-      var list = document.createElement('div');
-      list.className = 'bento-list';
-      w.items.slice(0, 3).forEach(function(it) {
-        var row = document.createElement(it.href && safeUrl(it.href) ? 'a' : 'div');
-        row.className = 'bento-row';
-        if (it.href && safeUrl(it.href)) { row.href = it.href; row.target = '_blank'; }
-        var dot = document.createElement('span');
-        dot.className = 'bento-dot' + (it.tone ? ' ' + String(it.tone).replace(/[^a-z-]/g, '') : '');
-        row.appendChild(dot);
-        var body = document.createElement('div');
-        body.className = 'bento-row-body';
-        var rt = document.createElement('div'); rt.className = 'bento-row-title'; rt.textContent = it.title || '';
-        body.appendChild(rt);
-        if (it.subtitle) {
-          var rs = document.createElement('div'); rs.className = 'bento-row-sub'; rs.textContent = it.subtitle;
-          body.appendChild(rs);
-        }
-        row.appendChild(body);
-        if (it.tag) {
-          var tg = document.createElement('span');
-          tg.className = 'bento-tag' + (it.tone ? ' ' + String(it.tone).replace(/[^a-z-]/g, '') : '');
-          tg.textContent = String(it.tag);
-          row.appendChild(tg);
-        } else if (it.meta || it.time) {
-          var rm = document.createElement('span');
-          rm.className = 'bento-row-meta';
-          rm.textContent = String(it.meta || it.time);
-          row.appendChild(rm);
-        }
-        list.appendChild(row);
-      });
-      card.appendChild(list);
+      var validItems = w.items.filter(function(it) { return it && typeof it === 'object'; }).slice(0, 3);
+      if (validItems.length) {
+        var list = document.createElement('div');
+        list.className = 'bento-list';
+        validItems.forEach(function(it) {
+          var hasHref = !!(it.href && safeUrl(it.href));
+          var row = document.createElement(hasHref ? 'a' : 'div');
+          row.className = 'bento-row';
+          if (hasHref) { row.href = it.href; row.target = '_blank'; row.rel = 'noopener'; }
+          var dot = document.createElement('span');
+          dot.className = 'bento-dot' + toneClass(it.tone);
+          row.appendChild(dot);
+          var body = document.createElement('div');
+          body.className = 'bento-row-body';
+          var rt = document.createElement('div'); rt.className = 'bento-row-title'; rt.textContent = it.title || '';
+          body.appendChild(rt);
+          if (it.subtitle) {
+            var rs = document.createElement('div'); rs.className = 'bento-row-sub'; rs.textContent = it.subtitle;
+            body.appendChild(rs);
+          }
+          row.appendChild(body);
+          if (it.tag) {
+            var tg = document.createElement('span');
+            tg.className = 'bento-tag' + toneClass(it.tone);
+            tg.textContent = String(it.tag);
+            row.appendChild(tg);
+          } else if (it.meta || it.time) {
+            var rm = document.createElement('span');
+            rm.className = 'bento-row-meta';
+            rm.textContent = String(it.meta || it.time);
+            row.appendChild(rm);
+          }
+          list.appendChild(row);
+        });
+        card.appendChild(list);
+      }
     }
     if (Array.isArray(w.metrics) && w.metrics.length) {
-      var mg = document.createElement('div');
-      mg.className = 'bento-metrics';
-      w.metrics.slice(0, 4).forEach(function(m) {
-        var box = document.createElement('div');
-        box.className = 'bento-metric';
-        var mv = document.createElement('div'); mv.className = 'bento-metric-val'; mv.textContent = String(m.value != null ? m.value : '');
-        var ml = document.createElement('div'); ml.className = 'bento-metric-lab'; ml.textContent = String(m.label || '');
-        box.appendChild(mv); box.appendChild(ml);
-        if (typeof m.progress === 'number') {
-          var bar = document.createElement('div'); bar.className = 'bento-progress';
-          var fill = document.createElement('div'); fill.className = 'bento-progress-fill';
-          fill.style.width = Math.max(0, Math.min(100, m.progress)) + '%';
-          bar.appendChild(fill);
-          box.appendChild(bar);
-        }
-        mg.appendChild(box);
-      });
-      card.appendChild(mg);
+      var validMetrics = w.metrics.filter(function(m) { return m && typeof m === 'object'; }).slice(0, 4);
+      if (validMetrics.length) {
+        var mg = document.createElement('div');
+        mg.className = 'bento-metrics';
+        validMetrics.forEach(function(m) {
+          var box = document.createElement('div');
+          box.className = 'bento-metric';
+          var mv = document.createElement('div'); mv.className = 'bento-metric-val'; mv.textContent = String(m.value != null ? m.value : '');
+          var ml = document.createElement('div'); ml.className = 'bento-metric-lab'; ml.textContent = String(m.label || '');
+          box.appendChild(mv); box.appendChild(ml);
+          if (typeof m.progress === 'number') {
+            var bar = document.createElement('div'); bar.className = 'bento-progress';
+            var fill = document.createElement('div'); fill.className = 'bento-progress-fill';
+            fill.style.width = Math.max(0, Math.min(100, m.progress)) + '%';
+            bar.appendChild(fill);
+            box.appendChild(bar);
+          }
+          mg.appendChild(box);
+        });
+        card.appendChild(mg);
+      }
     }
     return card;
   }
@@ -1159,7 +1259,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var asks = bellNotes.filter(function(x) { return x.ask; });
     var notes = bellNotes.filter(function(x) { return !x.ask; });
     var unread = notes.filter(function(x) { return x.mack == null; });
-    var appWidgets = allTiles.filter(function(t) { return !t.hidden && widgetData[t.name]; });
+    var appWidgets = allTiles.filter(function(t) {
+      return !t.hidden && !(t.root && needsGrant[t.root]) && widgetData[t.name];
+    });
 
     // Count total cards so we pick clean balanced column spans (12-col grid)
     var cards = [];
@@ -1182,115 +1284,121 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       else if (n === 2) col = (idx === 0 ? 'col-7' : 'col-5');
       else if (rem === 2 && idx >= n - 2) col = 'col-6';
       else if (rem === 1 && idx === n - 1) col = 'col-12';
-      if (spec.kind === 'widget') {
-        grid.appendChild(renderAppWidgetCard(spec.tile, spec.data, col));
-      } else if (spec.kind === 'asks') {
-        var first = spec.asks[0];
-        var sum = first.summary || (PS && PS.summarizeAsk ? PS.summarizeAsk(first.askData) : null);
-        var items = (sum && sum.items) || [];
-        var c = makeBentoCard({
-          col: col,
-          extraClass: 'bento-ask',
-          title: spec.asks.length === 1 ? (first.app + ' wants permissions') : (spec.asks.length + ' apps want permissions'),
-          stat: spec.asks.length + ' pending',
-          iconBg: '#b4690e',
-          iconText: '!'
-        });
-        var desc = document.createElement('div');
-        desc.className = 'bento-empty';
-        desc.style.color = 'var(--text-secondary)';
-        desc.style.padding = '0';
-        desc.textContent = items.length
-          ? items.slice(0, 2).map(function(i) { return i.label; }).join(' \u00b7 ')
-          : 'Manual approval required before this app can reach ship services.';
-        c.appendChild(desc);
-        var cta = document.createElement('a');
-        cta.className = 'bento-cta';
-        cta.href = spec.asks.length === 1 && first.metadata && safeUrl(first.metadata.url)
-          ? first.metadata.url
-          : '/apps/grubbery/permits';
-        cta.textContent = 'Review \u2192';
-        c.appendChild(cta);
-        grid.appendChild(c);
-      } else if (spec.kind === 'inbox') {
-        var ic = makeBentoCard({
-          col: col,
-          title: 'Inbox',
-          stat: spec.unread.length ? (spec.unread.length + ' unread') : 'All caught up',
-          iconBg: '#5b46c4',
-          iconText: 'N',
-          actionLabel: 'Open \u2192',
-          actionHref: '/grubbery/inbox',
-          actionBlank: true
-        });
-        var recent = spec.unread.length ? spec.unread.slice(0, 3) : spec.notes.slice(0, 2);
-        if (!recent.length) {
-          var em = document.createElement('div');
-          em.className = 'bento-empty';
-          em.textContent = 'No unread notifications. App alerts and reminders appear here.';
-          ic.appendChild(em);
-        } else {
-          var bl = document.createElement('div');
-          bl.className = 'bento-list';
-          recent.forEach(function(item) {
-            var md = item.metadata || {};
-            var r = document.createElement('div');
-            r.className = 'bento-row';
-            r.onclick = function() { openBell(); };
-            var dt = document.createElement('span');
-            dt.className = 'bento-dot ' + (item.mack == null ? 'accent' : 'muted');
-            r.appendChild(dt);
-            var rb = document.createElement('div'); rb.className = 'bento-row-body';
-            var rt = document.createElement('div'); rt.className = 'bento-row-title'; rt.textContent = md.title || '(untitled)';
-            rb.appendChild(rt);
-            if (md.body || item.app) {
-              var rs = document.createElement('div'); rs.className = 'bento-row-sub';
-              rs.textContent = (item.app ? item.app + ' \u00b7 ' : '') + (md.body || '');
-              rb.appendChild(rs);
-            }
-            r.appendChild(rb);
-            if (item.created_ms) {
-              var tm = document.createElement('span'); tm.className = 'bento-row-meta'; tm.textContent = bellAgo(item.created_ms);
-              r.appendChild(tm);
-            }
-            bl.appendChild(r);
+      try {
+        if (spec.kind === 'widget') {
+          grid.appendChild(renderAppWidgetCard(spec.tile, spec.data, col));
+        } else if (spec.kind === 'asks') {
+          var first = spec.asks[0];
+          var sum = first.summary || (PS && PS.summarizeAsk ? PS.summarizeAsk(first.askData) : null);
+          var items = (sum && sum.items) || [];
+          var c = makeBentoCard({
+            col: col,
+            extraClass: 'bento-ask',
+            title: spec.asks.length === 1 ? (first.app + ' wants permissions') : (spec.asks.length + ' apps want permissions'),
+            stat: spec.asks.length + ' pending',
+            iconBg: '#b4690e',
+            iconText: '!'
           });
-          ic.appendChild(bl);
+          var desc = document.createElement('div');
+          desc.className = 'bento-empty';
+          desc.style.color = 'var(--text-secondary)';
+          desc.style.padding = '0';
+          desc.textContent = items.length
+            ? items.slice(0, 2).map(function(i) { return i.label; }).join(' \u00b7 ')
+            : 'Manual approval required before this app can reach ship services.';
+          c.appendChild(desc);
+          var cta = document.createElement('a');
+          cta.className = 'bento-cta';
+          cta.href = spec.asks.length === 1 && first.metadata && safeUrl(first.metadata.url)
+            ? first.metadata.url
+            : '/apps/grubbery/permits';
+          cta.textContent = 'Review \u2192';
+          c.appendChild(cta);
+          grid.appendChild(c);
+        } else if (spec.kind === 'inbox') {
+          var ic = makeBentoCard({
+            col: col,
+            title: 'Inbox',
+            stat: spec.unread.length ? (spec.unread.length + ' unread') : 'All caught up',
+            iconBg: '#5b46c4',
+            iconText: 'N',
+            actionLabel: 'Open \u2192',
+            actionHref: '/grubbery/inbox',
+            actionBlank: true
+          });
+          var recent = spec.unread.length ? spec.unread.slice(0, 3) : spec.notes.slice(0, 2);
+          if (!recent.length) {
+            var em = document.createElement('div');
+            em.className = 'bento-empty';
+            em.textContent = 'No unread notifications. App alerts and reminders appear here.';
+            ic.appendChild(em);
+          } else {
+            var bl = document.createElement('div');
+            bl.className = 'bento-list';
+            recent.forEach(function(item) {
+              var md = item.metadata || {};
+              var r = document.createElement('button');
+              r.type = 'button';
+              r.className = 'bento-row';
+              r.onclick = function(e) { openBell(e); };
+              var dt = document.createElement('span');
+              dt.className = 'bento-dot ' + (item.mack == null ? 'accent' : 'muted');
+              r.appendChild(dt);
+              var rb = document.createElement('div'); rb.className = 'bento-row-body';
+              var rt = document.createElement('div'); rt.className = 'bento-row-title'; rt.textContent = md.title || '(untitled)';
+              rb.appendChild(rt);
+              if (md.body || item.app) {
+                var rs = document.createElement('div'); rs.className = 'bento-row-sub';
+                rs.textContent = (item.app ? item.app + ' \u00b7 ' : '') + (md.body || '');
+                rb.appendChild(rs);
+              }
+              r.appendChild(rb);
+              if (item.created_ms) {
+                var tm = document.createElement('span'); tm.className = 'bento-row-meta'; tm.textContent = bellAgo(item.created_ms);
+                r.appendChild(tm);
+              }
+              bl.appendChild(r);
+            });
+            ic.appendChild(bl);
+          }
+          grid.appendChild(ic);
+        } else if (spec.kind === 'pulse') {
+          var visibleApps = allTiles.filter(function(t) { return !t.hidden && tabOf(t) === 'app'; }).length;
+          var visibleUtils = allTiles.filter(function(t) { return !t.hidden && tabOf(t) === 'utility'; }).length;
+          var winLabel = !updateWinLoaded
+            ? 'Unknown'
+            : ((updateWinState && updateWinState.on)
+              ? (hhmm(updateWinState.start) + '\u2013' + hhmm(updateWinState.end))
+              : 'Always open');
+          var shipStatus = tilesState === 'ready' ? 'Ready' : (tilesState === 'failed' ? 'Offline' : 'Syncing');
+          var pc = makeBentoCard({
+            col: col,
+            title: 'Ship Pulse',
+            stat: shipStatus,
+            iconBg: '#1f8a5b',
+            iconText: '~',
+            actionLabel: 'Settings',
+            onAction: function() { openSettings(); }
+          });
+          var mg = document.createElement('div');
+          mg.className = 'bento-metrics';
+          var pairs = [
+            { val: String(visibleApps), lab: visibleApps === 1 ? 'App' : 'Apps' },
+            { val: String(visibleUtils), lab: visibleUtils === 1 ? 'Utility' : 'Utilities' },
+            { val: spec.asksCount ? (spec.asksCount + ' pending') : 'All clear', lab: 'Permissions' },
+            { val: winLabel, lab: 'Updates' }
+          ];
+          pairs.forEach(function(p) {
+            var m = document.createElement('div'); m.className = 'bento-metric';
+            var mv = document.createElement('div'); mv.className = 'bento-metric-val'; mv.textContent = p.val;
+            var ml = document.createElement('div'); ml.className = 'bento-metric-lab'; ml.textContent = p.lab;
+            m.appendChild(mv); m.appendChild(ml);
+            mg.appendChild(m);
+          });
+          pc.appendChild(mg);
+          grid.appendChild(pc);
         }
-        grid.appendChild(ic);
-      } else if (spec.kind === 'pulse') {
-        var visibleApps = allTiles.filter(function(t) { return !t.hidden && tabOf(t) === 'app'; }).length;
-        var visibleUtils = allTiles.filter(function(t) { return !t.hidden && tabOf(t) === 'utility'; }).length;
-        var winLabel = (updateWinState && updateWinState.on)
-          ? (hhmm(updateWinState.start) + '\u2013' + hhmm(updateWinState.end))
-          : 'Always open';
-        var pc = makeBentoCard({
-          col: col,
-          title: 'Ship Pulse',
-          stat: 'Online',
-          iconBg: '#1f8a5b',
-          iconText: '~',
-          actionLabel: 'Settings',
-          onAction: function() { openSettings(); }
-        });
-        var mg = document.createElement('div');
-        mg.className = 'bento-metrics';
-        var pairs = [
-          { val: String(visibleApps), lab: visibleApps === 1 ? 'App' : 'Apps' },
-          { val: String(visibleUtils), lab: visibleUtils === 1 ? 'Utility' : 'Utilities' },
-          { val: spec.asksCount ? (spec.asksCount + ' pending') : 'All clear', lab: 'Permissions' },
-          { val: winLabel, lab: 'Updates' }
-        ];
-        pairs.forEach(function(p) {
-          var m = document.createElement('div'); m.className = 'bento-metric';
-          var mv = document.createElement('div'); mv.className = 'bento-metric-val'; mv.textContent = p.val;
-          var ml = document.createElement('div'); ml.className = 'bento-metric-lab'; ml.textContent = p.lab;
-          m.appendChild(mv); m.appendChild(ml);
-          mg.appendChild(m);
-        });
-        pc.appendChild(mg);
-        grid.appendChild(pc);
-      }
+      } catch (e) {}
     });
 
     var sub = document.getElementById('bento-subtitle');
@@ -1378,24 +1486,33 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
   function buildSuite(d, kids) {
     var card = document.createElement('div');
-    // has-img is what every image-tile rule keys on, the label's scrim
-    // included — without it a desk's artwork gets no scrim and its title
-    // reads as whatever the picture happens to be behind the text
     card.className = d.icon ? 'tile suite-card has-img' : 'tile suite-card';
+    if (isLightColor(d.color)) card.classList.add('light-bg');
+    var ico = document.createElement('div');
+    ico.className = 'tile-icon';
     var bg = document.createElement('div');
     bg.className = 'tile-bg';
-    bg.style.background = d.color || '#333';
-    card.appendChild(bg);
+    bg.style.backgroundColor = d.color || '#333';
+    ico.appendChild(bg);
+    var init = document.createElement('span');
+    init.className = 'tile-initial';
+    init.setAttribute('aria-hidden', 'true');
+    init.textContent = ((d.title || d.name || '?').trim().charAt(0) || '?').toUpperCase();
+    ico.appendChild(init);
     if (d.icon) {
       var img = document.createElement('img');
       img.className = 'tile-img';
+      img.draggable = false;
       img.src = d.icon;
-      // .tile.has-img:not(.loaded) is hidden, so the card must be told
-      // its image arrived — or failed — or it never shows at all
       img.onload = function() { card.classList.add('loaded'); };
-      img.onerror = function() { this.style.display = 'none'; card.classList.add('loaded'); };
-      card.appendChild(img);
+      img.onerror = function() {
+        this.style.display = 'none';
+        card.classList.remove('has-img');
+        card.classList.add('loaded');
+      };
+      ico.appendChild(img);
     }
+    card.appendChild(ico);
     var lbl = document.createElement('div');
     lbl.className = 'tile-label';
     var ttl = document.createElement('div');
@@ -1678,23 +1795,28 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     updateSuiteTab();
     tilesDiv.classList.toggle('hidden-view', showingHidden);
     var tabsEl = document.getElementById('tile-tabs');
-    if (tileTab === 'suite' && !showingHidden) {
+    if (tileTab === 'suite' && !showingHidden && !cmdQuery) {
       if (tabsEl) tabsEl.style.display = '';
       paintSuites();
       updateHiddenBtn(allTiles.filter(function(t) { return t.hidden; }).length);
+      paintUtilitiesDock();
+      renderBento();
       return;
     }
     var visible = allTiles.filter(function(t) { return !t.hidden; });
     var hidden = allTiles.filter(function(t) { return t.hidden; });
     if (showingHidden && !hidden.length) showingHidden = false;
     tilesDiv.classList.toggle('hidden-view', showingHidden);
-    // the hidden view shows every hidden tile regardless of section; the
-    // normal view splits into Apps and Utilities.
-    var list = showingHidden ? hidden : visible.filter(function(t) { return tabOf(t) === tileTab; });
+    // the hidden view shows every hidden tile regardless of section; active
+    // search filters across all visible apps and utilities; normal view splits
+    // into Apps and Utilities.
+    var list = showingHidden
+      ? hidden
+      : (cmdQuery ? visible : visible.filter(function(t) { return tabOf(t) === tileTab; }));
     if (cmdQuery) list = list.filter(matchesCmd);
     // the tab bar is only meaningful in the normal view.
     if (tabsEl) tabsEl.style.display = showingHidden ? 'none' : '';
-    if (tileTab === 'utility' && !showingHidden) {
+    if (tileTab === 'utility' && !showingHidden && !cmdQuery) {
       var banner = document.createElement('div');
       banner.className = 'section-banner';
       var blbl = document.createElement('span');
@@ -1743,6 +1865,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       el.classList.remove('dragging');
     });
     dragState = null;
+    if (pendingWidgetRepaint) {
+      pendingWidgetRepaint = false;
+      paintTiles();
+    }
   }
   // find the nearest reorderable tile when the pointer is over the grid gap
   // between tiles, so dropping in a 20px gutter still lands cleanly.
@@ -2333,7 +2459,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   // its fields as labelled rows. Empty fields are left out.
   function fillCard(t) {
     var pv = document.getElementById('edit-preview');
-    pv.style.background = t.color || '#333';
+    pv.style.backgroundColor = t.color || '#333';
     pv.classList.toggle('light-bg', !t.image && isLightColor(t.color));
     var old = pv.querySelector('img');
     if (old) old.remove();
@@ -2368,6 +2494,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var a = document.createElement('a');
       a.href = t.href;
       a.target = '_blank';
+      a.rel = 'noopener';
       a.textContent = t.href;
       row('Opens', a);
     }
@@ -2386,7 +2513,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (t.color) {
       var sw = document.createElement('span');
       sw.className = 'swatch';
-      sw.style.background = t.color;
+      sw.style.backgroundColor = t.color;
       var wrap = document.createElement('span');
       wrap.appendChild(sw);
       wrap.appendChild(mono(t.color));
@@ -2411,7 +2538,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     show('edit-pin', false);
     show('edit-hide', false);
     var pv = document.getElementById('edit-preview');
-    pv.style.background = d.color || '#333';
+    pv.style.backgroundColor = d.color || '#333';
     var old = pv.querySelector('img');
     if (old) old.remove();
     if (d.icon) {
@@ -2631,10 +2758,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (e.key === 'Escape') {
         if (cmdQuery) { clearCmdSearch(); } else { inp.blur(); }
       } else if (e.key === 'Enter' && cmdQuery) {
-        var first = tilesDiv.querySelector('.tile .tile-link') ||
-          (document.getElementById('utilities-strip') && document.getElementById('utilities-strip').querySelector('.util-pill'));
+        var first = tilesDiv.querySelector('.tile .tile-link');
         if (first && first.href && safeUrl(first.href)) {
-          window.open(first.href, '_blank');
+          window.open(first.href, '_blank', 'noopener');
         }
       }
     });

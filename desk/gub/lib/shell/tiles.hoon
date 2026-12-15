@@ -62,7 +62,7 @@
 ++  normalize-kind
   |=  [name=@ta raw=@t]
   ^-  @t
-  ?:  ?=(?(%'utility' %'infra' %'infrastructure' %'system') raw)
+  ?:  ?=(?(%'utility' %'boiler-room' %'infra' %'infrastructure' %'system') raw)
     'utility'
   ?:  (~(has in utility-desks) (bare-slug name))
     'utility'

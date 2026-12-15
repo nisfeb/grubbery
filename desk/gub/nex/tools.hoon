@@ -71,10 +71,23 @@
         ::    what executes the handler, so nothing runs here
         ::
           [~ %'main.sig']
-        ::  take one poke, run the command it names, come back for the next
+        ::  take one poke, run the command it names, come back for the next.
+        ::  acks from fire-and-forget /list-reply pokes are consumed and
+        ::  dropped here so they never accumulate in the skip queue.
         ::
+        =/  take-cmd
+          =/  mc  (fiber:fiber:nexus ,[from:fiber:nexus sage:tarball])
+          ^-  form:mc
+          |=  =input:fiber:nexus
+          :+  ~  q.state.input
+          ?+  in.input  [%skip ~]
+            ~  [%wait ~]
+            [~ %poke * *]  [%done from.u.in.input sage.u.in.input]
+            [~ %pack [%list-reply ~] *]  [%cont ..$]
+            [~ %veto *]  [%cont ..$]
+          ==
         |-
-        ;<  [=from:fiber:nexus =sage:tarball]  bind:m  take-poke-from:io
+        ;<  [=from:fiber:nexus =sage:tarball]  bind:m  take-cmd
         ::  one mark, json, keyed by a "cmd" field: a queued poke has to
         ::  stay hydrate-valid, and json is a mark that already exists
         ::
