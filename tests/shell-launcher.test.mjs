@@ -659,3 +659,59 @@ test('command bar Enter on zero-match query never opens stale utilities (N2)', (
   listeners.keydown({ key: 'Enter' });
   assert.deepEqual(opened, [{ u: '/grubbery/forge', t: '_blank', f: 'noopener' }]);
 });
+
+test('Bento Inbox hides already-read history when All caught up, and bellClearRead clears only read notifications', async () => {
+  const { sandbox, byId } = makeDom();
+  const NodeCtor = byId.get('tiles').constructor;
+  const add = (id) => {
+    const el = new NodeCtor('div');
+    el.id = id;
+    byId.set(id, el);
+    return el;
+  };
+  add('bento-section');
+  add('bento-grid');
+  add('bento-subtitle');
+  add('utilities-dock');
+  add('utilities-strip');
+  add('bell-clear-read');
+
+  await new Promise((r) => setTimeout(r, 0));
+
+  const pokes = [];
+  sandbox.fetch = (url, opts) => {
+    if (opts && opts.method === 'POST') pokes.push(JSON.parse(opts.body));
+    return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+  };
+
+  // Seed 2 already-read historical notifications (0 unread)
+  vm.runInContext(`
+    bellNotes = [
+      { id: 'old1', app: 'permissions', created_ms: Date.now() - 7 * 86400000, mack: 1000, metadata: { title: 'armillary/armillary wants permissions' } },
+      { id: 'old2', app: 'permissions', created_ms: Date.now() - 25 * 86400000, mack: 1001, metadata: { title: 'armillary/armillary wants permissions' } }
+    ];
+    renderTiles([{ name: 'orrery', title: 'Orrery', kind: 'app', href: '/apps/orrery' }]);
+    bellRender();
+  `, sandbox);
+
+  // Bento Inbox shows All caught up and clean empty state, NOT stale read rows
+  const grid = byId.get('bento-grid');
+  assert.match(grid.textContent, /All caught up/);
+  assert.match(grid.textContent, /No unread notifications \(2 read in history\)/);
+  assert.doesNotMatch(grid.textContent, /armillary\/armillary wants permissions/);
+  assert.equal(byId.get('bell-clear-read').style.display, '');
+
+  // bellClearRead sends clear ONLY for acked non-ask notifications
+  vm.runInContext(`
+    bellNotes.push(
+      { id: 'unread1', app: 'mail', created_ms: Date.now(), mack: null, metadata: { title: 'Fresh' } },
+      { id: 'ask:/apps/x', app: 'x', ask: true, mack: null, metadata: { title: 'Ask' }, summary: { items: [] } }
+    );
+    bellClearRead();
+  `, sandbox);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(pokes, [
+    { action: 'clear', id: 'old1' },
+    { action: 'clear', id: 'old2' }
+  ]);
+});

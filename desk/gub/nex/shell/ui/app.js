@@ -167,11 +167,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var notes = bellNotes.filter(function(n) { return !n.ask; })
       .sort(function(a, b) { return (b.created_ms || 0) - (a.created_ms || 0); });
     var anyUnacked = notes.some(function(n) { return n.mack == null; });
+    var anyAcked = notes.some(function(n) { return n.mack != null; });
     var ackBtn = document.getElementById('bell-ack-all');
     ackBtn.style.display = anyUnacked ? '' : 'none';
     ackBtn.title = asks.length
       ? 'Marks notifications as read. Permission requests require manual review and are not dismissed.'
       : 'Mark all notifications as read';
+    var clrBtn = document.getElementById('bell-clear-read');
+    if (clrBtn) clrBtn.style.display = anyAcked ? '' : 'none';
     if (!asks.length && !notes.length) {
       el.innerHTML = '<div class="bn-empty">nothing here — a quiet ship</div>';
       return;
@@ -243,7 +246,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
-    }).then(function() { if (cb) cb(); });
+    }).catch(function() {}).then(function() { if (cb) cb(); });
   }
 
   // profile: who this ship is. The @p for now; the panel is where a filled-in
@@ -496,6 +499,19 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         if (--left <= 0) setTimeout(function() { bellFetch().then(bellRender); }, 350);
       });
     });
+  }
+  function bellClearRead() {
+    var read = bellNotes.filter(function(n) { return n.mack != null && !n.ask; });
+    if (!read.length) return;
+    var i = 0;
+    function next() {
+      if (i >= read.length) {
+        setTimeout(function() { bellFetch().then(bellRender); }, 350);
+        return;
+      }
+      bellPoke({ action: 'clear', id: read[i++].id }, next);
+    }
+    next();
   }
   function esc(s) {
     var d = document.createElement('div');
@@ -1326,11 +1342,15 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             actionHref: '/grubbery/inbox',
             actionBlank: true
           });
-          var recent = spec.unread.length ? spec.unread.slice(0, 3) : spec.notes.slice(0, 2);
+          var recent = spec.unread.slice().sort(function(a, b) {
+            return (b.created_ms || 0) - (a.created_ms || 0);
+          }).slice(0, 3);
           if (!recent.length) {
             var em = document.createElement('div');
             em.className = 'bento-empty';
-            em.textContent = 'No unread notifications. App alerts and reminders appear here.';
+            em.textContent = spec.notes.length
+              ? ('No unread notifications (' + spec.notes.length + ' read in history).')
+              : 'No unread notifications. App alerts and reminders appear here.';
             ic.appendChild(em);
           } else {
             var bl = document.createElement('div');
