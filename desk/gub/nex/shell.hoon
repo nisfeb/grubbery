@@ -4876,6 +4876,24 @@
     ==
   =/  kind=@t  (normalize-kind:tile-cat dk 'app')
   [dk title.docket info.docket (color-hex color.docket) img url kind %.n '' suspended]
+::  +try-scry-noun: soft /sys/scry returning ~ on veto/failure so optional
+::  metadata (like kiln pikes) can never break tiles.json.
+++  try-scry-noun
+  |=  =path
+  =/  m  (fiber:fiber:nexus ,(unit *))
+  ^-  form:m
+  ;<  err=(unit tang)  bind:m
+    (poke-soft:io &+&+[/sys/scry %'main.sig'] [[/ %scry-request] [%noun `^path`path]])
+  ?^  err  (pure:m ~)
+  |=  =input:fiber:nexus
+  :+  ~  q.state.input
+  ?+  in.input  [%skip ~]
+      ~  [%wait ~]
+      [~ %veto *]  [%done ~]
+      [~ %poke * *]
+    ?.  =([/ %noun] p.sage.u.in.input)  [%skip ~]
+    [%done `!<(* q.sage.u.in.input)]
+  ==
 ::  +read-docket-tiles: a tile for every desk that ships a desk.docket-0,
 ::  read straight from clay over the /sys/scry service. no desk is
 ::  mirrored for this: a whole-desk mirror of every desk ran a pill
@@ -4888,8 +4906,9 @@
   =/  desks=(list desk)
     =/  got=(each (set desk) tang)  (mule |.(;;((set desk) raw)))
     ?:(?=(%| -.got) ~ ~(tap in p.got))
-  ;<  raw-pikes=*  bind:m  (typed-scry:io * %noun /gx/hood/kiln/pikes/noun)
-  =/  susp=(set desk)  (suspended-from-pikes:tile-cat raw-pikes)
+  ;<  raw-pikes=(unit *)  bind:m  (try-scry-noun /gx/hood/kiln/pikes/noun)
+  =/  susp=(set desk)
+    ?~(raw-pikes ~ (suspended-from-pikes:tile-cat u.raw-pikes))
   =|  acc=(list tile)
   |-  ^-  form:m
   ?~  desks  (pure:m (flop acc))

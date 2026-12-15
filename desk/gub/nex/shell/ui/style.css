@@ -821,13 +821,13 @@
   .tile.suspended .tile-bg,
   .tile.suspended .tile-img { filter: saturate(0.25); opacity: 0.72; }
   .util-pill-tag {
+    align-self: flex-start;
     font-size: 10px;
     font-weight: 600;
     padding: 1px 6px;
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.12);
     color: var(--util-muted);
-    margin-left: 2px;
   }
 
   /* Action buttons in dedicated right flex slot — never overlaps text or warnings */
@@ -1426,4 +1426,7 @@
     .brand-mark { width: 32px; height: 32px; }
     .ship-patp { font-size: 12.5px; }
     .util-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 360px) {
+    .util-grid { grid-template-columns: 1fr; }
   }

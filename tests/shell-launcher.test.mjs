@@ -819,6 +819,14 @@ test('header avatar renders user profile image from contacts/facets with clean f
   assert.equal(avatarBox.querySelector('img'), null);
   assert.equal(avatarBox.textContent, 'S');
   assert.doesNotMatch(homeHtml, /class="brand-mark"[\s\S]*?\/apps\/grubbery\/icon\.svg/);
+
+  // Short @ux colors (leading zeros omitted) and emoji nicknames parse cleanly
+  assert.equal(vm.runInContext(`parseProfileHex('0xa.1234')`, sandbox), '#0a1234');
+  assert.equal(vm.runInContext(`parseProfileHex('0xff')`, sandbox), '#0000ff');
+  assert.equal(vm.runInContext(`parseProfileHex('0x0')`, sandbox), '#000000');
+  vm.runInContext(`renderShipAvatar({ nickname: '🚀Ship', color: '0xa.1234' });`, sandbox);
+  assert.equal(avatarBox.style.backgroundColor, '#0a1234');
+  assert.equal(avatarBox.textContent, '🚀');
 });
 
 test('Today Calendar card loads live events from both nisfeb/calendar (/apps/calendar) and default Grubbery calendar (/grubbery/calendar)', async () => {
@@ -841,54 +849,54 @@ test('Today Calendar card loads live events from both nisfeb/calendar (/apps/cal
   sandbox.location = { origin: 'https://ship.example', href: 'https://ship.example/apps/grubbery' };
   sandbox.URL = URL;
 
-  const now = Date.now();
+  // Use a fixed local-noon anchor (distant month) for deterministic timed event assertions (M1)
+  const noon = new Date(2026, 5, 15, 12, 0, 0, 0).getTime();
+  const nisfebBuilt = vm.runInContext(`buildCalendarWidget(${JSON.stringify({
+    rows: [
+      { id: '1', cat: 'timed', all: false, done: false, l: noon - 10 * 60000, r: noon + 20 * 60000, meta: { name: 'Core Sync', location: 'Gather' } },
+      { id: '2', cat: 'timed', all: false, done: false, l: noon + 90 * 60000, r: noon + 120 * 60000, meta: { name: 'Design Review' } },
+      { id: '3', cat: 'todo', all: false, done: true, l: noon + 1000, r: noon + 1000, meta: { name: 'Already Finished Todo' } }
+    ]
+  })}, ${noon}, '/apps/calendar')`, sandbox);
+  assert.equal(nisfebBuilt.stat, '2 today');
+  assert.equal(nisfebBuilt.highlight.eyebrow, 'NOW');
+  assert.equal(nisfebBuilt.highlight.title, 'Core Sync');
+  assert.equal(nisfebBuilt.items.length, 1);
+  assert.equal(nisfebBuilt.items[0].title, 'Design Review');
+
+  const defaultBuilt = vm.runInContext(`buildCalendarWidget(${JSON.stringify({
+    rows: [
+      { id: 'g1', all: false, l: noon + 45 * 60000, r: noon + 75 * 60000, meta: { name: 'Default Cal Standup' } }
+    ]
+  })}, ${noon}, '/grubbery/calendar')`, sandbox);
+  assert.equal(defaultBuilt.stat, '1 today');
+  assert.equal(defaultBuilt.highlight.eyebrow, 'UP NEXT');
+  assert.equal(defaultBuilt.highlight.title, 'Default Cal Standup');
+
+  // Verify live fetch URL wiring for both /apps/calendar and /grubbery/calendar + M4 unchanged-payload dedupe
   const urls = [];
   sandbox.fetch = (url) => {
     urls.push(url);
-    if (url.startsWith('/apps/calendar/window.json?')) {
-      return Promise.resolve({
-        ok: true,
-        json: () => Promise.resolve({
-          rows: [
-            { id: '1', cat: 'timed', all: false, done: false, l: now - 10 * 60000, r: now + 20 * 60000, meta: { name: 'Core Sync', location: 'Gather' } },
-            { id: '2', cat: 'timed', all: false, done: false, l: now + 90 * 60000, r: now + 120 * 60000, meta: { name: 'Design Review' } },
-            { id: '3', cat: 'todo', all: false, done: true, l: now + 1000, r: now + 1000, meta: { name: 'Already Finished Todo' } }
-          ]
-        })
-      });
-    }
-    if (url.startsWith('/grubbery/calendar/window.json?')) {
-      return Promise.resolve({
-        ok: true,
-        json: () => Promise.resolve({
-          rows: [
-            { id: 'g1', all: false, l: now + 45 * 60000, r: now + 75 * 60000, meta: { name: 'Default Cal Standup' } }
-          ]
-        })
-      });
-    }
-    return Promise.resolve({ ok: false, json: () => Promise.resolve(null) });
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ rows: [] }) });
   };
-
-  // 1. nisfeb/calendar at /apps/calendar
   vm.runInContext(`
     renderTiles([
       { name: 'calendar/calendar.json', title: 'Calendar', kind: 'app', color: '#2b6cb0', href: '/apps/calendar' }
     ]);
   `, sandbox);
   await new Promise((r) => setTimeout(r, 20));
-
   assert.ok(urls.some((u) => u.startsWith('/apps/calendar/window.json?from=')), 'should fetch nisfeb/calendar window.json');
-  const grid = byId.get('bento-grid');
-  assert.equal(grid.children.length, 2); // Calendar + Inbox
-  assert.match(grid.textContent, /Calendar/);
-  assert.match(grid.textContent, /2 today/);
-  assert.match(grid.textContent, /NOW/);
-  assert.match(grid.textContent, /Core Sync/);
-  assert.match(grid.textContent, /Design Review/);
-  assert.doesNotMatch(grid.textContent, /Already Finished Todo/);
+  assert.equal(byId.get('bento-grid').children.length, 2); // Calendar + Inbox
+  assert.match(byId.get('bento-grid').textContent, /Clear today/);
 
-  // 2. Default Grubbery calendar at /grubbery/calendar (no cat/done fields)
+  // M4: Identical refetch leaves tileEls cache intact (no unnecessary DOM rebuild)
+  const cachedBefore = vm.runInContext(`tileEls['calendar/calendar.json']`, sandbox);
+  assert.ok(cachedBefore);
+  vm.runInContext(`loadWidgets();`, sandbox);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(vm.runInContext(`tileEls['calendar/calendar.json']`, sandbox), cachedBefore);
+
+  // Default Grubbery calendar URL fetch
   urls.length = 0;
   vm.runInContext(`
     widgetData = {};
@@ -897,30 +905,33 @@ test('Today Calendar card loads live events from both nisfeb/calendar (/apps/cal
     ]);
   `, sandbox);
   await new Promise((r) => setTimeout(r, 20));
-
   assert.ok(urls.some((u) => u.startsWith('/grubbery/calendar/window.json?from=')), 'should fetch default Grubbery calendar window.json');
-  assert.match(grid.textContent, /UP NEXT/);
-  assert.match(grid.textContent, /Default Cal Standup/);
 
-  // 3. UTC-midnight all-day events: today matches, yesterday/tomorrow excluded even in negative UTC offsets
-  const localNow = new Date(now);
-  const todayUtc = Date.UTC(localNow.getFullYear(), localNow.getMonth(), localNow.getDate());
-  const tomorrowUtc = Date.UTC(localNow.getFullYear(), localNow.getMonth(), localNow.getDate() + 1);
-  const yesterdayUtc = Date.UTC(localNow.getFullYear(), localNow.getMonth(), localNow.getDate() - 1);
+  // 3. UTC-midnight all-day events: today matches, yesterday/tomorrow excluded
+  const todayUtc = Date.UTC(2026, 5, 15);
+  const tomorrowUtc = Date.UTC(2026, 5, 16);
+  const yesterdayUtc = Date.UTC(2026, 5, 14);
   const built = vm.runInContext(`buildCalendarWidget(${JSON.stringify({
     rows: [
       { id: 'y', cat: 'allday', all: true, l: yesterdayUtc, r: todayUtc, meta: { name: 'Yesterday Holiday' } },
       { id: 't', cat: 'allday', all: true, l: todayUtc, r: tomorrowUtc, meta: { name: 'Today Conference' } },
       { id: 'n', cat: 'allday', all: true, l: tomorrowUtc, r: tomorrowUtc + 86400000, meta: { name: 'Tomorrow Flight' } }
     ]
-  })}, ${now}, '/apps/calendar')`, sandbox);
+  })}, ${noon}, '/apps/calendar')`, sandbox);
   assert.equal(built.stat, '1 today');
   assert.equal(built.highlight.title, 'Today Conference');
   assert.equal(built.items, undefined);
 
   // 4. Single-tab class hides segmented pill chrome when Suites is hidden, restores when Suites shown
   assert.equal(byId.get('tile-tabs').classList.contains('single-tab'), true);
-  assert.match(homeHtml, /id="ship-avatar"[^>]*onclick="openMe\(event\)"/);
+  vm.runInContext(`
+    prefs = { 'hide-solo-suites': false };
+    deskCards = [{ name: 'pack.desk', title: 'Pack', info: '' }];
+    allTiles = [{ name: 'pack/a.json', title: 'A', kind: 'app', root: '/apps/shell/desks/pack.desk/desk/data/a' }];
+    paintTiles();
+  `, sandbox);
+  assert.equal(byId.get('tile-tabs').classList.contains('single-tab'), false);
+  assert.match(homeHtml, /id="ship-avatar"[^>]*onclick="openMe\(event\)"[^>]*aria-label="Your profile"/);
   assert.doesNotMatch(homeHtml, /id="profile-btn"/);
   assert.doesNotMatch(homeHtml, /Live ship pulse/);
 });

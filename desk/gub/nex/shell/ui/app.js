@@ -1038,6 +1038,15 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         body.appendChild(inf);
       }
       card.appendChild(body);
+      if (t.href && safeUrl(t.href)) {
+        var a = document.createElement('a');
+        a.className = 'util-pill-link';
+        a.href = t.href;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        a.setAttribute('aria-label', (t.title || t.name) + (t.suspended ? ' (Suspended)' : ''));
+        card.appendChild(a);
+      }
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'util-pill-menu tile-menu-btn';
@@ -1053,15 +1062,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         e.stopPropagation();
         openTileMenu(card, btn, t.name, { x: e.clientX, y: e.clientY });
       });
-      if (t.href && safeUrl(t.href)) {
-        var a = document.createElement('a');
-        a.className = 'util-pill-link';
-        a.href = t.href;
-        a.target = '_blank';
-        a.rel = 'noopener';
-        a.setAttribute('aria-label', t.title || t.name);
-        card.appendChild(a);
-      }
       strip.appendChild(card);
     });
   }
@@ -1078,8 +1078,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function parseProfileHex(raw) {
     if (typeof raw !== 'string') return '';
     var s = raw.trim();
-    var ux = /^0x([0-9a-f]{2})\.?([0-9a-f]{4})$/i.exec(s);
-    if (ux) return '#' + ux[1] + ux[2];
+    if (/^0x/i.test(s)) {
+      var hx = s.slice(2).replace(/\./g, '');
+      if (!/^[0-9a-f]{1,6}$/i.test(hx)) return '';
+      while (hx.length < 6) hx = '0' + hx;
+      return '#' + hx;
+    }
     if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(s)) return s;
     if (/^([0-9a-f]{3}|[0-9a-f]{6})$/i.test(s)) return '#' + s;
     return '';
@@ -1098,7 +1102,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var avatar = profile.avatar || '';
     var color = parseProfileHex(profile.color || '');
     var label = (profile.nickname || profShip || '').replace(/^~/, '').trim();
-    var initial = label ? label.charAt(0).toUpperCase() : '~';
+    var chars = label ? Array.from(label) : [];
+    var initial = chars.length ? chars[0].toUpperCase() : '~';
     box.innerHTML = '';
     if (color) {
       box.style.backgroundColor = color;
@@ -1114,9 +1119,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     fb.textContent = initial;
     if (avatar && safeUrl(avatar)) {
       var img = document.createElement('img');
+      img.referrerPolicy = 'no-referrer';
       img.src = avatar;
-      img.alt = profile.nickname || profShip || 'Profile';
+      img.alt = '';
       img.onerror = function() {
+        if (this.parentNode !== box) return;
         this.remove();
         box.appendChild(fb);
       };
@@ -1329,6 +1336,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             }
             return;
           }
+          if (JSON.stringify(clean) === JSON.stringify(widgetData[t.name])) return;
           widgetData[t.name] = clean;
           tileEls[t.name] = null;
           scheduleWidgetRepaint();
@@ -1366,17 +1374,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
               }
               return;
             }
+            if (JSON.stringify(clean) === JSON.stringify(widgetData[t.name])) return;
             widgetData[t.name] = clean;
             tileEls[t.name] = null;
             scheduleWidgetRepaint();
           })
-          .catch(function() {
-            if (Object.prototype.hasOwnProperty.call(widgetData, t.name)) {
-              delete widgetData[t.name];
-              tileEls[t.name] = null;
-              scheduleWidgetRepaint();
-            }
-          });
+          .catch(function() {});
       });
     }
   }
@@ -1951,9 +1954,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function updateSuiteTab() {
     var tabsEl = document.getElementById('tile-tabs');
     var btn = document.querySelector('#tile-tabs .ttab[data-kind="suite"]');
+    var appBtn = document.querySelector('#tile-tabs .ttab[data-kind="app"]');
     var hasSuites = suitesShown().length > 0;
     if (btn) btn.style.display = hasSuites ? '' : 'none';
     if (tabsEl) tabsEl.classList.toggle('single-tab', !hasSuites);
+    if (appBtn) appBtn.setAttribute('tabindex', hasSuites ? '0' : '-1');
     if (!hasSuites && tileTab === 'suite') {
       openSuite = null;
       tileTab = 'app';
@@ -2997,6 +3002,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (typeof document !== 'undefined' && document.hidden) return;
     loadWidgets();
   }, 300000);
+  document.addEventListener('visibilitychange', function() {
+    if (!document.hidden) loadWidgets();
+  });
 
   // Quick-jump command bar: Cmd/Ctrl+K or '/' focuses, live filters tiles
   // and utilities, Enter launches the first visible match.
