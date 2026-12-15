@@ -402,11 +402,11 @@ test('Bento Today surface, Utilities dock, command filter, and mobile breakpoint
     ]);
   `, sandbox);
 
-  // Bento grid rendered app widget + permissions attention + inbox + ship pulse = 4 cards
-  assert.equal(byId.get('bento-grid').children.length, 4);
+  // Bento grid rendered app widget + permissions attention + inbox = 3 cards
+  assert.equal(byId.get('bento-grid').children.length, 3);
   assert.match(byId.get('bento-grid').textContent, /Orrery/);
   assert.match(byId.get('bento-grid').textContent, /calendar wants permissions/);
-  assert.match(byId.get('bento-grid').textContent, /Ship Pulse/);
+  assert.match(byId.get('bento-grid').textContent, /Inbox/);
 
   // Utilities dock visible on Apps tab with Forge pill
   assert.equal(byId.get('utilities-dock').style.display, '');
@@ -478,7 +478,7 @@ test('widget hardening: malformed payloads, tone allowlist, same-origin + ungran
 
   // H1 + LOW: Malformed null items/metrics did not throw, and title stayed 'Safe App' (not 'SPOOFED TITLE')
   const grid = byId.get('bento-grid');
-  assert.equal(grid.children.length, 3); // Safe App widget + Inbox + Ship Pulse
+  assert.equal(grid.children.length, 2); // Safe App widget + Inbox
   assert.match(grid.textContent, /Safe App/);
   assert.doesNotMatch(grid.textContent, /SPOOFED TITLE/);
   assert.match(grid.textContent, /Real item/);
@@ -507,11 +507,11 @@ test('widget hardening: malformed payloads, tone allowlist, same-origin + ungran
   vm.runInContext(`loadWidgets();`, sandbox);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(vm.runInContext(`pendingWidgetRepaint`, sandbox), true);
-  // Stale widget data deleted (M6), and flushing clearDragUI() repaints grid down to Inbox + Ship Pulse
+  // Stale widget data deleted (M6), and flushing clearDragUI() repaints grid down to Inbox
   assert.equal(vm.runInContext(`'safe' in widgetData`, sandbox), false);
   vm.runInContext(`clearDragUI();`, sandbox);
   assert.equal(vm.runInContext(`pendingWidgetRepaint`, sandbox), false);
-  assert.equal(byId.get('bento-grid').children.length, 2);
+  assert.equal(byId.get('bento-grid').children.length, 1);
 });
 
 test('search spans apps and utilities across tabs, Ship Pulse avoids stale defaults, and UI/CSS review fixes hold', () => {
@@ -539,11 +539,10 @@ test('search spans apps and utilities across tabs, Ship Pulse avoids stale defau
     ]);
   `, sandbox);
 
-  // M6: Before update-window loads, Ship Pulse reports Unknown + Ready (not Always open / Online)
+  // Inbox renders cleanly without static Ship Pulse card
   const gridText = byId.get('bento-grid').textContent;
-  assert.match(gridText, /Unknown/);
-  assert.match(gridText, /Ready/);
-  assert.doesNotMatch(gridText, /Always open/);
+  assert.match(gridText, /Inbox/);
+  assert.doesNotMatch(gridText, /Ship Pulse/);
 
   // LOW: Inbox rows are keyboard-accessible <button type="button">
   const inboxButtons = [];
@@ -808,4 +807,86 @@ test('header avatar renders user profile image from contacts/facets with clean f
   assert.equal(avatarBox.querySelector('img'), null);
   assert.equal(avatarBox.textContent, 'S');
   assert.doesNotMatch(homeHtml, /class="brand-mark"[\s\S]*?\/apps\/grubbery\/icon\.svg/);
+});
+
+test('Today Calendar card loads live events from both nisfeb/calendar (/apps/calendar) and default Grubbery calendar (/grubbery/calendar)', async () => {
+  const { sandbox, byId } = makeDom();
+  const NodeCtor = byId.get('tiles').constructor;
+  const add = (id) => {
+    const el = new NodeCtor('div');
+    el.id = id;
+    byId.set(id, el);
+    return el;
+  };
+  add('bento-section');
+  add('bento-grid');
+  add('bento-subtitle');
+  add('utilities-dock');
+  add('utilities-strip');
+
+  await new Promise((r) => setTimeout(r, 0));
+
+  sandbox.location = { origin: 'https://ship.example', href: 'https://ship.example/apps/grubbery' };
+  sandbox.URL = URL;
+
+  const now = Date.now();
+  const urls = [];
+  sandbox.fetch = (url) => {
+    urls.push(url);
+    if (url.startsWith('/apps/calendar/window.json?')) {
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({
+          rows: [
+            { id: '1', cat: 'timed', all: false, done: false, l: now - 10 * 60000, r: now + 20 * 60000, meta: { name: 'Core Sync', location: 'Gather' } },
+            { id: '2', cat: 'timed', all: false, done: false, l: now + 90 * 60000, r: now + 120 * 60000, meta: { name: 'Design Review' } },
+            { id: '3', cat: 'todo', all: false, done: true, l: now + 1000, r: now + 1000, meta: { name: 'Already Finished Todo' } }
+          ]
+        })
+      });
+    }
+    if (url.startsWith('/grubbery/calendar/window.json?')) {
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({
+          rows: [
+            { id: 'g1', all: false, l: now + 45 * 60000, r: now + 75 * 60000, meta: { name: 'Default Cal Standup' } }
+          ]
+        })
+      });
+    }
+    return Promise.resolve({ ok: false, json: () => Promise.resolve(null) });
+  };
+
+  // 1. nisfeb/calendar at /apps/calendar
+  vm.runInContext(`
+    renderTiles([
+      { name: 'calendar/calendar.json', title: 'Calendar', kind: 'app', color: '#2b6cb0', href: '/apps/calendar' }
+    ]);
+  `, sandbox);
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.ok(urls.some((u) => u.startsWith('/apps/calendar/window.json?from=')), 'should fetch nisfeb/calendar window.json');
+  const grid = byId.get('bento-grid');
+  assert.equal(grid.children.length, 2); // Calendar + Inbox
+  assert.match(grid.textContent, /Calendar/);
+  assert.match(grid.textContent, /2 today/);
+  assert.match(grid.textContent, /NOW/);
+  assert.match(grid.textContent, /Core Sync/);
+  assert.match(grid.textContent, /Design Review/);
+  assert.doesNotMatch(grid.textContent, /Already Finished Todo/);
+
+  // 2. Default Grubbery calendar at /grubbery/calendar (no cat/done fields)
+  urls.length = 0;
+  vm.runInContext(`
+    widgetData = {};
+    renderTiles([
+      { name: 'hatchery/calendar.json', title: 'Calendar', kind: 'app', color: '#2b6cb0', href: '/grubbery/calendar' }
+    ]);
+  `, sandbox);
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.ok(urls.some((u) => u.startsWith('/grubbery/calendar/window.json?from=')), 'should fetch default Grubbery calendar window.json');
+  assert.match(grid.textContent, /UP NEXT/);
+  assert.match(grid.textContent, /Default Cal Standup/);
 });
