@@ -240,6 +240,44 @@
 +$  pipe-3  [bang=(unit tang) proc=(map @ta proc-3)]
 +$  pool-3  (axal pipe-3)
 ::
++|  %frozen-17
+::  %18 gives a queued %news the read it reports -- the cite of the lane
+::  at its new version -- so the content a watcher was told about cannot
+::  be collected before it reads. A %17 news carries versions only. The
+::  chain pend -> take -> proc -> pipe -> pool freezes here; cite is
+::  untouched and stays live.
+::
++$  pend-17
+  $%  [%poke =from =bask:tarball]
+      [%peek =wire =cite]
+      [%peep =wire res=(each (list [=cass:clay lobe=jobe]) tang)]
+      [%code =wire res=(each (axal (map @ta @uv)) (each @uv tang))]
+      [%news =wire =wave]
+      [%kept =wire =kept]
+      [%made =wire err=(unit tang)]
+      [%gone =wire err=(unit tang)]
+      [%pack =wire err=(unit tang)]
+      [%sand =wire err=(unit tang)]
+      [%load =wire err=(unit tang)]
+      [%lost =wire err=(unit tang)]
+      [%gain =wire err=(unit tang)]
+      [%held =wire err=(unit tang)]
+      [%seek =wire res=(each (list [=rail:tarball =cass:clay]) tang)]
+      [%born =wire res=(each (list [=cass:clay tags=(set @t)]) tang)]
+      [%fell =wire]
+      [%veto =dart]
+      [%here =wire =here]
+  ==
++$  ftake-17  [give=(unit give) in=(unit pend-17)]
++$  otake-17  [here=rail:tarball ftake-17]
++$  proc-17
+  $:  process=(each * tang)
+      next=(qeu ftake-17)
+      skip=(qeu ftake-17)
+  ==
++$  pipe-17  [bang=(unit tang) proc=(map @ta proc-17)]
++$  pool-17  (axal pipe-17)
+::
 +|  %versions
 ::  state-0: the full state of the grubbery agent, frozen.
 ::
@@ -251,7 +289,7 @@
 +$  state-0
   $:  %0
       born=born-12  ::  truth: version history for every directory and file
-      =silo:nexus   ::  truth: content-addressed object store with refcounts
+      silo=silo-16  ::  truth: content-addressed object store with refcounts
       =subs:nexus   ::  live: subscription indexes, by target and by watcher
       pool=pool-0   ::  live: the running process for each grub (frozen)
       code=code-2   ::  derived: the build index for each code namespace (frozen)
@@ -266,7 +304,7 @@
 +$  state-1
   $:  %1
       born=born-12  ::  truth: version history for every directory and file
-      =silo:nexus   ::  truth: content-addressed object store with refcounts
+      silo=silo-16  ::  truth: content-addressed object store with refcounts
       =subs:nexus   ::  live: subscription indexes, by target and by watcher
       pool=pool-1   ::  live: the running process for each grub (frozen)
       code=code-2   ::  derived: the build index for each code namespace (frozen)
@@ -282,7 +320,7 @@
 +$  state-2
   $:  %2
       born=born-12  ::  truth: version history for every directory and file
-      =silo:nexus   ::  truth: content-addressed object store with refcounts
+      silo=silo-16  ::  truth: content-addressed object store with refcounts
       =subs:nexus   ::  live: subscription indexes, by target and by watcher
       pool=pool-3   ::  live: the running process for each grub (frozen)
       code=code-2   ::  derived: the build index for each code namespace (frozen)
@@ -298,7 +336,7 @@
 +$  state-3
   $:  %3
       born=born-12  ::  truth: version history for every directory and file
-      =silo:nexus   ::  truth: content-addressed object store with refcounts
+      silo=silo-16  ::  truth: content-addressed object store with refcounts
       =subs:nexus   ::  live: subscription indexes, by target and by watcher
       pool=pool-3   ::  live: the running process for each grub (frozen)
       code=code-4   ::  derived: the build index for each code namespace (frozen)
@@ -314,7 +352,7 @@
 +$  state-4
   $:  %4
       born=born-12  ::  truth: version history for every directory and file
-      =silo:nexus   ::  truth: content-addressed object store with refcounts
+      silo=silo-16  ::  truth: content-addressed object store with refcounts
       =subs:nexus   ::  live: subscription indexes, by target and by watcher
       pool=pool-10    ::  live: the running process for each grub
       code=code-4   ::  derived: the build index for each code namespace (frozen)
@@ -330,7 +368,7 @@
 +$  state-5
   $:  %5
       born=born-12  ::  truth: version history for every directory and file
-      =silo:nexus   ::  truth: content-addressed object store with refcounts
+      silo=silo-16  ::  truth: content-addressed object store with refcounts
       =subs:nexus   ::  live: subscription indexes, by target and by watcher
       pool=pool-10    ::  live: the running process for each grub
       =code:nexus   ::  derived: the build index for each code namespace
@@ -346,7 +384,7 @@
 +$  state-6
   $:  %6
       born=born-12
-      =silo:nexus
+      silo=silo-16
       =subs:nexus
       pool=pool-10
       =code:nexus
@@ -370,7 +408,7 @@
 +$  state-7
   $:  %7
       born=born-12
-      =silo:nexus
+      silo=silo-16
       =subs:nexus
       pool=pool-10
       =code:nexus
@@ -388,6 +426,7 @@
 ++  state-0-to-1
   |=  old=state-0
   ^-  state-1
+  ~>  %slog.[0 leaf+"grubbery: migrating state %0 -> %1"]
   :*  %1
       born.old
       silo.old
@@ -404,6 +443,7 @@
 ++  state-1-to-2
   |=  old=state-1
   ^-  state-2
+  ~>  %slog.[0 leaf+"grubbery: migrating state %1 -> %2"]
   :*  %2
       born.old
       silo.old
@@ -420,6 +460,7 @@
 ++  state-2-to-3
   |=  old=state-2
   ^-  state-3
+  ~>  %slog.[0 leaf+"grubbery: migrating state %2 -> %3"]
   :*  %3
       born.old
       silo.old
@@ -436,6 +477,7 @@
 ++  state-3-to-4
   |=  old=state-3
   ^-  state-4
+  ~>  %slog.[0 leaf+"grubbery: migrating state %3 -> %4"]
   :*  %4
       born.old
       silo.old
@@ -468,7 +510,7 @@
   $:  %8
       born=born-12
       =peak:nexus
-      =silo:nexus
+      silo=silo-16
       =subs:nexus
       pool=pool-10
       =code:nexus
@@ -508,7 +550,7 @@
   $:  %9
       born=born-12
       =peak:nexus
-      =silo:nexus
+      silo=silo-16
       =subs:nexus
       pool=pool-9
       =code:nexus
@@ -527,7 +569,7 @@
   $:  %10
       born=born-12
       =peak:nexus
-      =silo:nexus
+      silo=silo-16
       =subs:nexus
       pool=pool-10
       =code:nexus
@@ -541,6 +583,7 @@
 ++  state-9-to-10
   |=  old=state-9
   ^-  state-10
+  ~>  %slog.[0 leaf+"grubbery: migrating state %9 -> %10"]
   :*  %10
       born.old
       peak.old
@@ -623,7 +666,7 @@
   $:  %11
       born=born-12
       =peak:nexus
-      =silo:nexus
+      silo=silo-16
       =subs:nexus
       pool=pool-11
       =code:nexus
@@ -637,6 +680,7 @@
 ++  state-10-to-11
   |=  old=state-10
   ^-  state-11
+  ~>  %slog.[0 leaf+"grubbery: migrating state %10 -> %11"]
   :*  %11
       born.old
       peak.old
@@ -693,6 +737,7 @@
 ++  state-8-to-9
   |=  old=state-8
   ^-  state-9
+  ~>  %slog.[0 leaf+"grubbery: migrating state %8 -> %9"]
   ::  the peak is seeded from the swept born: same tops, and a damaged
   ::  history's right spine is never read
   =/  swept=born-12  (sweep-dead-born born.old)
@@ -833,6 +878,7 @@
 ++  state-7-to-8
   |=  old=state-7
   ^-  state-8
+  ~>  %slog.[0 leaf+"grubbery: migrating state %7 -> %8"]
   :*  %8
       born.old  *peak:nexus
       silo.old  subs.old  pool.old  code.old
@@ -842,6 +888,7 @@
 ++  state-6-to-7
   |=  old=state-6
   ^-  state-7
+  ~>  %slog.[0 leaf+"grubbery: migrating state %6 -> %7"]
   :*  %7
       (prune-dead-born born.old)
       silo.old  subs.old  pool.old  code.old
@@ -886,6 +933,7 @@
 ++  state-5-to-6
   |=  old=state-5
   ^-  state-6
+  ~>  %slog.[0 leaf+"grubbery: migrating state %5 -> %6"]
   :*  %6
       born.old  silo.old  subs.old  pool.old  code.old
       bins.old  vale.old  remo.old  upki.old  last.old
@@ -893,6 +941,7 @@
 ++  state-4-to-5
   |=  old=state-4
   ^-  state-5
+  ~>  %slog.[0 leaf+"grubbery: migrating state %4 -> %5"]
   :*  %5
       born.old
       silo.old
@@ -974,7 +1023,7 @@
   $:  %12
       born=born-12
       =peak:nexus
-      =silo:nexus
+      silo=silo-16
       =subs:nexus
       pool=pool-14
       =code:nexus
@@ -988,6 +1037,7 @@
 ++  state-11-to-12
   |=  old=state-11
   ^-  state-12
+  ~>  %slog.[0 leaf+"grubbery: migrating state %11 -> %12"]
   :*  %12
       born.old
       peak.old
@@ -1108,12 +1158,31 @@
 +$  peek-14   [ship=@p dest=lane:tarball deep=? blot=(unit blot:tarball) snap=(unit snap-14) snap-id=@uvJ]
 +$  peeks-14  (map [rail:tarball wire] peek-14)
 +$  remo-14   [peeks=peeks-14 snaps=snaps:remo:nexus]
-::  state-15: the tomb pace is gone from the type. Nothing minted one
-::  since %9 except a silo repair, so a stored history should hold none;
-::  one that does loses that entry, which referenced nothing anyway.
+::  state-17: ject identity sheds its compile key and namespace. A leaf
+::  is [lobe blot gain bang]; a tree's neck carries no ckey or ns. Which
+::  build interpreted a grub, and from which namespace, is derived at
+::  read, not stored -- so a mark recompile no longer rewrites or
+::  re-versions every grub that mark touches.
 ::
-+$  state-15
-  $:  %15
++$  state-17
+  $:  %17
+      =born:nexus
+      =peak:nexus
+      =silo:nexus
+      =subs:nexus
+      pool=pool-17
+      =code:nexus
+      =bins:nexus
+      =vale:nexus
+      =remo:nexus
+      =upki:nexus
+      =last:nexus
+      conns=(map @ta binding:eyre)
+      owed=(qeu otake-17)
+      halt=_|
+  ==
++$  state-18
+  $:  %18
       =born:nexus
       =peak:nexus
       =silo:nexus
@@ -1127,10 +1196,274 @@
       =last:nexus
       conns=(map @ta binding:eyre)
       owed=(qeu take:nexus)
+      halt=_|
+  ==
+::  state-15-to-16: the kernel gained a halt flag. A %15 disk predates
+::  the ckey/ns split and the %ball cite's reader position, so its silo,
+::  pool and owed already hold the %16 shapes and pass straight through;
+::  rewriting the ject and the cite belongs to state-16-to-17. Parked
+::  takes are carried, not emptied (a ship upgrading mid-cascade keeps
+::  its place), and an upgrade is never itself a halt.
+::
+++  state-15-to-16
+  |=  old=state-15
+  ^-  state-16
+  ~>  %slog.[0 leaf+"grubbery: migrating state %15 -> %16"]
+  :*  %16
+      born.old  peak.old  silo.old  subs.old  pool.old  code.old
+      bins.old  vale.old  remo.old  upki.old  last.old
+      conns.old  owed.old
+      |
+  ==
+::  state-16: the kernel can be halted. A halted kernel parks every take
+::  in `owed` and drains none of it, while eyre's kernel-served routes go
+::  on answering -- the door that has to stay open when a fiber loop has
+::  saturated the event queue.
+::
+::  Its ject carries the compile key and namespace on the leaf and tree,
+::  and its %ball cite carries no reader position. The shapes below are
+::  frozen only to read a %16 disk; nothing produces them, and the state
+::  is identical to %17 but for silo and the cite inside owed and pool.
+::
++$  leaf-16
+  $:  lobe=nobe:nexus
+      mark=[=blot:tarball ckey=@uv ns=path]
+      gain=?
+      bang=(unit nobe:nexus)
+  ==
++$  tree-16
+  $:  nek=(unit [=neck:tarball ckey=@uv ns=path])
+      gain=?
+      bang=(unit nobe:nexus)
+      fil=(map @ta jobe:nexus)
+      dir=(map @ta [lobe=jobe:nexus weir=(unit weir:nexus)])
+  ==
++$  ject-16
+  $%  [%leaf leaf=leaf-16]
+      [%tree tree=tree-16]
+  ==
++$  silo-16
+  $:  nouns=(map nobe:nexus [refs=@ud =noun])
+      jects=(map jobe:nexus [refs=@ud ject=ject-16])
+  ==
+::  the %16 cite: a %ball peek carries no reader position, so peek-ball
+::  had no namespace to resolve a mark from. These sit inside queued
+::  takes, in owed and in every fiber's input queues.
+::
++$  cite-16
+  $%  [%file =cass:clay lobe=jobe conv=(unit blot:tarball) at=path]
+      [%ball =wave lobe=jobe deep=?]
+      [%none ~]
+      [%miss ~]
+      [%veto ~]
+  ==
++$  pend-16
+  $%  [%poke =from =bask:tarball]
+      [%peek =wire cite=cite-16]
+      [%peep =wire res=(each (list [=cass:clay lobe=jobe]) tang)]
+      [%code =wire res=(each (axal (map @ta @uv)) (each @uv tang))]
+      [%news =wire =wave]
+      [%kept =wire =kept]
+      [%made =wire err=(unit tang)]
+      [%gone =wire err=(unit tang)]
+      [%pack =wire err=(unit tang)]
+      [%sand =wire err=(unit tang)]
+      [%load =wire err=(unit tang)]
+      [%lost =wire err=(unit tang)]
+      [%gain =wire err=(unit tang)]
+      [%held =wire err=(unit tang)]
+      [%seek =wire res=(each (list [=rail:tarball =cass:clay]) tang)]
+      [%born =wire res=(each (list [=cass:clay tags=(set @t)]) tang)]
+      [%fell =wire]
+      [%veto =dart]
+      [%here =wire =here]
+  ==
+::  ftake-16: the fiber-level take (held in a process's queues). otake-16:
+::  the kernel-level take in owed, which also carries its grub position.
+::
++$  ftake-16  [give=(unit give) in=(unit pend-16)]
++$  otake-16  [here=rail:tarball ftake-16]
++$  proc-16
+  $:  process=(each * tang)
+      next=(qeu ftake-16)
+      skip=(qeu ftake-16)
+  ==
++$  pipe-16  [bang=(unit tang) proc=(map @ta proc-16)]
++$  pool-16  (axal pipe-16)
++$  state-16
+  $:  %16
+      =born:nexus
+      =peak:nexus
+      silo=silo-16
+      =subs:nexus
+      pool=pool-16
+      =code:nexus
+      =bins:nexus
+      =vale:nexus
+      =remo:nexus
+      =upki:nexus
+      =last:nexus
+      conns=(map @ta binding:eyre)
+      owed=(qeu otake-16)
+      halt=_|
+  ==
+::  state-16-to-17: a non-destructive, in-place rewrite. Every durable
+::  thing is preserved -- born's full version history, the silo, peak,
+::  subs, remo, code, bins, vale. Nothing is wiped and nothing replayed.
+::
+::  Each stored ject is rewritten to the new shape, dropping the compile
+::  key and namespace from the leaf and the tree's neck. The jobe key is
+::  kept as it stands -- it named the old-shape content and now names the
+::  new; born and every queued reference still resolve, and a rail
+::  re-hashes to its pure-content key on its next write. The only things
+::  that do not survive are ephemeral: live fiber continuations are
+::  rebuilt on load (as +pool-14-to-pool already does), and a queued
+::  %ball peek, which carried no reader position, is given root.
+::
+++  state-16-to-17
+  |=  old=state-16
+  ^-  state-17
+  ~>  %slog.[0 leaf+"grubbery: migrating state %16 -> %17"]
+  =/  new-jects=(map jobe:nexus [refs=@ud ject=ject:nexus])
+    %-  ~(run by jects.silo.old)
+    |=  [refs=@ud j=ject-16]
+    ^-  [refs=@ud ject=ject:nexus]
+    :-  refs
+    ?-  -.j
+        %leaf
+      =/  l=leaf-16  leaf.j
+      [%leaf lobe.l blot.mark.l gain.l bang.l]
+        %tree
+      =/  t=tree-16  tree.j
+      [%tree (bind nek.t |=([n=neck:tarball *] n)) gain.t bang.t fil.t dir.t]
+    ==
+  :*  %17
+      born.old  peak.old
+      [nouns.silo.old new-jects]
+      subs.old
+      (pool-16-to-pool pool.old)
+      code.old  bins.old  vale.old  remo.old
+      upki.old  last.old  conns.old
+      (otakes-16-to-otakes owed.old)
+      halt.old
+  ==
+::  %16 -> %17 cite: a %ball peek gains a reader position. A queued peek
+::  has none to recover, so it is given root -- a mark resolved from there
+::  finds every desk-wide mark, and these are in-flight reads that rerun.
+::
+++  cite-16-to-cite
+  |=  c=cite-16
+  ^-  cite:nexus
+  ?.  ?=(%ball -.c)  c
+  [%ball wave.c lobe.c deep.c /]
+++  pend-16-to-pend
+  |=  p=pend-16
+  ^-  pend-17
+  ?.  ?=(%peek -.p)  p
+  [%peek wire.p (cite-16-to-cite cite.p)]
+++  ftake-16-to-ftake
+  |=  t=ftake-16
+  ^-  ftake-17
+  [give.t ?~(in.t ~ `(pend-16-to-pend u.in.t))]
+++  ftakes-16-to-ftakes
+  |=  q=(qeu ftake-16)
+  ^-  (qeu ftake-17)
+  (~(gas to *(qeu ftake-17)) (turn ~(tap to q) ftake-16-to-ftake))
+++  otakes-16-to-otakes
+  |=  q=(qeu otake-16)
+  ^-  (qeu otake-17)
+  %-  ~(gas to *(qeu otake-17))
+  %+  turn  ~(tap to q)
+  |=  t=otake-16
+  ^-  otake-17
+  [here.t (ftake-16-to-ftake +.t)]
+++  proc-16-to-proc
+  |=  p=proc-16
+  ^-  proc-17
+  :+  ?:  ?=(%| -.process.p)  process.p
+      |+~[leaf+"migrated: process rebuilt on load (%16 -> %17)"]
+    (ftakes-16-to-ftakes next.p)
+  (ftakes-16-to-ftakes skip.p)
+++  pool-16-to-pool
+  |=  p=pool-16
+  ^-  pool-17
+  :-  ?~  fil.p  ~
+      `[bang.u.fil.p (~(run by proc.u.fil.p) proc-16-to-proc)]
+  (~(run by dir.p) pool-16-to-pool)
+::  %17 -> %18: a queued %news gains the read it reports. One queued
+::  before was never given a pinned cite, so it keeps the versions alone
+::  and the fiber reads the lane itself -- which is what it did.
+::
+++  pend-17-to-pend
+  |=  p=pend-17
+  ^-  pend:fiber:nexus
+  ?.  ?=(%news -.p)  p
+  [%news wire.p wave.p ~]
+++  ftake-17-to-ftake
+  |=  t=ftake-17
+  ^-  take:fiber:nexus
+  [give.t ?~(in.t ~ `(pend-17-to-pend u.in.t))]
+++  ftakes-17-to-ftakes
+  |=  q=(qeu ftake-17)
+  ^-  (qeu take:fiber:nexus)
+  (~(gas to *(qeu take:fiber:nexus)) (turn ~(tap to q) ftake-17-to-ftake))
+++  otakes-17-to-otakes
+  |=  q=(qeu otake-17)
+  ^-  (qeu take:nexus)
+  %-  ~(gas to *(qeu take:nexus))
+  %+  turn  ~(tap to q)
+  |=  t=otake-17
+  ^-  take:nexus
+  [here.t (ftake-17-to-ftake +.t)]
+++  proc-17-to-proc
+  |=  p=proc-17
+  ^-  proc:fiber:nexus
+  :+  ?:  ?=(%| -.process.p)  process.p
+      |+~[leaf+"migrated: process rebuilt on load (%17 -> %18)"]
+    (ftakes-17-to-ftakes next.p)
+  (ftakes-17-to-ftakes skip.p)
+++  pool-17-to-pool
+  |=  p=pool-17
+  ^-  pool:nexus
+  :-  ?~  fil.p  ~
+      `[bang.u.fil.p (~(run by proc.u.fil.p) proc-17-to-proc)]
+  (~(run by dir.p) pool-17-to-pool)
+++  state-17-to-18
+  |=  old=state-17
+  ^-  state-18
+  ~>  %slog.[0 leaf+"grubbery: migrating state %17 -> %18"]
+  :*  %18
+      born.old  peak.old  silo.old  subs.old
+      (pool-17-to-pool pool.old)
+      code.old  bins.old  vale.old  remo.old
+      upki.old  last.old  conns.old
+      (otakes-17-to-otakes owed.old)
+      halt.old
+  ==
+::  state-15: the tomb pace is gone from the type. Nothing minted one
+::  since %9 except a silo repair, so a stored history should hold none;
+::  one that does loses that entry, which referenced nothing anyway.
+::
++$  state-15
+  $:  %15
+      =born:nexus
+      =peak:nexus
+      silo=silo-16
+      =subs:nexus
+      pool=pool-16
+      =code:nexus
+      =bins:nexus
+      =vale:nexus
+      =remo:nexus
+      =upki:nexus
+      =last:nexus
+      conns=(map @ta binding:eyre)
+      owed=(qeu otake-16)
   ==
 ++  state-14-to-15
   |=  old=state-14
   ^-  state-15
+  ~>  %slog.[0 leaf+"grubbery: migrating state %14 -> %15"]
   :*  %15
       (born-14-to-born born.old)
       peak.old  silo.old  subs.old  (pool-14-to-pool pool.old)  code.old
@@ -1139,29 +1472,29 @@
   ==
 ++  owed-14-to-owed
   |=  q=(qeu otake-14)
-  ^-  (qeu take:nexus)
-  %-  ~(gas to *(qeu take:nexus))
+  ^-  (qeu otake-16)
+  %-  ~(gas to *(qeu otake-16))
   (turn ~(tap to q) |=(t=otake-14 [here.t (take-14-to-take +.t)]))
 ++  pool-14-to-pool
   |=  p=pool-14
-  ^-  pool:nexus
+  ^-  pool-16
   :-  ?~  fil.p  ~
       `[bang.u.fil.p (~(run by proc.u.fil.p) proc-14-to-proc)]
   (~(run by dir.p) pool-14-to-pool)
 ++  proc-14-to-proc
   |=  p=proc-14
-  ^-  proc:fiber:nexus
+  ^-  proc-16
   :+  ?:  ?=(%| -.process.p)  process.p
       |+~[leaf+"migrated: process rebuilt on load (no tomb)"]
     (takes-14-to-takes next.p)
   (takes-14-to-takes skip.p)
 ++  takes-14-to-takes
   |=  q=(qeu take-14)
-  ^-  (qeu take)
-  (~(gas to *(qeu take)) (turn ~(tap to q) take-14-to-take))
+  ^-  (qeu ftake-16)
+  (~(gas to *(qeu ftake-16)) (turn ~(tap to q) take-14-to-take))
 ++  take-14-to-take
   |=  t=take-14
-  ^-  take
+  ^-  ftake-16
   ?~  in.t  [give.t ~]
   [give.t `(pend-14-to-pend u.in.t)]
 ::  a %born answer carried a tomb flag per entry and a peek could answer
@@ -1169,13 +1502,21 @@
 ::
 ++  pend-14-to-pend
   |=  p=pend-14
-  ^-  pend
+  ^-  pend-16
   ?:  ?=(%born -.p)
     :+  %born  wire.p
     ?:  ?=(%| -.res.p)  res.p
     [%& (turn p.res.p |=([=cass:clay tags=(set @t) *] [cass tags]))]
   ?:  ?=(%peek -.p)
-    [%peek wire.p ?:(?=(%tomb -.cite.p) [%none ~] cite.p)]
+    :+  %peek  wire.p
+    ?-  -.cite.p
+      %tomb  [%none ~]
+      %none  [%none ~]
+      %miss  [%miss ~]
+      %veto  [%veto ~]
+      %file  cite.p
+      %ball  [%ball wave.cite.p lobe.cite.p deep.cite.p]
+    ==
   p
 ++  born-14-to-born
   |=  b=born-14
@@ -1260,7 +1601,7 @@
   $:  %13
       born=born-14
       =peak:nexus
-      =silo:nexus
+      silo=silo-16
       =subs:nexus
       pool=pool-14
       =code:nexus
@@ -1274,6 +1615,7 @@
 ++  state-12-to-13
   |=  old=state-12
   ^-  state-13
+  ~>  %slog.[0 leaf+"grubbery: migrating state %12 -> %13"]
   :*  %13
       (born-12-to-born born.old)
       peak.old
@@ -1296,7 +1638,7 @@
   $:  %14
       born=born-14
       =peak:nexus
-      =silo:nexus
+      silo=silo-16
       =subs:nexus
       pool=pool-14
       =code:nexus
@@ -1311,6 +1653,7 @@
 ++  state-13-to-14
   |=  old=state-13
   ^-  state-14
+  ~>  %slog.[0 leaf+"grubbery: migrating state %13 -> %14"]
   :*  %14
       born.old  peak.old  silo.old  subs.old  pool.old  code.old
       bins.old  vale.old  remo.old  upki.old  last.old  conns.old

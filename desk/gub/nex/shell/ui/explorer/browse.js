@@ -9,7 +9,7 @@
 //   el.mount({ url, scope, mount, page, storageKey })
 //     url         the namespace path to open (the page passes location.pathname)
 //     scope       ?scope= root, a namespace path (ignored when `mount` is set)
-//     mount       {route, root, title, icon, viewers}: an app serving this
+//     mount       {route, root, title, icon, rules}: an app serving this
 //                 explorer at its own route (see MOUNT below)
 //     page        true when the explorer IS the page: it then writes the
 //                 browser url (history), the document title and favicon,
@@ -24,6 +24,8 @@
 // Light DOM on purpose: FileView and the app panes mount into the normal
 // document, inject their own styles, and the kit components stay reachable.
 const PREFIX = '/grubbery/ball';
+const CFG_URL = PREFIX + '/apps/shell/ui/explorer/explorer.json';   // the settings grub, read and written
+const VIM_URL = PREFIX + '/apps/shell/ui/explorer/vim-editor.json'; // the editor's own, the same way
 // this ship's own routes, the only places a mount may load a pane script or
 // ask for viewers from: the kernel's /grubbery/... and the shell's /apps/grubbery/...
 const OWN_ROUTE = /^\/(grubbery|apps\/grubbery)\/[^\s]*$/;
@@ -40,41 +42,104 @@ function setup(root, opts) {
   // paths underneath are unchanged: every request still goes to the real
   // /grubbery/ball url, nothing is folded or hidden.
   // MOUNT: an app serving this explorer at its own route, declared as
-  // {route, root, title, icon, viewers}: urls under `route` are namespace
+  // {route, root, title, icon, rules}: urls under `route` are namespace
   // paths under `root`, so /grubbery/clanker/x is the explorer rooted at the
   // clanker collection, showing x. Same scope rules as ?scope=, with the
-  // route's url form kept in history. `viewers` (optional) is an endpoint of
-  // the app's that says, per path, which pane it opens in (see viewerFor):
-  // its own files, in its own explorer, open in its own panes. The plain
-  // explorer has no viewers; a path means a pane only where the mounting
-  // app says so.
+  // route's url form kept in history. `rules` (optional) is the same table
+  // a view.json carries, inline: its own files, in its own explorer, open
+  // in its own panes. The plain explorer has no rules; a path means a pane
+  // only where the mounting app says so.
   const MOUNT = (opts.mount && opts.mount.route && opts.mount.root) ? opts.mount : null;
   const SCOPE = (MOUNT ? MOUNT.root : (opts.scope || '')).replace(/\/+$/, '');
   const ROOT = PREFIX + SCOPE;
   let SCOPE_NAME = (MOUNT && MOUNT.title) ? MOUNT.title : (opts.title || SCOPE.slice(SCOPE.lastIndexOf('/') + 1));
   // VIEW: without a mount, views are declared in the namespace: a
-  // directory carries view.json ({viewers, title, icon}) and it governs
-  // everything under it, the nearest one winning. The explorer asks its
-  // server which declaration governs a directory (<dir>?view=1 walks up
-  // and answers it plus `at`, the directory carrying it). Asked for the
-  // root once, for the chrome (title, icon); and per tab, for the tab's
-  // own directory, so a path finds its declaration wherever the sidebar
-  // is rooted, above it or inside it. Paths are asked of `viewers`
-  // relative to `at`: the declaring directory is the one that knows its
-  // tree. Nothing registers: carrying the file is declaring.
+  // directory carries view.json ({rules, title, icon}) and it governs
+  // everything under it. The explorer asks its server which declarations
+  // govern a directory (<dir>?view=1&from= climbs from it to the scope
+  // root and answers them) and matches the rules itself: one request per
+  // directory, cached, and no ask per path. Rules arrive concatenated
+  // outermost-first, each carrying the `at` that declared it, and the
+  // first that matches wins — so an outer declaration takes the paths it
+  // names and whatever it stays silent about falls through to an inner
+  // one. Asked for the root once, for the chrome (title, icon); and per
+  // tab, for the tab's own directory, so a path finds its declarations
+  // wherever the sidebar is rooted, above it or inside it. Nothing
+  // registers: carrying the file is declaring.
   const viewCache = {};   // dir -> Promise<decl|null>
   function viewFor(dir) {
     if (MOUNT) return Promise.resolve(null);
     if (!viewCache[dir]) viewCache[dir] = (async () => {
       try {
-        const r = await fetch(dir + '?view=1', { cache: 'no-store' });
+        const r = await fetch(dir + '?view=1&from=' + encodeURIComponent(SCOPE || '/'), { cache: 'no-store' });
         const v = r.ok ? await r.json() : null;
-        if (v && typeof v.at === 'string' && typeof v.viewers === 'string' && OWN_ROUTE.test(v.viewers)) return v;
+        if (v && typeof v.at === 'string' && Array.isArray(v.rules)) return v;
       } catch (e) { /* no views: the plain explorer */ }
       return null;
     })();
     return viewCache[dir];
   }
+  // explorer.json: the settings this page opens with. Every default lives
+  // here in the code, so the file holds only what someone changed and a key
+  // nobody set is simply absent. A toggle in the page still writes
+  // localStorage -- that is this browser's last word, and it wins over the
+  // file, which is the standing preference.
+  let CFG = CFG_DEFAULTS;
+  // Reading them gates every pane: a dir and a file both wait on this before
+  // they can know what an absent ?chrome means. So it settles as soon as the
+  // settings are IN HAND -- the filling-in below is a write, and a write the
+  // renders waited on was a workspace that did not render while a POST was
+  // slow, or at all if it hung.
+  const cfgReady = fetch(CFG_URL, { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => {
+      if (!j || typeof j !== 'object') return;
+      CFG = Object.assign({}, CFG_DEFAULTS, j);
+      fillIn(j);                                      // deliberately not awaited
+    })
+    .catch((e) => { console.warn('explorer: settings not read: ' + (e && e.message)); });
+  // a setting the file has never held is written in, once, so the file says
+  // what the page is doing instead of leaving you to infer it from code. Only
+  // what is ABSENT: a value already there is a choice, and this must never be
+  // able to undo one.
+  //
+  //   The keymap goes in whole, so the file says what every key does rather
+  //   than being an empty object you have to read code to understand. The
+  //   cost: a binding recorded here stops following the code, and a name that
+  //   later stops existing is dropped with a warning (see the keymap setter).
+  async function fillIn(j) {
+    const missing = Object.keys(CFG_DEFAULTS).filter((k) => !(k in j));
+    const noKeys = !('keys' in j);
+    if (!missing.length && !noKeys) return;
+    const out = Object.assign({}, CFG);
+    if (noKeys) out.keys = defaultKeys();
+    try {
+      const r = await fetch(CFG_URL, {
+        method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ action: 'write-text', content: JSON.stringify(out, null, 2) + '\n' }),
+      });
+      if (!r.ok) throw new Error('http ' + r.status + ' ' + (await r.text()));
+      CFG = Object.assign({}, CFG_DEFAULTS, out);
+    } catch (e) {
+      // said, not swallowed: a silent failure here is a file that never gains
+      // the keys with nothing anywhere to say why
+      console.warn('explorer: could not fill in ' + CFG_URL + ': ' + (e && e.message));
+    }
+  }
+  // the bindings as they come: gmux's own, plus the default key of every
+  // switch this page declares. The host computes the same thing, but the
+  // sessions page has no host to ask.
+  const defaultKeys = () => {
+    const G = customElements.get('gmux-host');
+    const out = Object.assign({}, (G && G.KEYMAP) || {});
+    for (const t of PANE_TOGGLES) if (t.key && t.id) out[t.key] = t.id;
+    return out;
+  };
+  // a setting this browser has an opinion about, else the file's, else ours
+  const pref = (key, lsKey, read) => {
+    try { const v = localStorage.getItem(lsKey); if (v != null) return read(v); } catch (_) {}
+    return CFG[key];
+  };
   const viewReady = (MOUNT || !SCOPE) ? Promise.resolve() : viewFor(ROOT).then((v) => {
     if (!v) return;
     if (typeof v.title === 'string' && v.title && !opts.title) { SCOPE_NAME = v.title; setTitle(); }
@@ -146,7 +211,8 @@ function setup(root, opts) {
         return v;
       },
       link: (item) => {
-        if (item.kind === 'dir') return here.replace(/\/$/, '') + '/' + item.name;
+        if (item.kind === 'dir') return here.replace(/\/$/, '') + '/' + item.name + '/';
+        if (item.name === '') return here.replace(/\/$/, '') + '/$';
         if (item.binary) return here.replace(/\/$/, '') + '/' + item.name + '?pretty';
         // a symlink's name opens the link itself (its editor); the target
         // arrow, added below, is what follows it
@@ -344,6 +410,7 @@ function setup(root, opts) {
   const badgesToggle = $('finder-badges-toggle');
   let badgesOn = true;
   try { badgesOn = localStorage.getItem(K + '-badges') !== 'off'; } catch (e) {}
+  cfgReady.then(() => { try { if (localStorage.getItem(K + '-badges') == null) badgesOn = CFG.badges !== false; } catch (_) {} });
 
   // the whole subtree under `here` comes down as ONE nested document from
   // ?tree=1 ({dirs: {name: subtree}, files: [name]}, names only — see
@@ -494,7 +561,7 @@ function setup(root, opts) {
     const t = document.createElement('file-table');
     t.style.height = '100%';
     t.columns = ft.columns.map((c) => c.key !== 'name' ? c : Object.assign({}, c, {
-      link: (item) => (t.__dir || '').replace(/\/$/, '') + '/' + item.name,
+      link: (item) => (t.__dir || '').replace(/\/$/, '') + '/' + (item.kind === 'dir' ? item.name + '/' : item.name === '' ? '$' : item.name),
     }));
     t.actions = ft.actions;
     t.addEventListener('ft-navigate', (e) => {
@@ -518,7 +585,7 @@ function setup(root, opts) {
     return g;
   }
   function dirModeDefault() {
-    try { return localStorage.getItem(K + '-dir-mode') === 'grid' ? 'grid' : 'table'; } catch (_) { return 'table'; }
+    return pref('dirMode', K + '-dir-mode', (v) => (v === 'grid' ? 'grid' : 'table')) === 'grid' ? 'grid' : 'table';
   }
   // active/idle look for a tab's view-mode buttons — mirrors the top bar's
   // #view-toggle .on state (blue) vs the plain bordered button
@@ -671,123 +738,242 @@ function setup(root, opts) {
     saveTabs();
   }
 
-  // viewers: the mount's `viewers` is the url of an endpoint the app serves.
-  // When a path opens in a tab, it is asked with the path relative to the
-  // mount root, its kind (file|dir), a file's blot and a dir's neck
-  // (?path=…&kind=…&blot=…&neck=…) and answers {view, script, args?} or an empty
-  // body: the app decides, in its own code, which of its paths open in
-  // which pane, and hands the pane whatever context it needs as `args`
-  // (the pane never has to parse the tree's shape out of a url). The
-  // script registers itself as
-  // window.Viewers[view] = { label, mount(root, opts) -> { destroy() } },
+  // RULES: a declaration's `rules` is an ordered table, matched against a
+  // path to decide how it opens. A rule is
+  //
+  //   {at, match, kind?, view?, layout} | {at, match, kind?, view?, pane}
+  //
+  // `at` is the directory that declared it (stamped on by the server; a
+  // mount names its own root). `match` is the path pattern, relative to
+  // `at`: literal segments, `*` for one segment and `**` for one or more,
+  // either of which may carry a literal tail ('*.json', '**.grp') matched
+  // off the end of the segment and left out of the capture. `kind` is
+  // 'file' or 'dir'; `view` is the ?view= the moment asked for (a string
+  // or a list of them), and a rule that names none answers only the bare
+  // path. The first rule that matches wins.
+  //
+  // What it answers is either {layout: url} — the directory opens as a
+  // workspace laid out by that file — or a pane:
+  //
+  //   pane: {view, script, args?, follow?: [{road, body|fold}]}
+  //
+  // The script is a module exporting
+  // panes = { <view>: { label, mount(root, opts) -> { destroy() } } },
   // the same contract as FileView, with opts = {url, args, onNavigate}. A
+  // name is the module's own, so two apps may both hold a `record`. A
   // file's pane is FileView's first pane; a dir's pane is a third mode of
-  // the dir tab beside rows and desktop. Loaded lazily, once; a path the
-  // app declines (or a script that fails) just gets the usual view. A pane
+  // the dir tab beside rows and desktop. Loaded lazily, once; a path no
+  // rule claims (or a script that fails) just gets the usual view. A pane
   // is about the path it opens on: that is a convention the app keeps, not
   // a rule the explorer enforces. The script runs with this page's reach, so
   // only this ship's own routes are loaded: a /grubbery/... path, never
   // another origin.
-  const MOUNT_VIEWERS = (MOUNT && typeof MOUNT.viewers === 'string' && OWN_ROUTE.test(MOUNT.viewers)) ? MOUNT.viewers : null;
-  const viewerLoads = {};      // script url -> Promise
-  // a stock viewer by name + script: the explorer's own renderers (the tree),
-  // loaded once, mounted like any declared one. null when it will not load.
-  async function stockViewer(view, src) {
-    window.Viewers = window.Viewers || {};
-    if (!window.Viewers[view]) {
-      if (!viewerLoads[src]) viewerLoads[src] = new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('viewer failed to load: ' + src)); document.head.appendChild(s); });
-      try { await viewerLoads[src]; } catch (_) { return null; }
+  //
+  // Urls and roads inside a rule are spelled './x' for the declaring
+  // directory's own files, or absolutely. `{0}` in them is the matched
+  // path, `{1}`… the captures in order, `{view}` the asked view.
+  const MOUNT_RULES = (MOUNT && Array.isArray(MOUNT.rules)) ? MOUNT.rules.map((r) => Object.assign({ at: SCOPE || '/' }, r)) : null;
+  // one pattern against one relative path, yielding the captures or null.
+  // '**' spans any number of segments, none included: a thing found at any
+  // depth is found at the top too.
+  function patMatch(ps, ss, caps) {
+    if (!ps.length) return ss.length ? null : caps;
+    const p = ps[0];
+    const deep = /^\*\*(.*)$/.exec(p);
+    if (deep) {
+      for (let n = deep[1] ? 1 : 0; n <= ss.length; n++) {
+        const taken = ss.slice(0, n);
+        if (deep[1]) {
+          const last = taken[n - 1];
+          if (!last.endsWith(deep[1]) || last.length === deep[1].length) continue;
+          taken[n - 1] = last.slice(0, -deep[1].length);
+        }
+        const got = patMatch(ps.slice(1), ss.slice(n), caps.concat([taken.join('/')]));
+        if (got) return got;
+      }
+      return null;
     }
-    const v = window.Viewers[view];
+    if (!ss.length) return null;
+    const one = /^\*(.*)$/.exec(p);
+    if (one) {
+      let seg = ss[0];
+      if (one[1]) {
+        if (!seg.endsWith(one[1]) || seg.length === one[1].length) return null;
+        seg = seg.slice(0, -one[1].length);
+      }
+      return patMatch(ps.slice(1), ss.slice(1), caps.concat([seg]));
+    }
+    if (ss[0] !== p) return null;
+    return patMatch(ps.slice(1), ss.slice(1), caps);
+  }
+  const subst = (s, caps, rel, view) => String(s).replace(/\{(\d+|view)\}/g, (_m, k) =>
+    k === 'view' ? (view || '') : (k === '0' ? rel : (caps[+k - 1] != null ? caps[+k - 1] : '')));
+  // './x' names a file of the directory that declared the rule; a road is
+  // the namespace path, a url the way this page fetches one
+  const ruleRoad = (s, at) => (s.startsWith('./') ? (at === '/' ? '' : at.replace(/\/+$/, '')) + s.slice(1) : s).replace(/\/{2,}/g, '/');
+  const ruleUrl = (s, at) => s.startsWith('./') ? PREFIX + ruleRoad(s, at) : s;
+  // an arg spelled './x' is a place of the declaring directory's, like a
+  // road; anything else is handed over as written
+  function argsOf(src, fill, at) {
+    const out = {};
+    for (const k of Object.keys(src)) {
+      const v = src[k];
+      out[k] = (typeof v === 'string') ? ruleRoad(fill(v), at) : v;
+    }
+    return out;
+  }
+  // the first rule claiming this path, with its captures filled in
+  function matchRules(rules, path, kind, askView) {
+    const want = askView || '';
+    for (const r of rules) {
+      if (!r || typeof r.at !== 'string' || typeof r.match !== 'string') continue;
+      if (r.kind && r.kind !== kind) continue;
+      // no `view` answers the bare path alone; '*' answers whatever was asked
+      if (r.view === undefined ? want : !(Array.isArray(r.view) ? r.view : [r.view]).some((v) => v === '*' || String(v) === want)) continue;
+      const base = PREFIX + r.at.replace(/\/+$/, '');
+      const rel = path === base ? '' : path.startsWith(base + '/') ? path.slice(base.length + 1) : null;
+      if (rel === null) continue;
+      const caps = patMatch(r.match === '' ? [] : r.match.split('/'), rel === '' ? [] : rel.split('/'), []);
+      if (!caps) continue;
+      const fill = (s) => subst(s, caps, rel, want);
+      // `icon`: what the tab of a moment matching this rule wears. Per RULE,
+      // so one app marks the parts worth marking -- a chat, a clanker, its
+      // own root -- and says nothing about the rest, which is most of them.
+      // There is no inheriting: an icon appears where one was asked for.
+      // './icon.svg' is the declaring nexus's, and the captures are in hand,
+      // so './{1}/{2}.clanker/icon.svg' is each instance's own. On this ship
+      // only: a tab icon is fetched by every tab that shows it, and a
+      // declaration naming somewhere else would make that a beacon.
+      const iconUrl = (typeof r.icon === 'string' && r.icon) ? ruleUrl(fill(r.icon), r.at) : '';
+      const icon = (iconUrl && OWN_ROUTE.test(iconUrl)) ? iconUrl : '';
+      // a rule that names neither a layout nor a pane STOPS the search:
+      // this path is the explorer's own to render, and the rules below it
+      // do not get to claim it (+pick-viewer's `~`). It may still have said
+      // what the tab wears -- marking a path is not claiming how it renders.
+      if (typeof r.layout !== 'string' && !r.pane) return { none: true, icon };
+      // a layout file is a template: `vars` names what to put in it, so one
+      // file lays out every instance ({"layout": "./repo-layout.json",
+      // "vars": {"repo": "{1}"}} fills {repo} wherever it appears).
+      if (typeof r.layout === 'string') {
+        const vars = {};
+        if (r.vars && typeof r.vars === 'object') for (const k of Object.keys(r.vars)) vars[k] = fill(String(r.vars[k]));
+        return { layout: ruleUrl(fill(r.layout), r.at), vars, icon };
+      }
+      const p = r.pane;
+      if (typeof p.view !== 'string') return { none: true };
+      return {
+        icon,
+        pane: {
+          view: fill(p.view),
+          script: typeof p.script === 'string' ? ruleUrl(fill(p.script), r.at) : '',
+          args: (p.args && typeof p.args === 'object') ? argsOf(p.args, fill, r.at) : {},
+          follow: Array.isArray(p.follow) ? p.follow.filter((f) => f && typeof f.road === 'string')
+            .map((f) => ({ road: ruleRoad(fill(f.road), r.at), body: !!f.body, fold: !!f.fold })) : null,
+        },
+      };
+    }
+    return null;
+  }
+  // ---- where panes come from ----
+  // A pane is addressed by the pair the rule already names: the script
+  // that holds it and the name it has inside that script. The script is
+  // a module exporting `panes` ({name: {label, mount}}), imported once
+  // and filed under its url, so the name is the module's to choose: two
+  // apps may both call a pane `record` and never meet.
+  const viewerLoads = {};      // script url -> Promise<{name: impl}>
+  function paneScript(src) {
+    if (!viewerLoads[src]) viewerLoads[src] = import(src).then((mod) => {
+      const panes = mod && mod.panes;
+      return (panes && typeof panes === 'object') ? panes : {};
+    });
+    return viewerLoads[src];
+  }
+  // one pane, or null when the script will not load or holds no such name
+  async function paneFrom(src, view) {
+    let got;
+    try { got = await paneScript(src); } catch (e) { return null; }
+    const v = got && got[view];
     return (v && typeof v.mount === 'function') ? v : null;
   }
+  // a stock viewer by name + script: the explorer's own renderers (the tree),
+  // loaded once, mounted like any declared one. null when it will not load.
+  const stockViewer = (view, src) => paneFrom(src, view);
+  // +declaredIcon: the icon the rules give this moment, or '' for the many
+  // that are given none. Asked apart from +viewerFor because it is a
+  // different question: a rule may name an icon and no pane, name one on a
+  // layout, or be the rule that stops the search -- all of which are a `null`
+  // viewer. The walk it reads is memoized per declaring directory and has
+  // already run for this pane, so asking costs a match, not a fetch.
+  async function declaredIcon(path, kind, askView) {
+    try {
+      await viewReady;
+      const VIEW = MOUNT ? null : await viewFor(kind === 'dir' ? path : path.slice(0, path.lastIndexOf('/')) || PREFIX);
+      const rules = MOUNT ? MOUNT_RULES : (VIEW ? VIEW.rules : null);
+      if (!rules || !rules.length) return '';
+      const rule = matchRules(rules, kind === 'dir' ? path.replace(/\/+$/, '') : path, kind === 'dir' ? 'dir' : 'file', askView);
+      return (rule && rule.icon) || '';
+    } catch (_) { return ''; }
+  }
   // `view`: the moment's ?view= when it is not one the host renders itself
-  // (rows|grid|tree); the app answers its own view names (a selector, a
-  // record form) and the bare path (no view) with whatever it opens as
-  //
-  // TODO(perf): every leaf costs three serial trips: the ?list=1 probe in
-  // paneContent, this ask, then its data. (1) An app answering a LAYOUT
-  // already knows the layout's leaves: let it inline their rules
-  // ({layout, rules: {path: rule}}) so leaves under it skip the probe and
-  // the ask. (2) Then let it hydrate: each visible leaf's first body in the
-  // same answer, handed to mount as initial state → one request per
-  // visible layout on a cold open. See project memory "gmux".
+  // (rows|grid|tree); a rule names its own view names (a selector, a
+  // record form) and the bare path (no view) opens as whatever claims it
   async function viewerFor(path, kind, neck, askView) {
     try {
       await viewReady;
-      // who answers, and from where paths are relative: the mount's root,
-      // or the directory carrying the view.json that governs THIS path
-      // (the nearest at or above the tab's own directory)
+      // whose rules: the mount's own, or the ones governing THIS path (the
+      // declarations from the scope root down to the tab's own directory)
       const VIEW = MOUNT ? null : await viewFor(kind === 'dir' ? path : path.slice(0, path.lastIndexOf('/')) || PREFIX);
-      const viewers = MOUNT ? MOUNT_VIEWERS : (VIEW ? VIEW.viewers : null);
-      const base = MOUNT ? ROOT : (VIEW ? PREFIX + VIEW.at.replace(/\/+$/, '') : null);
-      if (!viewers || !base) return null;
-      const rel = path === base ? '' : path.startsWith(base + '/') ? path.slice(base.length) : null;
-      if (rel === null) return null; // outside the declaring directory: not its path
-      let blot = '';
-      if (kind !== 'dir') {
-        const info = await fetch(path + '?info=1').then((r) => r.json());
-        blot = ((info && info.blot) || '').replace(/^\//, '');
-      }
-      // the path as the kernel spells it: its directories from the declaring
-      // one down, each with its neck, so a rule can switch on the nexuses
-      // along the way and not only on names
-      let pant = '';
-      try {
-        const pr = await fetch(path + '?pant=1&from=' + encodeURIComponent(base.slice(PREFIX.length) || '/'), { cache: 'no-store' });
-        const pj = pr.ok ? await pr.json() : null;
-        if (pj && Array.isArray(pj.pant)) pant = JSON.stringify(pj.pant);
-      } catch (e) { /* the rule gets the path alone */ }
-      // a dir is told by its neck (the nexus it runs, '' when plain), a file by
-      // its blot, and EVERY ask carries the mode: an app may answer a phone
-      // with a different pane than it answers a desktop, or the same one
-      const q = '?path=' + encodeURIComponent(rel) + '&kind=' + (kind === 'dir' ? 'dir' : 'file') +
-        '&blot=' + encodeURIComponent(blot) + '&neck=' + encodeURIComponent(kind === 'dir' ? (neck || '') : '') +
-        '&mode=' + PS_MODE +
-        (pant ? '&pant=' + encodeURIComponent(pant) : '') + (askView ? '&view=' + encodeURIComponent(askView) : '');
-      const r = await fetch(viewers + q, { cache: 'no-store' });
-      if (!r.ok) return null;
-      const text = await r.text();
-      const rule = text.trim() ? JSON.parse(text) : null;
-      if (!rule || typeof rule !== 'object') return null;
-      // {layout}: the app says this DIRECTORY opens as a layout (a url on
-      // this ship) rooted at it: entry paths in the layout starting with
-      // './' resolve against the opened dir. One layout, any instance.
-      if (typeof rule.layout === 'string') return OWN_ROUTE.test(rule.layout) ? { layout: rule.layout } : null;
+      const rules = MOUNT ? MOUNT_RULES : (VIEW ? VIEW.rules : null);
+      if (!rules || !rules.length) return null;
+      // a directory is named by `kind`, not by a trailing slash, and the same
+      // directory reached two ways is spelled both ways: a layout entry says
+      // './itineraries', a typed path says 'itineraries/'. Match one
+      // spelling, or a rule matches depending on how you got there.
+      const rule = matchRules(rules, kind === 'dir' ? path.replace(/\/+$/, '') : path, kind === 'dir' ? 'dir' : 'file', askView);
+      if (!rule || rule.none) return null;
+      // {layout}: this DIRECTORY opens as a layout (a url on this ship)
+      // rooted at it: entry paths in the layout starting with './'
+      // resolve against the opened dir. One layout, any instance.
+      if (rule.layout) return OWN_ROUTE.test(rule.layout) ? { layout: rule.layout, vars: rule.vars } : null;
+      const pane = rule.pane;
       // {view: 'frame', args: {url}}: the stock frame, no script of the app's
-      if (rule.view === 'frame') { const fa = (rule.args && typeof rule.args === 'object') ? rule.args : {}; return { label: 'frame', follow: null, mount: (root, opts) => frameMount(root, Object.assign({}, opts, { args: fa })) }; }
-      const src = rule.script, view = rule.view;
-      if (typeof view !== 'string' || typeof src !== 'string' || !OWN_ROUTE.test(src)) { toast('viewer refused: needs a view name and a script on this ship', true); return null; }
-      window.Viewers = window.Viewers || {};
-      if (!window.Viewers[view]) {
-        if (!viewerLoads[src]) viewerLoads[src] = new Promise((res, rej) => {
-          const s = document.createElement('script');
-          s.src = src; s.onload = res; s.onerror = () => rej(new Error('viewer failed to load: ' + src));
-          document.head.appendChild(s);
-        });
-        try { await viewerLoads[src]; }
-        catch (e) {
-          // the pane exists but its script would not run. Say WHY, so a
-          // declared view that is not allowed here is shown as such and
-          // not mistaken for no view: the kernel marks a script it served
-          // inert because its app's weir does not reach eyre
-          // (x-grubbery-serve: sandboxed); a 404 is a missing script;
-          // anything else is a broken one.
-          const why = await blockedWhy(src);
-          return { label: view, blocked: why };
-        }
+      if (pane.view === 'frame') return { label: 'frame', follow: null, mount: (root, opts) => frameMount(root, Object.assign({}, opts, { args: pane.args })) };
+      const src = pane.script, view = pane.view;
+      if (!OWN_ROUTE.test(src)) { toast('viewer refused: needs a view name and a script on this ship', true); return null; }
+      let held;
+      try { held = await paneScript(src); }
+      catch (e) {
+        // the pane exists but its script would not run. Say WHY, so a
+        // declared view that is not allowed here is shown as such and
+        // not mistaken for no view: the kernel marks a script it served
+        // inert because its app's weir does not reach eyre
+        // (x-grubbery-serve: sandboxed); a 404 is a missing script;
+        // anything else is a broken one.
+        const why = await blockedWhy(src);
+        return { label: view, blocked: why };
       }
-      const v = window.Viewers[view];
-      if (!v || typeof v.mount !== 'function') return { label: view, blocked: 'the script loaded but registered no "' + view + '" pane' };
-      // the app's args ride along with the pane; a mount passes them through
-      const args = (rule.args && typeof rule.args === 'object') ? rule.args : {};
+      const v = held && held[view];
+      // the script ran: say what it DOES hold, so a renamed pane reads as
+      // a rule pointing at the wrong name rather than as a broken script
+      if (!v || typeof v.mount !== 'function') {
+        const has = Object.keys(held || {});
+        return { label: view, blocked: 'that script has no "' + view + '" pane' + (has.length ? ' (it holds ' + has.join(', ') + ')' : '') };
+      }
+      // the rule's args ride along with the pane; a mount passes them through
+      const args = pane.args;
       // follow: the roads this instance's rendering depends on, [{road, body?}].
       // The explorer keeps them on its one stream (see live) and tells the
       // mounted pane when they move; absent → the rendering is static.
-      const follow = Array.isArray(rule.follow) ? rule.follow.filter((f) => f && typeof f.road === 'string' && f.road.startsWith('/')).map((f) => ({ road: f.road, body: !!f.body, fold: !!f.fold })) : null;
-      return { label: v.label, follow, mount: (root, opts) => v.mount(root, Object.assign({}, opts, { args })) };
+      const follow = pane.follow ? pane.follow.filter((f) => f.road.startsWith('/')) : null;
+      // chrome: this pane says it can show itself without its own chrome,
+      // so the host offers the toggle over it. Absent, the pane is left alone.
+      return { label: v.label, follow, chrome: !!v.chrome, mount: (root, opts) => v.mount(root, Object.assign({}, opts, { args })) };
     } catch (e) { toast('viewer: ' + e.message, true); return null; }
   }
+  // a layout template's {name} holes, filled from the rule's `vars` before
+  // it is parsed: one file for every instance of a thing
+  const layoutVars = (txt, vars) => (vars && Object.keys(vars).length)
+    ? txt.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, k) => (k in vars ? vars[k] : m)) : txt;
   async function blockedWhy(src) {
     try {
       const r = await fetch(src, { cache: 'no-store' });
@@ -898,25 +1084,23 @@ function setup(root, opts) {
   const psMoment = (p) => { const q = psSplit(p).query; return psNs(p) + (q ? '?' + q : ''); };
   const psUrl = (p) => { const n = psNs(p); return n === '/' ? PREFIX : PREFIX + n; };   // root → /grubbery/ball (no trailing slash)
   const psBase = (p) => psNs(p).replace(/\/$/, '').split('/').filter(Boolean).pop() || '/';
-  // +psLabel: a path's name AS SHOWN. A grub may have none -- dill's
-  // default session is the empty name, and /sys/dill/sessions/ IS that
-  // file -- and an unnamed grub's path is spelled exactly like its parent
-  // directory, so psBase names it after the parent. Only the kind tells
-  // them apart. Display only: anything that feeds an action (rename,
-  // delete) keeps the real, empty name.
-  const psLabel = (p) => {
-    const ns = psNs(p);
-    return (/\/$/.test(ns) && psKind.get(ns) === 'file') ? '[unnamed]' : psBase(p);
-  };
-  // +psOwn: a grub's REAL name and the directory holding it. An unnamed
-  // grub's path ends in the separator, so stripping "the last segment"
-  // takes its PARENT and leaves the grandparent -- actions then named the
-  // wrong directory and sent the parent's name as the filename.
+  // THE SPELLING IS THE KIND. /a/b/ is the directory b, /a/b the grub b,
+  // and /a/b/$ the grub with NO NAME in b (hoon's %$; dill's default
+  // session is one). A moment learned to be a directory is re-spelled
+  // with its slash when it lists (ps.respell), so nothing downstream
+  // has to remember what a path turned out to be.
+  const psUnnamed = (ns) => /\/\$$/.test(ns);
+  const psIsDir = (ns) => /\/$/.test(ns);
+  // +psLabel: a path's name AS SHOWN. The nameless grub is named for the
+  // reader. Display only: anything that feeds an action (rename, delete)
+  // keeps the real, empty name.
+  const psLabel = (p) => psUnnamed(psNs(p)) ? '[unnamed]' : psBase(p);
+  // +psOwn: a grub's REAL name and the directory holding it
   const psOwn = (p) => {
     const ns = psNs(p);
-    return /\/$/.test(ns)
-      ? { name: '', dir: psUrl(ns) }
-      : { name: psBase(p), dir: psUrl(ns.replace(/\/[^/]*$/, '') || '/') };
+    if (psUnnamed(ns)) return { name: '', dir: psUrl(ns.replace(/\/\$$/, '') || '/') };
+    const bare = ns.replace(/\/$/, '');
+    return { name: psBase(p), dir: psUrl(bare.replace(/\/[^/]*$/, '') || '/') };
   };
   // ~2026.10.25..18.07.13..a11e -> 2026-10-25 18:07:13. SECONDS matter:
   // versions a minute apart read as duplicates without them, and three of
@@ -1046,6 +1230,401 @@ function setup(root, opts) {
     if (!base) base = '/';
     return base + (query ? '?' + query : '');
   };
+  // ---- verbs the NAMESPACE declares ----
+  // Beside the pane's own verbs are the ones the app you are standing in
+  // offers: `:git status` in a repo, and whatever else an app names. An app
+  // declares them in verb.json at its root and answers them through
+  // handle_verb in the tools nexus beside it — root by convention, so a
+  // verb is found the same way whatever app declares it.
+  //
+  // The walk up from the moment stops at the first verb.json, and that
+  // directory IS the app root.
+  //
+  // What is remembered per directory is the PROMISE, not the answer. Two
+  // walks start together -- Tab completing a verb and Enter running it --
+  // and a cache filled only once a walk finishes lets the second repeat
+  // every step of the first. Sharing the promise collapses them, and
+  // memoizing each ancestor on the way up means a walk from anywhere under
+  // a directory already walked costs nothing.
+  const psVerbApps = new Map();                                           // dir → Promise<{root, verbs} | null>
+  function psVerbApp(ns) {
+    const dir = (ns || '/').replace(/\/+$/, '') || '/';
+    const got = psVerbApps.get(dir);
+    if (got) return got;
+    const walk = (async () => {
+      let doc = null;
+      try {
+        const r = await fetch(PREFIX + (dir === '/' ? '' : dir) + '/verb.json', { cache: 'no-store' });
+        if (r.ok) doc = await r.json();
+      } catch (_) {}
+      if (doc) return { root: dir, verbs: Array.isArray(doc.verbs) ? doc.verbs : [] };
+      if (dir === '/') return null;
+      return psVerbApp(dir.replace(/\/[^/]*$/, '') || '/');
+    })();
+    psVerbApps.set(dir, walk);
+    return walk;
+  }
+  // call one: pick the id, poke the tools nexus, then read the run back.
+  // The run grub KEEPS its answer after it finishes, so reading it is the
+  // whole protocol — nothing to subscribe to first, and nothing missed
+  // when the tool answers inside the poke that started it.
+  async function psRunVerb(app, verb, argString, moment) {
+    const id = 'verb-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    const body = { cmd: 'call', id, name: 'handle_verb', arguments: { verb, args: argString, moment } };
+    const r = await fetch('/grubbery/api/poke' + app.root + '/tools/main.sig?blot=/json',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error('tools: ' + await r.text().catch(() => String(r.status)));
+    const run = app.root + '/tools/runs/' + id;
+    // bounded, and it says where the answer will land rather than reading
+    // forever: a read answers in the first event, a queued command can
+    // outlive any window worth waiting in a prompt.
+    for (let i = 0; i < 40; i++) {
+      await new Promise((ok) => setTimeout(ok, i < 5 ? 120 : 500));
+      let st = null;
+      try { const g = await fetch(PREFIX + run, { cache: 'no-store' }); if (g.ok) st = await g.json(); } catch (_) {}
+      if (st && st.step === 'done' && st.update) return st.update;
+    }
+    throw new Error('still running — read ' + run);
+  }
+
+  // ---- the pane's command line ----
+  // `:` on a pane opens a one-line prompt at its foot, the way vim's `:`
+  // does inside the editor, and runs the same verbs: the pane's own (:e
+  // :vs :sp :q :chrome :set) here, whatever the content answers (:w :mime,
+  // the dirty-aware :q) through its handle's commands(), and whatever the
+  // app you are standing in declares. One grammar for every pane, whatever
+  // it shows; the gmux prefix stays for WHERE the pane is, `:` is for WHAT
+  // it shows.
+  function paneCmdline(ps) {
+    const edit = (el) => !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
+    // ONE prompt, many answers. The prompt is the thing you are typing on and
+    // there is only ever one of those, so it travels to the pane you are in --
+    // vim has one `:` line, not one per window. What a command SAID belongs to
+    // the pane that asked, and stays there: carrying it along would make a
+    // command in one pane silently move another pane's answer onto it.
+    //
+    // So each pane grows its own foot, holding its own answer, and the single
+    // prompt is seated into the foot of whichever pane is current.
+    const line = document.createElement('div'); line.className = 'ps-cmdline'; line.hidden = true;
+    const colon = document.createElement('span'); colon.textContent = ':';
+    const inp = document.createElement('input'); inp.spellcheck = false; inp.autocomplete = 'off';
+    const hint = document.createElement('span'); hint.className = 'hint';
+    line.append(colon, inp, hint);
+    // ---- what a verb said ----
+    // The toast is one line that goes away by itself, which a command's
+    // output is not: `git status` is as long as the tree is dirty. So a
+    // panel above the prompt, scrollable, replaced by whatever you run next.
+    const feet = new WeakMap();                                           // pane dom → its foot
+    const footFor = (dom) => {
+      let f = feet.get(dom);
+      if (f) return f;
+      const foot = document.createElement('div'); foot.className = 'ps-foot';
+      const out = document.createElement('div'); out.className = 'ps-out'; out.hidden = true; out.tabIndex = -1;
+      const head = document.createElement('div'); head.className = 'oh';
+      const cmd = document.createElement('span'); cmd.className = 'cmd';
+      const x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.title = 'close (Esc)';
+      head.append(cmd, x);
+      const body = document.createElement('pre'); body.className = 'ob';
+      out.append(head, body);
+      foot.appendChild(out);
+      f = { foot, out, cmd, body };
+      // closing the answer hands the keyboard back to whatever still wants it:
+      // the prompt if it is open in THIS pane, the pane's content if not
+      const close = () => {
+        out.hidden = true;
+        if (line.parentNode === foot && !line.hidden) { inp.focus(); return; }
+        if (dom.dataset && dom.dataset.paneId) { try { ps.focusContent(dom.dataset.paneId); } catch (_) {} }
+      };
+      f.close = close;
+      x.addEventListener('click', close);
+      out.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape' || e.key === 'q' || e.key === 'Enter') { close(); e.preventDefault(); }
+      });
+      feet.set(dom, f);
+      dom.appendChild(foot);
+      return f;
+    };
+    // the foot the prompt is currently sitting in, if any
+    const activeFoot = () => { const p = line.parentNode; return p && feet.get(p.parentNode); };
+    // seating the prompt moves only the prompt. appendChild on a node already
+    // there still detaches and reattaches it, which blurs whatever inside had
+    // focus -- and the prompt's blur is what puts the prompt away -- so it is
+    // moved only when it is genuinely somewhere else.
+    const seat = (dom) => { const f = footFor(dom); if (line.parentNode !== f.foot) f.foot.appendChild(line); return f; };
+    const output = (p, cmd, text, err) => {
+      if (!p || !p.dom) return;
+      const f = footFor(p.dom);
+      f.cmd.textContent = cmd;
+      f.body.textContent = text;
+      f.out.classList.toggle('err', !!err);
+      f.out.hidden = false;
+      f.body.scrollTop = 0;
+      // the prompt keeps the keyboard while it is open HERE, so the next
+      // command is typed straight away; the answer takes it only when there is
+      // no prompt on it, and then arrows scroll it and Esc closes it
+      if (line.parentNode !== f.foot || line.hidden) f.out.focus();
+    };
+    const open = () => { const p = ps.cursor; if (!p || !p.dom) return; seat(p.dom); line.hidden = false; inp.value = ''; hint.textContent = ''; cycle = null; walking = null; inp.focus(); };
+    inp.addEventListener('blur', () => { line.hidden = true; const f = activeFoot(); const pane = line.closest('.ps-pane'); if (pane && (!f || f.out.hidden)) { try { ps.focusContent(pane.dataset.paneId); } catch (_) {} } });
+    inp.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      // Enter runs and clears, leaving the prompt where it was: a new command
+      // replaces the last answer rather than piling a second panel on it
+      if (e.key === 'Enter') { const l = inp.value; const p = ps.cursor; if (p) ps.tabHistAdd(p.id, l); inp.value = ''; hint.textContent = ''; cycle = null; walking = null; run(l); e.preventDefault(); }
+      // Esc puts away this pane's answer first, the prompt second
+      else if (e.key === 'Escape') { const f = activeFoot(); if (f && !f.out.hidden) f.close(); else inp.blur(); e.preventDefault(); }
+      else if (e.key === 'Tab') { e.preventDefault(); complete(e.shiftKey ? -1 : 1); }
+      else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); walk(e.key === 'ArrowUp' ? -1 : 1); }
+      else { cycle = null; walking = null; hint.textContent = ''; }
+    });
+    // ---- Tab: complete the last word against the listing it points into ----
+    // The word's directory part resolves the way the verbs resolve (relative
+    // to the moment's dir, @names through the link registry); its children
+    // are read once per directory while the prompt is open. One match
+    // completes; several complete to their common prefix and are shown;
+    // Tab again cycles through them, shift-Tab backwards.
+    const listings = new Map();
+    const childrenOf = async (dirNs) => {
+      const key = dirNs.replace(/\/$/, '') || '/';
+      if (listings.has(key)) return listings.get(key);
+      const p = (async () => {
+        try {
+          const abs = await psResolve(key);
+          const d = await fetch(psUrl(abs) + '?list=1', { cache: 'no-store' }).then((r) => r.ok ? r.json() : null);
+          return (d && Array.isArray(d.children) ? d.children : []).map((c) => ({ name: c.name === '' ? '$' : c.name, dir: c.kind === 'dir' }));
+        } catch (_) { return []; }
+      })();
+      listings.set(key, p);
+      return p;
+    };
+    let cycle = null;                                                     // { head, cands, i } while Tab cycles
+    // ---- Up / Down: this tab's own command history ----
+    // The lines typed here, newest first going up. Whatever was in the
+    // input when the walk began filters it, so an empty input walks
+    // everything and a typed prefix walks only the lines starting with
+    // it. A recalled line carries no moment: it resolves against wherever
+    // the pane is NOW, the way a shell's history does after a cd.
+    let walking = null;                                                   // { prefix, lines, i }
+    const walk = (step) => {
+      const p = ps.cursor; if (!p) return;
+      if (!walking) {
+        const prefix = inp.value;
+        const lines = ps.tabHist(p.id).filter((l) => l.startsWith(prefix));
+        if (!lines.length) return;
+        walking = { prefix, lines, i: lines.length };
+      }
+      const n = walking.i + step;
+      if (n < 0) return;
+      if (n >= walking.lines.length) { walking.i = walking.lines.length; inp.value = walking.prefix; return; }
+      walking.i = n; inp.value = walking.lines[n];
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+    };
+    const complete = async (step) => {
+      const p = ps.cursor; if (!p) return;
+      if (cycle) {
+        cycle.i = (cycle.i + step + cycle.cands.length) % cycle.cands.length;
+        const c = cycle.cands[cycle.i]; inp.value = cycle.head + c.name + (c.dir ? '/' : '');
+        hint.textContent = cycle.cands.map((x, n) => (n === cycle.i ? '[' + x.name + ']' : x.name)).join('  ');
+        return;
+      }
+      const v = inp.value, m = /^(\S+\s+)?(\S*)$/.exec(v); if (!m) return;
+      const head = m[1] || '', word = m[2] || '';
+      // on the first word it is a verb, not a path — the pane's own and
+      // whatever the app you are standing in declares, which is the whole
+      // job verb.json has: this list, and nothing about what runs
+      if (!head) {
+        const own = Object.keys(table(p));
+        const app = await appOf(p);
+        if (inp.value !== v) return;                                      // typed on while the catalogue came
+        const all = app ? own.concat(app.verbs.map((x) => x && x.name).filter((n) => n && !own.includes(n))) : own;
+        const names = all.sort().filter((n) => n.startsWith(word)).map((n) => ({ name: n, dir: false }));
+        if (!names.length) { hint.textContent = 'no command'; return; }
+        if (names.length === 1) { inp.value = names[0].name + ' '; hint.textContent = ''; return; }
+        let pre = names[0].name; for (const c of names) { let k = 0; while (k < pre.length && c.name[k] === pre[k]) k++; pre = pre.slice(0, k); }
+        if (pre.length > word.length) { inp.value = pre; hint.textContent = names.map((c) => c.name).join('  '); return; }
+        cycle = { head: '', cands: names, i: -1 }; complete(1);
+        return;
+      }
+      const slash = word.lastIndexOf('/');
+      const wdir = slash < 0 ? '' : word.slice(0, slash + 1), frag = slash < 0 ? word : word.slice(slash + 1);
+      const base = wdir ? resolveFrom(p.id, wdir) : baseDir(p.id);
+      if (!base) return;
+      const cands = (await childrenOf(base)).filter((c) => c.name.startsWith(frag));
+      if (inp.value !== v) return;                                        // typed on while the listing came
+      if (!cands.length) { hint.textContent = 'no match'; return; }
+      if (cands.length === 1) { const c = cands[0]; inp.value = head + wdir + c.name + (c.dir ? '/' : ''); hint.textContent = ''; return; }
+      let common = cands[0].name; for (const c of cands) { let k = 0; while (k < common.length && c.name[k] === common[k]) k++; common = common.slice(0, k); }
+      if (common.length > frag.length) { inp.value = head + wdir + common; hint.textContent = cands.map((c) => c.name).join('  '); return; }
+      cycle = { head: head + wdir, cands, i: -1 }; complete(1);
+    };
+    // before gmux and the content see it: a bare `:` outside any field
+    ps.addEventListener('keydown', (e) => {
+      if (e.key !== ':' || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (edit(e.target) || edit(document.activeElement)) return;
+      if (ps.prefixed) return;                                            // Ctrl-B : is gmux's navbar
+      e.preventDefault(); e.stopPropagation(); open();
+    }, true);
+    // the moment's directory: the file's, or the directory itself; an @name
+    // moment stays symbolic (psRel resolves under it AS SPELLED)
+    const baseDir = (id) => { const ns = psNs(ps.pathOf(id) || '/'); return psIsDir(ns) ? ns.replace(/\/$/, '') || '/' : (ns.replace(/\/[^/]*$/, '') || '/'); };
+    // a path as typed, resolved: absolute and @name paths stand; the rest
+    // is relative to the moment's directory, like vim's :e
+    const resolveFrom = (id, p) => { p = (p || '').trim(); if (!p) return null; const dir = baseDir(id); return /^(\/|@|\.\.?\/)/.test(p) ? psRel(dir, p) : psRel(dir, './' + p); };
+    // THE verbs. All of them: the explorer owns this table, and VERB_HELP
+    // beside it says what each one is for. Some need a file to act on, and
+    // a file open in this pane supplies that behaviour (see +fileVerb) --
+    // but the verb is the explorer's either way, so there is one table, one
+    // list, and no guessing which layer a name came from. A command a NEXUS
+    // declares for its own paths would come in here too, beside these.
+    const verbs = (id) => {
+      const path = ps.pathOf(id) || '/';
+      const target = (args) => resolveFrom(id, args[0]);
+      // route by the PANE, not by the element in it: a split moves the live
+      // element to a new pane while its _ctx still names the old one, so
+      // asking the content where to go sent :e to a pane that had moved
+      const go = (u) => ps.openFrom(id, psMoment(u));
+      // the chrome state is sticky: :e from a stripped pane opens the next
+      // path stripped too, as you move through files. Only a pane that SET
+      // chrome carries it along -- a default pane leaves the next moment
+      // bare, rather than stamping it with the setting's current value.
+      const keepChrome = (t) => { const c = psArgs(path).chrome; return c == null ? t : psSetChrome(t, c !== '0'); };
+      // the file open in this pane, as the verbs it answers to -- null when
+      // the pane holds a directory, an empty pane, or a view with no file
+      const fileVerb = (name) => {
+        const el = ps.contentOf(id);
+        const t = el && el._fv && typeof el._fv.commands === 'function' ? (el._fv.commands() || {}) : null;
+        return t && typeof t[name] === 'function' ? t[name] : null;
+      };
+      // a verb that is meaningless without a file: say so, rather than
+      // leaving it to read as a verb that does not exist
+      const needsFile = (name) => (args, ctx) => {
+        const f = fileVerb(name);
+        if (!f) { toast(psNs(path) + ' \u2014 not a file; :' + name + ' needs one', true); return; }
+        f(args, ctx);
+      };
+      // a verb the pane answers anyway, which a file answers BETTER: :q
+      // guards unsaved text, :wq and :x write first. With no file the pane's
+      // own answer stands, and says why nothing was written.
+      const orPane = (name, fallback) => (args, ctx) => {
+        const f = fileVerb(name);
+        if (f) { f(args, ctx); return; }
+        fallback(args, ctx);
+      };
+      const closeSaying = (why) => () => { if (why) toast(psNs(path) + ' \u2014 ' + why); ps.closeActiveTab(id); };
+      return {
+        e: (args) => { const t = target(args); if (t) go(keepChrome(t)); },
+        // the new side inherits the chrome, the way :e does: opening something
+        // beside a stripped pane should not dress it back up
+        vs: (args) => { const t = target(args); ps.splitRight(id, t ? keepChrome(t) : undefined); },
+        sp: (args) => { const t = target(args); ps.splitDown(id, t ? keepChrome(t) : undefined); },
+        q: orPane('q', closeSaying(null)),
+        wq: orPane('wq', closeSaying('not a file; no file saved')),
+        x: orPane('x', closeSaying('not a file; no file saved')),
+        w: needsFile('w'),
+        mime: needsFile('mime'),
+        chrome: orPane('chrome', () => ps.replaceMoment(id, psSetChrome(path, !psChromeOn(path)))),
+        // :set wrap, :set nowrap -- vim's spelling, including the ! toggle
+        // and the ? query, so the pane line answers what vim's own :set
+        // answers inside the editor rather than a second dialect
+        set: (args) => {
+          const el = ps.contentOf(id);
+          const fv = el && el._fv;
+          const raw = (args[0] || '').trim();
+          if (!raw) { toast('usage: :set wrap | :set nowrap', true); return; }
+          const ask = raw.endsWith('?'), flip = raw.endsWith('!');
+          let name = raw.replace(/[?!]$/, ''), want = true;
+          if (name.indexOf('no') === 0) { want = false; name = name.slice(2); }
+          const cur = fv && typeof fv.option === 'function' ? fv.option(name) : undefined;
+          if (cur === undefined) { toast(psNs(path) + ' — not an option: ' + name, true); return; }
+          if (ask) { toast(name + ' = ' + (cur ? 'on' : 'off')); return; }
+          fv.option(name, flip ? !cur : want);
+        },
+      };
+    };
+    const table = (p) => verbs(p.id);
+    // the moment a pane stands at, as a real path: a declared verb is told
+    // where it was typed, and an @name is not somewhere a tool can read
+    const momentOf = async (p) => {
+      const ns = psNs(ps.pathOf(p.id) || '/');
+      try { return await psResolve(ns); } catch (_) { return ns; }
+    };
+    // the app whose verbs this pane can speak, or null where none declares any
+    const appOf = async (p) => psVerbApp(await momentOf(p));
+    // a verb the pane's own table does not answer: the app you are standing
+    // in may declare it. Its catalogue is what says whether it does — an
+    // undeclared name is a typo, and firing a tool call at one would answer
+    // a misspelling with a timeout instead of "not a command".
+    const nexusVerb = async (p, verb, argString) => {
+      const label = ':' + verb + (argString ? ' ' + argString : '');
+      // the panel goes up BEFORE the lookup, not after: finding which app
+      // declares a verb means reading up the tree, and a prompt that answers
+      // nothing at all while that happens reads as a command that did nothing
+      output(p, label, 'looking up ' + verb + '…', false);
+      const moment = await momentOf(p);
+      const app = await psVerbApp(moment);
+      const known = app && app.verbs.some((v) => v && v.name === verb);
+      if (!known) { output(p, label, 'not a command: ' + verb, true); return; }
+      output(p, label, 'running…', false);
+      try {
+        const up = await psRunVerb(app, verb, argString, moment);
+        if (up.type === 'error') output(p, label, String(up.message || 'failed'), true);
+        else if (up.type === 'text') output(p, label, String(up.text || ''), false);
+        else output(p, label, up.type + ' answer (' + (up.media_type || '?') + ') — not shown here', true);
+      } catch (e) { output(p, label, String((e && e.message) || e), true); }
+    };
+    const run = (lineText) => {
+      const m = String(lineText || '').trim().match(/^([a-z]+)(!?)\s*(.*)$/i);
+      if (!m) return;
+      const p = ps.cursor; if (!p) return;
+      const fn = table(p)[m[1]];
+      if (!fn) { nexusVerb(p, m[1], (m[2] ? '!' : '') + (m[3] || '')); return; }
+      const args = m[3] ? m[3].split(/\s+/) : [];
+      if (m[2]) args.unshift('!');
+      try { fn(args, { argString: (m[2] ? '!' : '') + (m[3] || '') }); } catch (e) { toast(String(e), true); }
+    };
+  }
+  // the editor's command line (:e :sp :vs :q) acts on ITS pane. Paths are
+  // relative to the file's dir, like vim's.
+  const exHost = (ps, paneId, ns, route) => {
+    const rel = (u) => psRel(ns.replace(/\/[^/]*$/, '') || '/', u);   // absolute, @name and ./ ../ spellings all resolve here
+    // the pane's working directory (:cd), which a bare name in :e opens
+    // from. It lives on the moment, so it is linkable, it survives a
+    // reload and a split carries it — the same place ?chrome= lives.
+    const cwd = () => { const c = psArgs(ps.pathOf(paneId) || '').cd; return c ? String(c) : ''; };
+    const setCwd = (p) => {
+      const spell = String(p || '/');
+      // a relative spelling moves the working directory from where it
+      // already is, the way a shell's cd does — not from the file on screen.
+      // With no working directory yet there is nowhere to move from, so the
+      // file's own directory is where it starts.
+      const from = cwd() || (ns.replace(/\/[^/]*$/, '') || '/');
+      // only a slash and a name are absolute. Everything else moves from
+      // where you are: `..` up, `hatchery.desk` down into it — a shell's
+      // reading, and the one a bare name already gets in :e.
+      // A name is left as written: @forge/repos is already portable, which
+      // is the whole point of it, and resolving it here would freeze it.
+      const abs = /^[/@]/.test(spell)
+        ? (psNs(spell).replace(/\/+$/, '') || '/')
+        : (psNs(psRel(from, './' + spell.replace(/^\.\//, ''))).replace(/\/+$/, '') || '/');
+      ps.replaceMoment(paneId, psSetArg(ps.pathOf(paneId) || '', 'cd', abs));
+    };
+    // sticky here too: vim's :e carries a SET chrome state along, and leaves
+    // a default pane's next moment bare rather than stamping the setting on it
+    const keepChrome = (t) => { const c = psArgs(ps.pathOf(paneId) || '').chrome; return c == null ? t : psSetChrome(t, c !== '0'); };
+    // and the working directory, for the same reason and more so: a :cd that
+    // lasted one :e would be no working directory at all. Set once, it rides
+    // every open the pane makes until it is changed or cleared.
+    const keepCwd = (t) => { const c = cwd(); return c ? psSetArg(t, 'cd', c) : t; };
+    const keep = (t) => keepCwd(keepChrome(t));
+    return { open: (u) => route(keep(rel(u)), null, null),
+             cwd, setCwd,
+             close: () => ps.closeActiveTab(paneId),
+             // a pane split off this one starts where this one works: the
+             // directory travels, the rest of the moment's args do not
+             splitRight: (u) => ps.splitRight(paneId, u ? keepCwd(psNs(rel(u))) : undefined),
+             splitDown: (u) => ps.splitDown(paneId, u ? keepCwd(psNs(rel(u))) : undefined) };
+  };
   const TREE_JS = PREFIX + '/apps/shell/ui/explorer/tree-viewer.js';           // the explorer's own tree, a stock viewer
   // a pane's waiting state: `text` over an optional `sub` line (what is being
   // fetched); psWaitFail turns the same block into the failure it ended in
@@ -1060,13 +1639,63 @@ function setup(root, opts) {
   const psWaitFail = (el, text, sub) => { psWait(el, text, sub); el.classList.add('fail'); };
   // back to a bare content element once the answer is in
   const psClear = (el) => { el.innerHTML = ''; el.className = ''; el.style.cssText = 'height:100%;overflow:auto'; };
-  // a path's name + icon for its tab chip: basename + the kind we learn while
-  // listing (dir) or opening (file). redrawBars() sharpens the glyph once known.
-  const psKind = new Map();
   // a tab is its name; no glyph guessed from kind. A moment with ?page= (a
   // rendering's own sub-page: the docs pane) is named by that page, so the
   // history reads as the pages visited, not the same grub nine times
-  function paneTabInfo(p) { const pg = psArgs(p).page; return { icon: '', label: pg ? (pg.split('/').filter(Boolean).pop() || pg) : psLabel(p), dead: psDead.has(psNs(p).replace(/\/$/, '') || '/') }; }
+  // What the app declares a moment's tab should wear, by moment: a url, or
+  // '' for a path whose rule names no icon -- which is most of them, and is
+  // why the absence is RECORDED rather than left to mean "not looked up
+  // yet". Filled when a pane resolves its viewer (the declaration is in hand
+  // there, see paneContentAt) and read here, where the bar is drawn and
+  // nothing may wait. A moment the walk has not reached yet wears nothing
+  // and gains its icon on the redraw that follows.
+  const psIcons = new Map();
+  function psSetIcon(ps, path, url) {
+    const k = psNs(path).replace(/\/$/, '') || '/';
+    if (psIcons.get(k) === (url || '')) return;                            // nothing moved: no redraw
+    psIcons.set(k, url || '');
+    ps.redrawBars();
+  }
+  // asking, once, for a moment the bar has drawn but nothing has rendered.
+  // Only a pane's ACTIVE tab renders, so its other tabs would otherwise
+  // never put their moment to the rules -- they would wear the icon they
+  // were last seen with, or nothing at all if they have never been open.
+  // The bar is the one place that sees every tab, so it is the one place
+  // that can ask. A name resolves first; a moment spelled without its slash
+  // is tried as a directory too, since that is how an app root is written.
+  const psIconAsked = new Set();
+  function psAskIcon(ps, path) {
+    const key = psNs(path).replace(/\/$/, '') || '/';
+    if (psIconAsked.has(key) || psIcons.has(key)) return;
+    psIconAsked.add(key);
+    const ns = psNs(path);
+    psResolve(ns)
+      .then(async (abs) => {
+        const url = psUrl(abs), view = psArgs(path).view || null;
+        const first = psIsDir(ns) ? 'dir' : 'file';
+        return (await declaredIcon(url, first, view))
+            || (await declaredIcon(url, first === 'dir' ? 'file' : 'dir', view));
+      })
+      .then((u) => psSetIcon(ps, path, u))
+      .catch(() => { psIconAsked.delete(key); });          // let a later draw try again
+  }
+  function paneTabInfo(ps, p) {
+    const pg = psArgs(p).page;
+    return {
+      icon: '',
+      // '' is "the rules give this moment none"; undefined is "not asked
+      // yet", which a restored workspace is full of. The bar keeps the last
+      // icon it drew for a tab and needs to know which of the two it has.
+      img: (() => {
+        const k = psNs(p).replace(/\/$/, '') || '/';
+        if (psIcons.has(k)) return psIcons.get(k);
+        psAskIcon(ps, p);                                  // not known: ask, and redraw when it lands
+        return undefined;
+      })(),
+      label: pg ? (pg.split('/').filter(Boolean).pop() || pg) : psLabel(p),
+      dead: psDead.has(psNs(p).replace(/\/$/, '') || '/'),
+    };
+  }
   // ---- deletion: a moment whose path is gone is DEAD, not closed ----
   // Every content moment follows its parent dir, folded (one event when a
   // direct child is made or culled). On that event the moment's own path is
@@ -1152,12 +1781,18 @@ function setup(root, opts) {
     psDead.delete(key);
     ps.redrawBars();
   }
+  // psPaneId: which pane this element is in NOW. A split hands the mounted
+  // element to the new side and close/moveTabs carry it elsewhere again, so
+  // the pane an element was BUILT for is not the pane it sits in. Anything
+  // that acts on the pane after mount -- a refresh, a route, a menu -- asks
+  // the DOM; the id it mounted under is only the answer while it is detached.
+  const psPaneId = (el) => { const p = el.closest('.ps-pane'); return p ? p.dataset.paneId : null; };
   // ns is the moment's path (symbolic under an @name: the dead key the tab
   // chips look up); abs is the place actually kept
-  function psWatchFile(ps, paneId, el, ns, abs) {
+  function psWatchFile(ps, el, ns, abs) {
     if (!abs || abs === '/') return () => {};
     const key = ns.replace(/\/$/, '');
-    const idOf = () => { const p = el.closest('.ps-pane'); return p ? p.dataset.paneId : paneId; };
+    const idOf = () => psPaneId(el);
     return live([{ road: abs.replace(/\/$/, '') }], (ev) => {
       if (ev.kind === 'del') psMarkDead(ps, el, ns, 'deleted');
       else if (el._dead) { psDead.delete(key); ps.redrawBars(); ps.refresh(idOf()); }
@@ -1165,10 +1800,10 @@ function setup(root, opts) {
   }
   // an @name moment follows its name's dest.lanes: a re-claim or a move of
   // the app drops the cached lanes and re-renders the pane where it sits
-  function psWatchLink(ps, paneId, el, ns) {
+  function psWatchLink(ps, el, ns) {
     const l = psLink(ns);
     if (!l) return () => {};
-    const idOf = () => { const p = el.closest('.ps-pane'); return p ? p.dataset.paneId : paneId; };
+    const idOf = () => psPaneId(el);
     return live([{ road: psLinkRoad(l.name) }], () => { psLanes.delete(l.name); psResolved.delete(ns); ps.refresh(idOf()); }, null);
   }
   // live: the page's one SSE stream and the follow set behind it. Every
@@ -1261,8 +1896,8 @@ function setup(root, opts) {
   // this pane's bare content while it loaded), land the keyboard on it:
   // the chat's message box, a navigator's list. Covers page load, where
   // the active pane's content arrives after the workspace is built.
-  function psLanded(ps, paneId, el) {
-    const p = el.closest('.ps-pane'), id = p ? p.dataset.paneId : paneId;
+  function psLanded(ps, el) {
+    const id = psPaneId(el);
     if (!ps.cursor) return;
     // the active pane, or a container selected above it (a layout whose
     // first leaf this is)
@@ -1271,12 +1906,10 @@ function setup(root, opts) {
     if (a && a !== document.body && a !== ps && a !== el && !el.contains(a)) return;   // ps itself: the host's own focus on load
     ps.focusContent(id);
   }
-  function paneLive(ps, paneId, el, follow, gate) {
+  function paneLive(ps, el, follow, gate) {
     if (!el.isConnected) return;                                   // the pane moved on while we fetched: nothing to keep live
     const fv = el._fv, on = (fv && typeof fv.onUpdate === 'function') ? (ev) => fv.onUpdate(ev) : null;
-    // a split moves this element into a new child pane: find the pane it is
-    // in NOW rather than the id it mounted under
-    const idOf = () => { const p = el.closest('.ps-pane'); return p ? p.dataset.paneId : paneId; };
+    const idOf = () => psPaneId(el);
     el._live = live(follow, on, () => ps.refresh(idOf()), gate);
   }
   // ---- workspace actions: right-click menus and inline asks, no modals ----
@@ -1367,6 +2000,26 @@ function setup(root, opts) {
         '.ps-past button:disabled,.ps-past button:disabled:hover{opacity:.35;cursor:default;background:#fff}' +
         // at now: the same bar, saying this path HAS a past, without
         // claiming you are standing in it
+        // the pane's command line: `:` on any pane's content opens it
+        // the pane's foot: the answer, then the prompt under it. The prompt
+        // holds the floor; the answer grows upward off it and scrolls itself
+        '.ps-foot{position:absolute;left:0;right:0;bottom:0;z-index:6;display:flex;flex-direction:column;min-height:0}' +
+        '.ps-cmdline{position:absolute;left:0;right:0;bottom:0;z-index:5;display:flex;align-items:center;gap:4px;padding:3px 12px;border-top:1px solid #d0d7de;background:#fff;font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:#24292f}' +
+        '.ps-foot>.ps-cmdline{position:static;flex:none}' +
+        '.ps-cmdline[hidden]{display:none}' +
+        '.ps-cmdline input{flex:1;border:none;outline:none;background:transparent;font:inherit;color:inherit;padding:0}' +
+        // what Tab could complete to: a quiet row of names after the input
+        '.ps-cmdline .hint{flex:none;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#8b949e;font-size:11px}' +
+        // what a verb answered: the pane's foot, dark, and as tall as it
+        // needs up to half the pane. It scrolls; the pane behind it does not.
+        '.ps-out{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;max-height:min(60vh,420px);background:#0d1117;color:#c9d1d9;border-top:1px solid #30363d;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;outline:none}' +
+        '.ps-out[hidden]{display:none}' +
+        '.ps-out .oh{flex:none;display:flex;align-items:center;gap:8px;padding:4px 12px;border-bottom:1px solid #21262d;color:#8b949e}' +
+        '.ps-out .oh .cmd{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#58a6ff}' +
+        '.ps-out .oh button{flex:none;border:none;background:transparent;color:#8b949e;font:inherit;font-size:14px;line-height:1;cursor:pointer;padding:0 2px}' +
+        '.ps-out .oh button:hover{color:#c9d1d9}' +
+        '.ps-out .ob{flex:1;min-height:0;margin:0;padding:8px 12px;overflow:auto;white-space:pre;color:inherit}' +
+        '.ps-out.err .ob{color:#ff7b72}' +
         '.ps-past.now{background:#f2f8f3;border-bottom-color:#b7cfbc;color:#3d5a45}' +
         '.ps-past.now button{border-color:#b7cfbc;color:#3d5a45}' +
         '.ps-past.now button:hover{background:#eaf3ec}' +
@@ -1555,7 +2208,7 @@ function setup(root, opts) {
     let acc = '';
     segs.forEach((seg, i) => {
       acc += '/' + seg;
-      if (i === segs.length - 1) row.appendChild(Object.assign(document.createElement('span'), { className: 'cur', textContent: seg }));
+      if (i === segs.length - 1) row.appendChild(Object.assign(document.createElement('span'), { className: 'cur', textContent: seg === '$' ? '[unnamed]' : seg }));
       else row.appendChild(link(seg + '/', acc));
     });
     return row;
@@ -1605,11 +2258,10 @@ function setup(root, opts) {
     // is a directory, and the slash made `back to now` land on
     // /apps/x/ which does not resolve.
     const here = bare(ns);
-    // a directory's label carries its slash; a file's must not. An
-    // UNNAMED grub's path is spelled like its parent directory, so the
-    // bar would name the parent -- it is named for the reader instead.
-    const nameless = kind !== 'dir' && !asof && /\/$/.test(psNs(ns));
-    const ownerLabel = nameless ? owner + '/[unnamed]'
+    // a directory's label carries its slash; a file's must not. The
+    // nameless grub ($) is named for the reader.
+    const nameless = kind !== 'dir' && !asof && psUnnamed(psNs(ns));
+    const ownerLabel = nameless ? owner.replace(/\/\$$/, '/[unnamed]')
                      : owner === '/' ? '/'
                      : owner + ((kind === 'dir' || asof) ? '/' : '');
     // WHOSE versions these are. A path has its own history, and a fold's
@@ -1925,15 +2577,49 @@ function setup(root, opts) {
     const head = document.createElement('div'); head.className = 'ps-form-head';
     const body = document.createElement('div'); body.className = 'ps-form-body';
     form.append(head, body);
-    // an unnamed GRUB's path is spelled like its parent directory, which
-    // on a delete page reads as "the directory" -- it is named instead
-    const shown = (p) => (!isDir && /\/$/.test(p)) ? p + '[unnamed]' : p;
+    // the nameless grub ($) is named for the reader
+    const shown = (p) => psUnnamed(p) ? p.replace(/\/\$$/, '/[unnamed]') : p;
     const h = (verb, p) => { head.textContent = ''; const v = document.createElement('div'); v.className = 'ps-form-verb'; v.textContent = verb; const d = document.createElement('div'); d.className = 'ps-form-path'; d.textContent = shown(p); d.title = shown(p); head.append(v, d); };
     const note = (t) => { const d = document.createElement('div'); d.className = 'ps-form-note'; d.textContent = t; body.appendChild(d); };
     const field = (label, value, ph) => { const l = document.createElement('label'); const s = document.createElement('span'); s.textContent = label; const i = document.createElement('input'); i.value = value || ''; i.placeholder = ph || ''; i.spellcheck = false; l.append(s, i); body.appendChild(l); return i; };
     const buttons = (ok, danger, run) => { const foot = document.createElement('div'); foot.className = 'ps-form-foot'; const c = document.createElement('button'); c.textContent = 'cancel'; c.addEventListener('click', () => ps.back(paneId)); const b = document.createElement('button'); b.className = danger ? 'danger' : 'go'; b.textContent = ok; b.addEventListener('click', async () => { b.disabled = true; const okd = await run(); b.disabled = false; if (okd) ps.back(paneId); }); foot.append(c, b); form.appendChild(foot); return b; };
     const onEnter = (inp, btn) => inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') btn.click(); else if (e.key === 'Escape') ps.back(paneId); });
-    if (view === 'new') {
+    // the field the keyboard lands on, IF this pane is the one selected and
+    // nothing else holds it: a form opening in another pane never steals
+    // the keys from the pane you are in (psLanded is the one judge of that)
+    const want = (x) => { x.setAttribute('data-focus', ''); psLanded(ps, el); };
+    if (view === 'make') {
+      // nothing at this path yet: make it. The name is the path's own; the
+      // kind defaults from the spelling (a trailing slash is a folder).
+      const dirSpelled = /\/$/.test(ns);
+      const base = ns.replace(/\/$/, '').split('/').filter(Boolean).pop() || '';
+      const parent = PREFIX + (ns.replace(/\/$/, '').replace(/\/[^/]*$/, '') || '');
+      h('Not here', ns);
+      note('Nothing at this path. Make it:');
+      const kind = document.createElement('select'); ['file', 'folder', 'nexus', 'symlink'].forEach((k) => { const o = document.createElement('option'); o.value = k; o.textContent = k; kind.appendChild(o); });
+      kind.value = dirSpelled ? 'folder' : 'file';
+      const kl = document.createElement('label'); const ks = document.createElement('span'); ks.textContent = 'kind'; kl.append(ks, kind); body.appendChild(kl);
+      const extra = field('', '', '');
+      const EXTRA = {
+        file: { label: 'blot', ph: '/json, /txt, /hoon …' },
+        folder: null,
+        nexus: { label: 'neck', ph: '/git/repo' },
+        symlink: { label: 'target', ph: '/path/to/target' },
+      };
+      const applyKind = () => { const x = EXTRA[kind.value]; const l = extra.parentElement; l.style.display = x ? '' : 'none'; if (x) { l.querySelector('span').textContent = x.label; extra.placeholder = x.ph; } };
+      kind.addEventListener('change', applyKind); applyKind();
+      const b = buttons('make', false, async () => {
+        const x = extra.value.trim(), k = kind.value;
+        if (k !== 'folder' && !x) { extra.focus(); return false; }
+        const params = k === 'folder' ? { action: 'create-folder', foldername: base }
+          : k === 'nexus' ? { action: 'create-nexus', foldername: base, neck: x }
+          : k === 'symlink' ? { action: 'create-symlink', linkname: base, target: x }
+          : { action: 'create-file', filename: base, blot: x };
+        await psPost(parent, params);
+        return false;                                                  // the pane stays: the watch re-renders it as what was made
+      });
+      onEnter(extra, b); want(kind.value === 'folder' ? b : extra);
+    } else if (view === 'new') {
       h('New', ns);
       const kind = document.createElement('select'); ['file', 'folder', 'nexus', 'symlink'].forEach((k) => { const o = document.createElement('option'); o.value = k; o.textContent = k; kind.appendChild(o); });
       const kl = document.createElement('label'); const ks = document.createElement('span'); ks.textContent = 'kind'; kl.append(ks, kind); body.appendChild(kl);
@@ -1959,7 +2645,7 @@ function setup(root, opts) {
           : { action: 'create-file', filename: n, ...(x ? { blot: x } : {}) };
         return psPost(url, params);
       });
-      onEnter(nm, b); onEnter(extra, b); nm.focus();
+      onEnter(nm, b); onEnter(extra, b); want(nm);
     } else if (view === 'term-new') {
       // a new dill session on hood's dojo; the pane becomes its terminal
       h('New terminal', ns);
@@ -1972,21 +2658,20 @@ function setup(root, opts) {
           const r = await fetch(TERM, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: n, open: true }) });
           if (!r.ok) { let why = 'open failed (' + r.status + ')'; try { why = (await r.json()).error || why; } catch (_) {} throw new Error(why); }
         } catch (e) { toast('terminal: ' + (e && e.message || e), true); return false; }
-        psKind.set(SESSIONS + n, 'file');
         ps.openFrom(paneId, SESSIONS + n);
         return false;                                                  // the pane moved on to the session; nothing to go back to
       });
-      onEnter(nm, b); nm.focus();
+      onEnter(nm, b); want(nm);
     } else if (view === 'rename') {
       h('Rename', ns + (isDir ? '/' : ''));
       const nm = field('new name', name);
       const b = buttons('rename', false, () => { const n = nm.value.trim(); if (!n || n === name) return false; return psPost(parentUrl, isDir ? { action: 'rename-folder', foldername: name, newname: n } : { action: 'rename-grub', filename: name, newname: n }); });
-      onEnter(nm, b); nm.focus(); const dot = name.lastIndexOf('.'); nm.setSelectionRange(0, dot > 0 ? dot : name.length);
+      onEnter(nm, b); want(nm); if (document.activeElement === nm) { const dot = name.lastIndexOf('.'); nm.setSelectionRange(0, dot > 0 ? dot : name.length); }
     } else if (view === 'delete') {
       h('Delete', ns + (isDir ? '/' : ''));
       note(isDir ? 'The directory and everything in it will be removed. This cannot be undone.' : 'The file will be removed. This cannot be undone.');
       const b = buttons('delete', true, () => psPost(parentUrl, isDir ? { action: 'delete-folder', foldername: name } : { action: 'delete-grub', filename: name }));
-      b.focus();
+      want(b);
     } else if (view === 'label' || view === 'keep') {
       // Labels are a SET, in their own stable row ABOVE the input. Only
       // the row ever redraws, never the field, so nothing moves while you
@@ -2335,7 +3020,7 @@ function setup(root, opts) {
     const load = () => fetch(url + '?list=1', { cache: 'no-store' }).then((r) => r.ok ? r.json() : null).then((d) => { if (!el.isConnected) return; weir = (d && d.weir) || null; draw(); }).catch(() => {});
     load();
     el._fv = { destroy() {}, onUpdate() { load(); } };
-    paneLive(ps, paneId, el, [{ road: ns === '/' ? '/' : ns.replace(/\/$/, '') + '/', fold: true }]);
+    paneLive(ps, el, [{ road: ns === '/' ? '/' : ns.replace(/\/$/, '') + '/', fold: true }]);
   }
   // re-read a layout file and reapply it to the pane showing it (a refresh
   // on a layout pane, or a followed source that changed)
@@ -2453,21 +3138,81 @@ function setup(root, opts) {
       goTo(u) { if (u === shown) return; shown = u; veiling(u); f.src = u; },
     };
   }
-  function paneContent(ps, paneId, path) {
+  // ---- primes: what a restore fetched up front, by url ----
+  // A session's spec names every moment on screen before any pane mounts,
+  // so the distinct files are fetched once, here, and every pane on one of
+  // them mounts from memory, however late it renders. An entry lives ten
+  // seconds: a pane that renders later than that fetches afresh.
+  const PRIMES = new Map();
+  function primeFor(url) { const p = PRIMES.get(url); if (!p) return null; if (Date.now() - p.at > 10000) { PRIMES.delete(url); return null; } return p.snap; }
+  function prefetchSpec(spec) {
+    const urls = new Set();
+    const pane = (p) => { if (!p || !Array.isArray(p.tabs)) return; for (const t of p.tabs) { const e = t && Array.isArray(t.entries) ? t.entries[t.cursor] : null; if (e) entry(e); } };
+    const entry = (e) => {
+      if (e.div) { pane(e.div.a); pane(e.div.b); return; }
+      if (e.pane) { pane(e.pane); return; }
+      if (typeof e.path !== 'string' || psIsUrl(e.path)) return;
+      const ns = psNs(e.path), a = psArgs(e.path);
+      if (psLink(ns) || ns.endsWith('/') || a.asof || a.case) return;   // an @name, a directory, a past version: the pane does those itself
+      urls.add(psUrl(ns));
+    };
+    pane(spec);
+    if (!urls.size || !window.FileView || !window.FileView.prefetch) return Promise.resolve();
+    return Promise.all([...urls].map((u) => window.FileView.prefetch(u).then((snap) => { if (snap) PRIMES.set(u, { snap, at: Date.now() }); })));
+  }
+  // +psChromeOn / +psSetChrome: is this moment showing the pane's own
+  // chrome? (+psChrome is the workspace's stylesheet, further up.)
+  // Absent means "whatever explorer.json says", so the setting is the
+  // default and a link can still pin either state. Written explicitly in
+  // both directions: leaning on absence for one of them would make the
+  // written state depend on the config too. Read it NOWHERE else -- '0' is
+  // a truthy string, so a plain `if (args.chrome)` reads "hide" as "show".
+  function chromeOn(a) { const v = a && a.chrome; return v == null ? CFG.chrome === 'shown' : v !== '0'; }
+  function psChromeOn(p) { return chromeOn(psArgs(p)); }
+  function psSetChrome(p, on) { return psSetArg(p, 'chrome', on ? '1' : '0'); }
+  // +psSetArg: a moment with one ?arg set (v) or dropped (null); the rest kept
+  function psSetArg(p, k, v) {
+    const a = psArgs(p); if (v == null) delete a[k]; else a[k] = v;
+    const q = Object.keys(a).map((x) => encodeURIComponent(x) + '=' + encodeURIComponent(a[x])).join('&');
+    return psNs(p) + (q ? '?' + q : '');
+  }
+  function paneContent(ps, paneId, path, from) {
     const el = document.createElement('div');
     el.style.cssText = 'height:100%;overflow:auto';
     el._moment = path;                                                        // what this content shows (updateContent compares against it)
+    el._primeFrom = from || null;                                             // a live element on this same moment (a split's original) to start from
     const raw = !!(ps.viewOf && ps.viewOf(paneId) === 'raw');                 // the mode this element is FOR, fixed now
-    if (psIsUrl(path)) { el._fv = frameMount(el, { url: path, ps, paneId }); psLanded(ps, paneId, el); return el; }   // a served page, framed
+    if (psIsUrl(path)) { el._fv = frameMount(el, { url: path, ps, paneId }); psLanded(ps, el); return el; }   // a served page, framed
     const ns = psNs(path);
     if (!psLink(ns)) { paneContentAt(ps, paneId, el, path, ns, ns, raw); return el; }
     // an @name moment: resolve the name first, then render at the place it
     // stands for. The name is followed for the life of this content
     psWait(el, 'resolving', ns);
-    el._link = psWatchLink(ps, paneId, el, ns);
+    el._link = psWatchLink(ps, el, ns);
     psResolve(ns).then((abs) => { if (!el._dead) { psClear(el); ps.redrawBars(); paneContentAt(ps, paneId, el, path, ns, abs, raw); } })
       .catch((e) => psWaitFail(el, 'link: ' + (e && e.message ? e.message : e), ns));
     return el;
+  }
+  // mount FileView holding a loading block over the pane until its first
+  // load settles. The viewer draws its chrome at once and fetches the bytes
+  // after, so without this the pane shows an empty editor until they land.
+  // psWait fades in after a beat, so a primed or instant open never flashes
+  // a spinner; onReady (see file-view.js) is the cue that the bytes are in.
+  function mountFileCovered(el, opts, ns) {
+    let ready = false;
+    // an OPAQUE block from the first frame: the viewer draws its bar at once
+    // and the content under it lands later, so a block that showed through
+    // would just reveal the bar with nothing beneath. psWait's own fade-in
+    // rides a child, so the spinner still waits a beat (no flash on a fast
+    // open) while the white is there the whole time to hide the chrome.
+    const cover = document.createElement('div');
+    cover.style.cssText = 'position:absolute;inset:0;z-index:5;background:#fff';
+    const spin = document.createElement('div'); spin.style.cssText = 'height:100%';
+    psWait(spin, 'loading', ns); cover.appendChild(spin);
+    opts.onReady = () => { ready = true; cover.remove(); };
+    const fv = window.FileView.mount(el, opts);
+    if (!ready) { el.style.position = 'relative'; el.appendChild(cover); }
+    return fv;
   }
   // render a moment whose place is known: ns is the moment's own path (what
   // links under it are spelled with, what the tab chips show), abs the place
@@ -2503,19 +3248,25 @@ function setup(root, opts) {
       if (!(dest === anchor || dest.startsWith(base))) return h;            // left the subtree
       return h + (h.indexOf('?') >= 0 ? '&' : '?') + 'asof=' + anchor + ':' + ver;
     };
+    const idOf = () => psPaneId(el);
     const route = (href, kind, mods, name) => {
       const bare = (typeof href === 'string' && href.startsWith(PREFIX)) ? (href.slice(PREFIX.length) || '/') : href;
-      const h = psCarry(psMoment(psRel(ns, bare)));                         // relative to this moment, as spelled
-      if (kind) psKind.set(psNs(h), kind === 'dir' ? 'dir' : 'file');      // glyph the target before nav
+      // './x' from a pane showing a FILE means x beside that file, not x
+      // under it: a file is not a directory, and resolving against it
+      // builds a path through a name nothing lives under. A directory
+      // moment resolves from itself, as spelled.
+      const from = psIsDir(ns) ? ns : (ns.replace(/\/[^/]*$/, '') || '/');
+      let h = psCarry(psMoment(psRel(from, bare)));                         // relative to this moment, as spelled
+      if (kind === 'dir') { const m = psSplit(h); if (!/\/$/.test(m.path)) h = m.path + '/' + (m.query ? '?' + m.query : ''); }   // a directory is spelled with its slash
       if (mods && (mods.meta || mods.ctrl)) { ps.open(h, 'beside'); return; }   // ⌘-click → new pane
-      ps.openFrom(paneId, h, name);
+      ps.openFrom(idOf(), h, name);
     };
-    const unroute = (href) => ps.closeFrom(paneId, psMoment(psRel(ns, href)));   // the view says a moment is gone
-    el._ctx = { ps, paneId, route };                                        // menus route through the pane's target via this
+    const unroute = (href) => ps.closeFrom(idOf(), psMoment(psRel(ns, href)));   // the view says a moment is gone
+    el._ctx = { ps, get paneId() { return idOf(); }, route };               // menus route through the pane's target via this
     // `raw` arrives from paneContent: the mode this element was BUILT for, so
     // an @name that renders after its link resolves still renders that mode
     if (ACTION_VIEWS[psArgs(path).view]) { actionView(ps, paneId, el, path, abs); return; }   // a form over this path
-    if (psArgs(path).view === 'frame') { el._fv = frameMount(el, { url: path }); psLanded(ps, paneId, el); return; }   // a page on this ship, framed
+    if (psArgs(path).view === 'frame') { el._fv = frameMount(el, { url: path }); psLanded(ps, el); return; }   // a page on this ship, framed
     if (!raw && /\.layout$/.test(abs)) {                                   // this pane landed ON a layout → become it
       psWait(el, 'opening layout', ns);
       fetch(url).then((r) => r.ok ? r.json() : Promise.reject('x')).then((spec) => {
@@ -2531,6 +3282,15 @@ function setup(root, opts) {
     const mods = (o) => (o && o.beside) ? { meta: true } : null;
     const onNav = (u, k, o) => route(u, k === 'file' ? 'file' : 'dir', mods(o), o && o.name);
     const vopen = (u, o) => route(u, null, mods(o), o && o.name);
+    // what this moment's tab wears, asked once the KIND is settled and
+    // recorded -- including the '' that most paths get, so the bar can tell
+    // "nothing here" from "not asked yet". The kind cannot be read off the
+    // spelling here: an @name moment arrives without its slash and gains it
+    // only when the listing answers, so asking before that would put every
+    // app's root to the rules as a file and match none of their dir rules.
+    // Not awaited anywhere: the tab redraws when it lands.
+    const markTab = (kind) => declaredIcon(url, kind, psArgs(path).view || null)
+      .then((u) => psSetIcon(ps, path, u));
     psWait(el, 'loading', ns);                                                // until the first answer lands (fades in after a beat)
     const vclose = (u) => unroute(u);
     // THE LISTING IS READ AT THE VERSION THE PANE IS ON. The server takes
@@ -2544,7 +3304,9 @@ function setup(root, opts) {
       if (!d || !Array.isArray(d.children)) throw 'f';
       psClear(el);
       psAlive(ps, ns);                                                     // it answered: clear any stale dead mark
-      psKind.set(ns, 'dir'); ps.redrawBars();                              // this path lists → it's a dir
+      markTab('dir');                                                      // it lists: the rules see a directory
+      // it lists, so it is a directory: spelled with its slash from here on
+      if (!psIsDir(ns)) { const m = psSplit(path); const np = m.path + '/' + (m.query ? '?' + m.query : ''); el._moment = np; ps.respell(paneId, np); }
       el._dirUrl = url;                                                    // whitespace right-click: this dir's actions
       // does this dir RUN a nexus? The old explorer showed Reload nexus only
       // when it did (data.nexus.display !== '-'); gmux dropped the item
@@ -2564,7 +3326,7 @@ function setup(root, opts) {
         // follows its root dir in fold mode like the rows view does, so a
         // file made or removed under it redraws the tree; without this the
         // tree pane was the one pane subscribed to nothing
-        if (tv) { el._fv = tv.mount(el, { url, args: { root: abs }, onNavigate: onNav, open: vopen, close: vclose }); el._menu = (e) => listingMenu(e, el, url); paneLive(ps, paneId, el, [{ road: abs === '/' ? '/' : abs.replace(/\/$/, '') + '/', fold: true }]); psLanded(ps, paneId, el); return; }
+        if (tv) { el._fv = tv.mount(el, { url, args: { root: abs }, onNavigate: onNav, open: vopen, close: vclose }); el._menu = (e) => listingMenu(e, el, url); paneLive(ps, el, [{ road: abs === '/' ? '/' : abs.replace(/\/$/, '') + '/', fold: true }]); psLanded(ps, el); return; }
       }
       // the app is asked for the bare dir and for any view name of its own;
       // the host's own views (rows, grid, tree) never reach it
@@ -2578,14 +3340,17 @@ function setup(root, opts) {
         const rebase = (o) => Array.isArray(o) ? o.map(rebase)
           : (o && typeof o === 'object') ? Object.fromEntries(Object.keys(o).map((k) => [k, (k === 'path' && typeof o[k] === 'string') ? psRel(ns, o[k]) : rebase(o[k])]))
           : o;
-        fetch(viewer.layout, { cache: 'no-store' }).then((r) => r.ok ? r.json() : Promise.reject('x'))
+        fetch(viewer.layout, { cache: 'no-store' }).then((r) => r.ok ? r.text() : Promise.reject('x'))
+          .then((txt) => JSON.parse(layoutVars(txt, viewer.vars)))
           .then((spec) => { if (el.isConnected) ps.replaceWithLayout(paneId, rebase(spec), path); })   // the source is the moment, ?args and all
           .catch((e) => psWaitFail(el, 'not a valid layout: ' + ((e && e.message) || e), viewer.layout));
         return;
       }
-      if (viewer && !viewer.blocked && viewer.mount) { el._fv = viewer.mount(el, { url, mode: PS_MODE, onNavigate: onNav, open: vopen, close: vclose, query: psArgs(path) }); paneLive(ps, paneId, el, viewer.follow); psLanded(ps, paneId, el); return; }
+      if (viewer && !viewer.blocked && viewer.mount) { el._fv = viewer.mount(el, { url, mode: PS_MODE, onNavigate: onNav, open: vopen, close: vclose, query: psArgs(path) }); paneLive(ps, el, viewer.follow); psLanded(ps, el); return; }
+      await cfgReady;                                                        // explorer.json decides what absent args mean
       const t = document.createElement(want === 'grid' ? 'file-grid' : 'file-table');
       t.style.height = '100%';
+      el._chrome = true;                                                    // a listing answers the chrome toggle (see psDirHead)
       // ?scope: this listing is the top of what the pane may show. A layout
       // names a dir as `./files?scope=1` and the listing has no `../`;
       // links to child dirs carry `?scope=<that top>` so a descent stays
@@ -2598,8 +3363,8 @@ function setup(root, opts) {
       const up = psUp(ns, abs);
       if (want === 'grid') t.baseHref = ns.replace(/\/$/, '');
       else {
-        if (ns !== '/' && !atTop) t.parentHref = scoped(up || '/');     // ../ row → up in place; top-level dirs go to root; none at a scope's top
-          t.columns = ft.columns.map((c) => c.key === 'name' ? Object.assign({}, c, { link: (item) => { const h = ns.replace(/\/$/, '') + '/' + item.name; return item.kind === 'dir' ? scoped(h) : h; } })
+        if (ns !== '/' && !atTop) t.parentHref = scoped((up || '/').replace(/\/?$/, '/'));     // ../ row → up in place; top-level dirs go to root; none at a scope's top
+          t.columns = ft.columns.map((c) => c.key === 'name' ? Object.assign({}, c, { link: (item) => { const h = ns.replace(/\/$/, '') + '/' + (item.kind === 'dir' ? item.name + '/' : item.name === '' ? '$' : item.name); return item.kind === 'dir' ? scoped(h) : h; } })
           // the weir tag opens that dir's weir view where links open
           : c.key === 'weir' ? Object.assign({}, c, { decorate: (cell, item) => { if (item.kind !== 'dir') return; cell.style.cursor = 'pointer'; cell.style.color = item.weir ? '#9a6700' : '#1a7f37'; cell.title = "this directory's weir"; cell.addEventListener('click', (e) => { e.stopPropagation(); route(ns.replace(/\/$/, '') + '/' + item.name + '?view=weir', 'dir', null); }); } })
           // same reason as weir: this pane's ns and route, not the page's
@@ -2628,18 +3393,32 @@ function setup(root, opts) {
           paint();
         },
       };
-      const head = psDirHead(el, d, ns, abs, url, route, path, trace);
-      el.appendChild(head);
       el.appendChild(t);
       // the listing's own column header is sticky too, so tell it how much
       // chrome stands above it — otherwise the two stick to the same line and
       // the columns ride over the crumbs
-      const seatHeader = () => { const h = head.offsetHeight; if (h) t.style.setProperty('--ft-header-top', h + 'px'); };
-      seatHeader();
-      requestAnimationFrame(seatHeader);                                  // again once it has actually laid out
-      if (window.ResizeObserver) { const ro = new ResizeObserver(seatHeader); ro.observe(head); el._headRO = ro; }
+      let head = null;
+      const seatHeader = () => { const h = head ? head.offsetHeight : 0; t.style.setProperty('--ft-header-top', h + 'px'); };
+      // the listing's chrome: where you are and what it is. Gone when the
+      // moment is bare, the way a file's crumbs and bar go -- this is the
+      // same header, over the other kind of thing. Put up and taken down in
+      // place, so the toggle does not refetch the listing.
+      const setHead = (want) => {
+        if (!want === !head) return;
+        if (!want) {
+          if (el._headRO) { try { el._headRO.disconnect(); } catch (_) {} el._headRO = null; }
+          head.remove(); head = null; seatHeader();
+          return;
+        }
+        head = psDirHead(el, d, ns, abs, url, route, path, trace);
+        el.insertBefore(head, t);
+        seatHeader();
+        requestAnimationFrame(seatHeader);                                // again once it has actually laid out
+        if (window.ResizeObserver) { const ro = new ResizeObserver(seatHeader); ro.observe(head); el._headRO = ro; }
+      };
+      setHead(psChromeOn(path));
       paint();
-      psLanded(ps, paneId, el);                                            // the keyboard lands on the table if this pane is the one chosen
+      psLanded(ps, el);                                            // the keyboard lands on the table if this pane is the one chosen
       // the listing follows its dir in FOLD mode: one event whenever anything
       // under it moves. The answer is a row refresh on the SAME table, never a
       // pane re-render: a dir with busy nexuses beneath it (/apps) moves
@@ -2655,8 +3434,21 @@ function setup(root, opts) {
         // removed should appear faint rather than simply vanish.
         return psGhosts(url, { ...dArgs, trace: '1' }).then((g) => { gone = g; paint(); });
       }).catch(() => {});
-      el._fv = { destroy() { clearTimeout(timer); }, onUpdate() { if (timer) return; timer = setTimeout(() => { timer = null; refreshRows(); }, 500); } };
-      paneLive(ps, paneId, el, [{ road: abs === '/' ? '/' : abs.replace(/\/$/, '') + '/', fold: true }]);
+      el._fv = {
+        destroy() { clearTimeout(timer); },
+        onUpdate() { if (timer) return; timer = setTimeout(() => { timer = null; refreshRows(); }, 500); },
+        // ?chrome is taken in place: the head goes up or comes down and the
+        // rows stay as they are, scroll and all. Any other arg is a
+        // different listing, so the host rebuilds.
+        onArgs(args) {
+          const rest = { ...args }; delete rest.chrome;
+          const mine = { ...psArgs(path) }; delete mine.chrome;
+          if (JSON.stringify(rest) !== JSON.stringify(mine)) return false;
+          setHead(chromeOn(args));
+          return true;
+        },
+      };
+      paneLive(ps, el, [{ road: abs === '/' ? '/' : abs.replace(/\/$/, '') + '/', fold: true }]);
     }).catch(async (why) => {
       // a 404 keeps watching: the path may yet be made, and `new` revives it
       if (why === 404) {
@@ -2678,6 +3470,20 @@ function setup(root, opts) {
           return;
         }
         psMarkDead(ps, el, ns);
+        // A missing path is a path about to be. The pane asks what it should
+        // become -- file (with its blot, said outright), folder, nexus,
+        // symlink -- and makes it; the trailing slash only picks the default.
+        // The watch below re-renders the pane as the real thing once made.
+        if (!psLink(psNs(path))) {
+          psClear(el);
+          el.style.cssText = 'height:100%;display:flex;flex-direction:column;overflow:auto';
+          const bar = psPastBar(ns, path, 'file', route); if (bar) el.appendChild(bar);
+          el.appendChild(psCrumbRow(abs, route));
+          actionView(ps, paneId, el, psSetArg(path, 'view', 'make'), abs);
+          psLanded(ps, el);
+          el._gone = psWatchFile(ps, el, ns, abs);
+          return;
+        }
         // A path that is not here still has a PLACE and may still have a
         // PAST -- a ghost is exactly that. So draw the ordinary pane:
         // crumbs saying where this is, and the version bar, which stays
@@ -2694,20 +3500,19 @@ function setup(root, opts) {
         // kind from the next listing either way.
         psNoVersion(el, 'nothing here', 'this path is not here',
                     [psPastBar(ns, path, 'file', route), psCrumbRow(abs, route)]);
-        el._gone = psWatchFile(ps, paneId, el, ns, abs);                   // not there YET: `new` brings it back by itself
+        el._gone = psWatchFile(ps, el, ns, abs);                   // not there YET: `new` brings it back by itself
         return;
       }
       psClear(el);
       psAlive(ps, ns);                                                     // it answered: clear any stale dead mark
-      psKind.set(ns, 'file'); ps.redrawBars();                            // not a listing → it's a file
-      el._gone = psWatchFile(ps, paneId, el, ns, abs);                      // its own file, one keep: del → dead, new → back
+      markTab('file');                                                     // it did not list: the rules see a file
+      el._gone = psWatchFile(ps, el, ns, abs);                      // its own file, one keep: del → dead, new → back
       // rendered = JUST the declared viewer's rendering (no FileView chrome);
       // raw = the full Source|Preview|Build package. The viewer never rides
       // along inside raw — the two are separate panes you toggle between.
-      // a dill session: a terminal. The default session's grub has the empty
-      // name, so /sys/dill/sessions/ itself IS that file (the kernel serves
-      // it there), and the pane on it is the ship's own terminal
-      if (!raw && abs.startsWith(SESSIONS) && !abs.slice(SESSIONS.length).includes('/')) { psTerminal(ps, paneId, el, ns, abs, abs.slice(SESSIONS.length), psArgs(path)); return; }
+      // a dill session is a terminal, the ship's own for the default
+      // session, whose grub has the empty name (spelled $)
+      if (!raw && abs.startsWith(SESSIONS) && !abs.slice(SESSIONS.length).includes('/')) { const sn = abs.slice(SESSIONS.length); psTerminal(ps, paneId, el, ns, abs, sn === '$' ? '' : sn, psArgs(path)); return; }
       // A PAST version never goes to a declared viewer. The viewer fetches
       // the path itself, with no version on it, so it would render either
       // the present content under a past label or -- when the version does
@@ -2716,22 +3521,50 @@ function setup(root, opts) {
       // apart, and its Preview pane still renders markdown.
       const pastArgs = psArgs(path);
       const atPast = pastArgs.asof || pastArgs.case;
-      if (!raw && !atPast) {
-        let v = null; try { v = await viewerFor(url, 'file', '', psArgs(path).view || null); } catch (_) {}
-        if (v && !v.blocked && v.mount) {
-          // the moment's ?args ride along as `query`: a viewer may read how it
-          // is being looked at (a docs pane's ?page=, say) without parsing urls
-          try { el._fv = v.mount(el, { url, onNavigate: onNav, open: vopen, close: vclose, query: psArgs(path) }); paneLive(ps, paneId, el, v.follow); psLanded(ps, paneId, el); } catch (e) { el.textContent = 'viewer failed: ' + e; }
-          return;                                                         // rendered: the rendering alone
-        }
-      }
+      await cfgReady;                                                        // explorer.json decides what absent args mean
+      const chrome = psChromeOn(path);                                       // the pane's own chrome, or none of it
       // every fetch this view makes carries the version it is being read at
       // -- a ?case= of its own, or the ?asof= it inherited walking down
       // from a past directory
       const atCase = pastArgs.asof ? ('asof=' + pastArgs.asof)
                    : pastArgs.case ? ('case=' + pastArgs.case) : '';
+      if (!raw && !atPast) {
+        let v = null; try { v = await viewerFor(url, 'file', '', psArgs(path).view || null); } catch (_) {}
+        if (v && !v.blocked && v.mount) {
+          // the moment's ?args ride along as `query`: a viewer may read how it
+          // is being looked at (a docs pane's ?page=, say) without parsing urls
+          el._chrome = !!v.chrome;                                        // the pane said whether it answers the chrome toggle
+          try { el._fv = v.mount(el, { url, onNavigate: onNav, open: vopen, close: vclose, query: psArgs(path) }); paneLive(ps, el, v.follow); psLanded(ps, el); } catch (e) { el.textContent = 'viewer failed: ' + e; }
+          return;                                                         // rendered: the rendering alone
+        }
+      }
+      // No app declared one, but the kind renders itself: markdown, svg, html,
+      // json, an image. The stock rendering for a file, the way rows is the
+      // stock rendering for a directory -- FileView mounted for that one pane,
+      // following the file, so a save in an editor pane beside this one
+      // redraws it. A past version reaches this and not a declared viewer:
+      // this IS FileView, so it carries the version and wears the version bar.
+      if (!raw && window.FilePreview && FilePreview.kind(psOwn(abs).name)) {
+        try {
+          el._chrome = true;                                               // FileView answers the chrome toggle
+          el._fv = mountFileCovered(el, {
+            url, view: 'preview', crumbBase: ROOT, onNavigate: onNav,
+            open: vopen, close: vclose, query: psArgs(path),
+            chrome, setChrome: (on) => ps.replaceMoment(paneId, psSetChrome(path, on)),
+            surface: CFG.surface, wrap: CFG.wrap, nums: CFG.nums, vim: CFG.vim,
+            readOnly: !!atCase, at: atCase ? '&' + atCase : '',
+            versions: psPastBar(ns, path, 'file', onNav),
+            host: exHost(ps, paneId, ns, route) }, ns);
+          paneLive(ps, el, [{ road: abs }]); psLanded(ps, el);
+          return;
+        } catch (e) { el.textContent = 'open failed: ' + e; return; }
+      }
       const opts = { url, crumbBase: ROOT, onNavigate: onNav, open: vopen, close: vclose,
-                     readOnly: !!atCase, at: atCase ? '&' + atCase : '' };   // raw, or no renderer → the raw package
+                     readOnly: !!atCase, at: atCase ? '&' + atCase : '',
+                     chrome, query: psArgs(path),
+                     setChrome: (on) => ps.replaceMoment(paneId, psSetChrome(path, on)),
+                     surface: CFG.surface, wrap: CFG.wrap, nums: CFG.nums, vim: CFG.vim,
+                     host: exHost(ps, paneId, ns, route) };   // raw, or no renderer → the raw package
       // right-click anywhere in the file: the file's own actions
       el._menu = () => { const o = psOwn(abs); return itemMenu(el, { kind: 'file', name: o.name, __dir: o.dir }, true); };
       // and the same menu on a button, the way a listing carries one: History
@@ -2742,13 +3575,19 @@ function setup(root, opts) {
       // save would write it back as the present, so opts.readOnly withholds
       // saving while still showing the file.
       //
-      // The bar goes in AFTER mount: +mount does root.innerHTML = MARKUP, so
-      // anything put there first is wiped.
+      // The version bar is the viewer's chrome (opts.versions): it goes above
+      // the crumbs and leaves with them in ?bare=1.
+      opts.versions = psPastBar(ns, path, 'file', onNav);
+      // a split's sibling starts from what the original already holds: the
+      // file's info and text, so it shows at once and skips the two fetches
+      const pf = el._primeFrom && el._primeFrom._fv && el._primeFrom._fv.snapshot ? el._primeFrom._fv.snapshot() : null;
+      if (pf && pf.url === url) opts.prime = pf;
+      else if (!atCase) { const pre = primeFor(url); if (pre) opts.prime = pre; }   // a restore's up-front fetch
+      el._primeFrom = null;
       try {
-        el._fv = window.FileView.mount(el, opts);
-        const pastBar = psPastBar(ns, path, 'file', onNav);
-        if (pastBar) el.insertBefore(pastBar, el.firstChild);
-        paneLive(ps, paneId, el, [{ road: abs }]); psLanded(ps, paneId, el);
+        el._chrome = true;                                                 // FileView answers the chrome toggle
+        el._fv = mountFileCovered(el, opts, ns);
+        paneLive(ps, el, [{ road: abs }]); psLanded(ps, el);
       }   // the raw package follows its file
       catch (e) { el.textContent = 'open failed: ' + e; }
     });
@@ -2822,9 +3661,16 @@ function setup(root, opts) {
   const vList = $('v-list');
   const vGrid = $('v-grid');
   const vCols = $('v-cols');
-  // an embedder can fix the view (opts.view): that view, and no toggle
-  let view = opts.view || localStorage.getItem(K + '-view') || 'list';
+  // an embedder can fix the view (opts.view): that view, and no toggle.
+  // Otherwise this browser's last choice, else explorer.json's. The settings
+  // land after this runs, so a page that opens on the config's shape is told
+  // again once it is in.
+  let view = opts.view || localStorage.getItem(K + '-view') || CFG_DEFAULTS.finderView;
   if (opts.view) $('view-toggle').style.display = 'none';
+  else cfgReady.then(() => {
+    try { if (localStorage.getItem(K + '-view') != null) return; } catch (_) {}
+    if (CFG.finderView && CFG.finderView !== view) setView(CFG.finderView);
+  });
 
   function setView(v) {
     view = v;
@@ -3617,9 +4463,12 @@ function setup(root, opts) {
     ].filter(Boolean);
     // the session's grub by name (the default session's is the empty name
     // under the dir, so the dir is followed for it) and the slog stream
-    paneLive(ps, paneId, el, own ? [{ road: abs }, { road: LOGS, body: true }] : [{ road: SESSIONS }]);
-    psLanded(ps, paneId, el);
-    inp.focus({ preventScroll: true });
+    paneLive(ps, el, own ? [{ road: abs }, { road: LOGS, body: true }] : [{ road: SESSIONS }]);
+    // the keystrokes go to the hidden input: mark it, and psLanded decides
+    // whether this pane may take the keyboard (not a terminal restoring
+    // beside the pane you are in)
+    inp.setAttribute('data-focus', '');
+    psLanded(ps, el);
   }
 
   // ---- toast ----
@@ -3629,6 +4478,15 @@ function setup(root, opts) {
     // the workspace keeps, so it is rebuilt here when missing
     let s = $('status');
     if (!s) { s = document.createElement('div'); s.id = 'status'; root.appendChild(s); }
+    // an error sits for six seconds, and a workspace stacks one toast per pane
+    // over the same spot, so a click takes one away now. The element arrives
+    // either from the component's markup or from the line above, so the
+    // handler is bound on first use rather than where it is built
+    if (!s.dataset.dismissable) {
+      s.dataset.dismissable = '1';
+      s.title = 'dismiss';
+      s.addEventListener('click', () => { clearTimeout(toastTimer); s.style.display = 'none'; });
+    }
     s.textContent = msg;
     s.className = err ? 'err' : '';
     s.style.display = 'block';
@@ -3636,8 +4494,8 @@ function setup(root, opts) {
     toastTimer = setTimeout(() => { s.style.display = 'none'; }, err ? 6000 : 2000);
   }
 
-  // standalone panes endpoint (/grubbery/explorer): stand the pane workspace up
-  // full-screen using the SAME wiring as the ⊞ panes tab — no finder.
+  // the workspace endpoint (/grubbery/explorer): the sessions page, and a
+  // session's panes full-screen under /s/<name>
   const SESSION_API = PREFIX.replace(/\/ball$/, '/explorer') + '/session';
   const SESSIONS_DIR = '/apps/shell/explorer/sessions/';
   // ---- the session protocol: every client of a workspace speaks it ----
@@ -3721,7 +4579,7 @@ function setup(root, opts) {
       const same = standing && st.spec && typeof st.spec === 'object' && sansCursor(st.spec) === mirrored;
       passive = false; attached = true; ver = st.ver || 0; mirrored = null;
       if (same) { if (typeof st.spec.cursor === 'string' && st.spec.cursor !== ps.cursorAddr()) ps.cursorToAddr(st.spec.cursor); }
-      else if (st.spec && typeof st.spec === 'object') ps.restore(st.spec);
+      else if (st.spec && typeof st.spec === 'object') { await prefetchSpec(st.spec); ps.restore(st.spec); }
       else if (typeof st.layout === 'string' && st.layout) {
         ps.open('/', 'here');
         try { const spec = await fetch(psUrl(st.layout), { cache: 'no-store' }).then((x) => x.ok ? x.json() : Promise.reject(x.status)); ps.replaceWithLayout(ps.cursor.id, spec, st.layout); } catch (e) { toast('layout did not load: ' + e, true); }
@@ -3746,7 +4604,17 @@ function setup(root, opts) {
       }
       if (!passive && attached) applyOps(st.ops);
     }, null);
-    window.addEventListener('pagehide', () => { if (attached && !passive) { try { navigator.sendBeacon(SESSION_API, new Blob([JSON.stringify({ name: sessionName, detach: clientId })], { type: 'application/json' })); } catch (_) {} } });
+    // leaving: the spec rides out WITH the detach. writeBack is debounced, so
+    // a change made in the last quarter second before a reload or a close
+    // would otherwise go with the timer and the session would come back a
+    // move behind. One beacon, because a detach and a write are two different
+    // pokes and only the last of them would hold.
+    window.addEventListener('pagehide', () => {
+      if (!attached || passive) return;
+      clearTimeout(wbTimer);
+      const body = { name: sessionName, detach: clientId, spec: ps.serialize() };
+      try { navigator.sendBeacon(SESSION_API, new Blob([JSON.stringify(body)], { type: 'application/json' })); } catch (_) {}
+    });
     return { attach: attach, writeBack: writeBack, active: () => (attached && !passive ? clientId : null) };
   }
   // ---- mobile: the palace through a phone-sized aperture ----
@@ -4124,6 +4992,14 @@ function setup(root, opts) {
       if (scrollOf.has(el)) { const y = scrollOf.get(el); requestAnimationFrame(() => { el.scrollTop = y; }); }
       return el;
     };
+    // the viewer a node's content is being held by, if one is mounted. The
+    // pool is keyed by what the content shows, so this finds the element
+    // already on screen rather than making one the way +contentFor would.
+    const liveFv = (n) => {
+      const list = pool.get(poolKey(n)) || [];
+      const el = list.find((e) => claimed.has(e)) || list[0];
+      return el && el._fv;
+    };
     const destroyEl = (el) => {
       try { if (el._live) el._live(); } catch (_) {}
       try { if (el._gone) el._gone(); } catch (_) {}
@@ -4322,6 +5198,20 @@ function setup(root, opts) {
         menu.appendChild(x);
       };
       const tab = node.tab || { entries: [], cursor: -1 };
+      // the pane's own trim, the desktop toggle's twin. A phone has the least
+      // room for it and had no way to drop it. The state is the moment's
+      // (?chrome=0), so it is linkable and survives a reload, exactly as on
+      // the desktop — hence navTo rather than reaching into the element.
+      const here = node.kind === 'leaf' ? node.path : srcOf(node);
+      row(psChromeOn(here || '') ? 'hide chrome' : 'show chrome', !!here,
+          () => navTo(psSetChrome(here, !psChromeOn(here))));
+      // wrap belongs to the viewer, not the moment: the pane holding this
+      // moment is asked directly. Called with nothing it answers the query,
+      // which is how the label knows which way it reads.
+      const fv = liveFv(node);
+      const wrapped = fv && fv.option ? fv.option('wrap') : null;
+      row(wrapped ? 'stop wrapping lines' : 'wrap long lines', wrapped != null,
+          () => { try { fv.option('wrap', !wrapped); } catch (_) {} });
       row('history', tab.entries.length > 1, () => openHist(node));
       row('go to root', seat !== '.', () => goTo('.'));
       menu.__for = anchor;
@@ -4730,15 +5620,15 @@ function setup(root, opts) {
     // /grubbery/explorer: the SESSIONS page — the workspaces the ship holds,
     // open one (attaching this tab to it, taking it over from another), or
     // start one. /grubbery/explorer/s/<name>: attached to that session.
-    // Any other /grubbery/explorer/<path>: a workspace kept in this browser
-    // alone (localStorage), as before — the old standalone page.
+    // Nothing else is a workspace: a session is the ship's record, and a
+    // name is one keystroke away on the sessions page.
     while (root.firstChild) root.removeChild(root.firstChild);
     root.style.cssText = 'display:block;height:100vh;height:100dvh';
     document.body.classList.add('cols');
     const here = location.pathname.replace(/\/+$/, '');
     const sm = here.match(/^\/grubbery\/explorer\/s\/([a-z][a-z0-9-]*)$/);
     const sessionName = sm ? sm[1] : null;
-    if (!sessionName && here === '/grubbery/explorer') { sessionsPage(root, SESSION_API, psWait, psWaitFail); return; }
+    if (!sessionName) { sessionsPage(root, SESSION_API, psWait, psWaitFail); return; }
     // A phone walks the palace instead of tiling it. What makes it a phone is
     // the POINTER, not the width: a finger cannot hit a pane bar or drag a
     // divider at any size, a phone held sideways is wider than plenty of
@@ -4776,12 +5666,22 @@ function setup(root, opts) {
       return;
     }
     if (sessionName && MOBILE) { mobileWorkspace(root, sessionName); return; }
-    const persistKey = sessionName ? null : K + '-standalone';
     const ps = document.createElement('gmux-host');
-    if (persistKey) ps.setAttribute('persist', persistKey);
+    // the pane gmux seeds before the workspace has restored is not empty, it
+    // is waiting: until the session is in,
+    // a pane with nothing in it shows the same ring every fetching pane
+    // shows. After that, an empty pane says so.
+    let booting = true;
+    ps.leafFactory = () => {
+      const el = document.createElement('div');
+      if (booting) { psWait(el, 'loading', sessionName || 'workspace'); return el; }
+      el.className = 'ps-empty'; el.textContent = 'empty pane'; el.style.cssText = 'height:100%';
+      return el;
+    };
+    const booted = () => { if (!booting) return; booting = false; for (const w of ps.querySelectorAll('.ps-pane-body > .ps-wait')) { const p = w.closest('.ps-pane'); if (p && ps.pathOf(p.dataset.paneId) == null) ps.refresh(p.dataset.paneId); } };
     ps.style.cssText = 'display:block;height:100%';
-    ps.renderPath = (path, paneId) => paneContent(ps, paneId, path);
-    ps.tabInfo = paneTabInfo;
+    ps.renderPath = (path, paneId, from) => paneContent(ps, paneId, path, from);
+    ps.tabInfo = (p) => paneTabInfo(ps, p);          // the workspace is the host's, not this function's
     ps.pathHint = (p) => { const ns = psNs(p); return psLink(ns) ? (psResolved.get(ns) || 'resolving ' + ns) : ''; };   // an @name moment's tooltip: where it landed
     ps.pathChip = psChipParse;
     ps.pathChipAlt = psChipAlt;
@@ -4797,13 +5697,33 @@ function setup(root, opts) {
       if (psIsUrl(path) && psIsUrl(el._moment || '') && typeof el._fv.goTo === 'function') { el._moment = path; el._fv.goTo(path.slice(4)); return true; }
       if (typeof el._fv.onArgs !== 'function') return false;
       if (psNs(el._moment || '') !== psNs(path)) return false;
-      el._moment = path;
-      el._fv.onArgs(psArgs(path));
-      return true;
+      // a viewer that answers false to the new args wants a fresh mount
+      const was = el._moment; el._moment = path;
+      let kept = true; try { kept = el._fv.onArgs(psArgs(path)) !== false; } catch (_) { kept = false; }
+      if (!kept) el._moment = was;
+      return kept;
     };
     ps.viewModes = [{ id: 'rendered', glyph: '▣', title: 'rendered' }, { id: 'raw', glyph: '◰', title: 'raw file / plain listing' }];
+    // explorer.json's `keys`: your bindings over gmux's, key to command name
+    // (the names are in the keys list, and `null` drops one). Applied when the
+    // settings land -- the defaults are already in force before that.
+    cfgReady.then(() => {
+      if (CFG.keys && Object.keys(CFG.keys).length) ps.keymap = CFG.keys;
+      if (CFG.hoverBars === false) ps.toggleBars();          // a hidden bar stays hidden
+      if (CFG.highlight !== 2) ps.highlight = CFG.highlight;  // 2 box and dim, 1 outline, 0 nothing
+    });
+    // the thing in the pane, without its own chrome. The state is the
+    // moment's (?chrome=0), so it is linkable, it survives a reload and a
+    // split carries it -- which is why gmux asks us for it instead of
+    // keeping it. Offered only where the pane said it can answer (el._chrome).
+    ps.paneToggles = PANE_TOGGLES.map((t) => Object.assign({}, t, {
+      shows: (id) => { const el = ps.contentOf && ps.contentOf(id); return !!(el && el._chrome); },
+      get: (id) => psChromeOn(ps.pathOf(id) || ''),
+      set: (id, on) => ps.replaceMoment(id, psSetChrome(ps.pathOf(id) || '', on)),
+    }));
     ps.onDestroy = (id, body) => { const c = body.firstChild; try { if (c && c._live) c._live(); } catch (_) {} try { if (c && c._gone) c._gone(); } catch (_) {} try { if (c && c._link) c._link(); } catch (_) {} try { if (c && c._headRO) c._headRO.disconnect(); } catch (_) {} try { if (c && c._fv) c._fv.destroy(); } catch (_) {} };
     root.appendChild(ps);
+    paneCmdline(ps);
     // right-click: the rendering under the cursor answers (a viewer's
     // contextMenu, a built-in's _menu); nothing to say → the browser's own
     // menu. Capture, so the finder's handler never sees workspace clicks.
@@ -4824,15 +5744,9 @@ function setup(root, opts) {
       e.preventDefault();
       showMenu(items, e.clientX, e.clientY);
     }, true);
-    if (!sessionName) {
-      let saved = null; try { saved = localStorage.getItem('gmux:' + K + '-standalone') || localStorage.getItem('pane-split:' + K + '-standalone'); } catch (_) {}
-      if (!saved) ps.open('/', 'here');                 // fresh → root; otherwise the persisted workspace restores (stateful)
-      ps.layoutSources().forEach(({ id, src }) => psFollowLayout(ps, id, src));   // restored layout panes follow their files again
-      return;
-    }
     // ---- a session: this tab is its one client ----
     document.title = sessionName + ' · gmux';
-    const client = sessionClient(ps, root, sessionName, () => ps.layoutSources().forEach(({ id, src }) => psFollowLayout(ps, id, src)));
+    const client = sessionClient(ps, root, sessionName, () => { booted(); ps.layoutSources().forEach(({ id, src }) => psFollowLayout(ps, id, src)); });
     psSnaps(ps, (session) => session === sessionName ? client.active() : null);   // the attached client's id, or nothing
     client.attach();
     return;
@@ -4845,6 +5759,384 @@ function setup(root, opts) {
 // it last changed; open attaches this tab (taking over). The list scrolls;
 // the new-session form stays put. New: a name, and either an empty
 // workspace or a layout file to start from.
+// The pane switches this explorer offers, as they read. The workspace adds
+// what they do (get/set/shows, over the moment); this page-level half is
+// what a reference needs, and the sessions page has no workspace to ask.
+const PANE_TOGGLES = [{
+  id: 'chrome', glyph: '\u25a4', key: 'C',
+  label: 'the pane\u2019s own chrome, or none of it',
+  on: 'Show this pane\u2019s chrome', off: 'Hide this pane\u2019s chrome',
+}];
+
+// What the page opens with when the file says nothing. Beside the fields that
+// describe them, so the form can fall back to the same value the page does --
+// reading the file raw left a setting the file has never held with no value at
+// all, and its control blank.
+const CFG_DEFAULTS = { chrome: 'hidden', surface: 'editor', dirMode: 'table', badges: true,
+                       hoverBars: true, highlight: 2, wrap: false, nums: true,
+                       vim: true, finderView: 'list' };
+
+// The settings explorer.json holds, as a form: what each one is called, what
+// it means, and what it may be. Declared beside CFG_DEFAULTS -- a new setting
+// is a default and a line here, and the panel grows by itself.
+const CFG_FIELDS = [
+  ['Opening', 'surface', 'A file opens in', 'the editor, or the reader (no vim, but the browser can find in it)',
+   [['editor', 'the editor'], ['reader', 'the reader']]],
+  ['Opening', 'dirMode', 'In a pane, a directory opens as', 'rows down the pane, or a grid of icons',
+   [['table', 'rows'], ['grid', 'the grid']]],
+  ['Opening', 'chrome', 'A pane starts with its own trim', 'the path crumbs, the tab bar and the buttons a pane draws around what it holds \u2014 hidden leaves the content alone on screen',
+   [['hidden', 'hidden'], ['shown', 'shown']]],
+  ['Panes', 'hoverBars', 'Hover brings a hidden bar back', 'with a pane\u2019s bar hidden, its top edge drops the bar in for a moment',
+   'bool'],
+  ['Panes', 'highlight', 'The keyboard\u2019s selection shows as', 'how plainly the chosen pane is marked, and a chosen GROUP of panes especially',
+   [[2, 'a box, and the rest dimmed'], [1, 'an outline on the pane'], [0, 'nothing']]],
+  ['Listings', 'badges', 'Tags in the sidebar tree', 'a shield on a directory that is restricted, and a chip naming a directory\u2019s neck or a file\u2019s blot \u2014 click one to open it',
+   'bool'],
+  ['Listings', 'finderView', 'Outside a workspace, a directory opens as', 'the page at a directory\u2019s own url, where the explorer is the whole window rather than a pane',
+   [['list', 'rows down the page'], ['grid', 'a grid of icons'], ['cols', 'columns you walk rightward']]],
+  ['Editing', 'vim', 'Vim keybindings', 'off on a touch device whatever this says \u2014 a finger has no keyboard to map',
+   'bool'],
+  ['Editing', 'wrap', 'Wrap long lines', 'in the reader and the editor alike', 'bool'],
+  ['Editing', 'nums', 'Line numbers', 'down the left of the source', 'bool'],
+];
+
+// What a pane's own `:` verbs are for. Declared beside nothing in
+// particular because two pages show them and only one of them has panes;
+// the verbs themselves are in `verbs` inside paneCmdline.
+const VERB_HELP = [
+  ['e <path>', 'open that path in this pane; bare :e re-reads the file'],
+  ['vs <path>', 'split right, the path there (or empty)'],
+  ['sp <path>', 'split down, the path there (or empty)'],
+  ['q', 'close this tab \u2014 in a file with unsaved text it refuses, and :q! drops them'],
+  ['wq / x', 'save if the file changed, then close \u2014 with no file, closes anyway and says so'],
+  ['w', 'save \u2014 needs a file; with a changed mime type, saves that too'],
+  ['mime <type>', 'set the mime type \u2014 needs a file; bare :mime says what it is'],
+  ['chrome', 'the pane\u2019s own chrome, or none of it \u2014 in a file, the editor alone'],
+  ['\u2026 and the app\u2019s own', 'an app declares its verbs in verb.json at its root \u2014 :git status in a repo. Tab lists whichever the moment offers; the answer opens at the pane\u2019s foot, Esc closes it'],
+];
+
+// +prefsModal: one panel for everything about how this explorer behaves --
+// the settings, the prefixed keys (which it also lets you rebind) and the `:`
+// verbs. Built
+// rather than written into the page template -- the panes workspace empties
+// the element it mounts into, so anything in a template is gone there.
+//
+// Both lists come from where the things are defined: gmux's command table
+// and VERB_HELP.
+function prefsModal(host, verbs, cfg, url, vimFor, vimUrl) {
+  const md = document.createElement('modal-dialog');
+  md.style.cssText = '--md-width: 780px';
+  const title = document.createElement('h3'); title.className = 'm-title'; title.textContent = 'explorer';
+  const tabs = document.createElement('div'); tabs.className = 'kh-tabs';
+  const bSet = document.createElement('button'); bSet.className = 'kh-tab on'; bSet.textContent = 'settings';
+  const bKeys = document.createElement('button'); bKeys.className = 'kh-tab'; bKeys.textContent = '\u2303B keys';
+  const bVim = document.createElement('button'); bVim.className = 'kh-tab'; bVim.textContent = 'vim';
+  const bVerbs = document.createElement('button'); bVerbs.className = 'kh-tab'; bVerbs.textContent = ': commands';
+  tabs.append(bSet, bKeys, bVim, bVerbs);
+  const boxSet = document.createElement('div'); boxSet.className = 'kh-body';
+  const boxKeys = document.createElement('div'); boxKeys.className = 'kh-body'; boxKeys.hidden = true;
+  const boxVim = document.createElement('div'); boxVim.className = 'kh-body'; boxVim.hidden = true;
+  const boxVerbs = document.createElement('div'); boxVerbs.className = 'kh-body'; boxVerbs.hidden = true;
+  const note = document.createElement('div'); note.className = 'kh-note';
+  const actions = document.createElement('div'); actions.className = 'm-actions';
+  const reset = document.createElement('button'); reset.textContent = 'back to the defaults';
+  const save = document.createElement('button'); save.className = 'primary'; save.textContent = 'save';
+  actions.append(reset, save);
+  md.append(title, tabs, boxSet, boxKeys, boxVim, boxVerbs, note, actions);
+  host.appendChild(md);
+  const rows = (box, groups, note, bothEnds) => {
+    box.textContent = '';
+    const say = (text) => {
+      const n = document.createElement('div'); n.className = 'kh-note'; n.textContent = text;
+      box.appendChild(n);
+    };
+    if (note && bothEnds) say(note);
+    for (const [name, list] of groups) {
+      if (!list || !list.length) continue;
+      // an unnamed group is just the rows: one flat list needs no heading
+      if (name) { const h = document.createElement('div'); h.className = 'kh-grp'; h.textContent = name; box.appendChild(h); }
+      for (const [k, d, name, then, after] of list) {
+        const r = document.createElement('div'); r.className = 'kh-row';
+        // the key column: what comes before, the key itself, what finishes it.
+        // A sequence reads as a sequence rather than as a sentence about one.
+        const cell = document.createElement('span'); cell.className = 'kh-keys';
+        if (after) cell.append(Object.assign(document.createElement('span'), { className: 'kh-k kh-dim', textContent: after }),
+                               Object.assign(document.createElement('span'), { className: 'kh-then', textContent: '\u2026' }));
+        // a command's key is a button you can press a key into; a range or
+        // the arrows are not ours to move, so they stay as text
+        const g2 = G();
+        const pinned = !name || (g2 && g2.RESERVED && g2.RESERVED[keyOf(name)]);
+        cell.appendChild((name && k && !pinned && !/[\u2013\u2190]/.test(k)) ? keyBtn(name)
+                 : Object.assign(document.createElement('span'), { className: 'kh-k', textContent: k }));
+        if (then) cell.append(Object.assign(document.createElement('span'), { className: 'kh-then', textContent: 'then' }),
+                              Object.assign(document.createElement('span'), { className: 'kh-k kh-dim', textContent: then }));
+        const de = document.createElement('span'); de.className = 'kh-d'; de.textContent = d;
+        r.append(cell, de); box.appendChild(r);
+      }
+    }
+    if (note) say(note);
+  };
+  // which tab, and what the buttons at the foot mean on it: the `:` verbs are
+  // a reference with nothing to save, so the actions go away there
+  let shown = 'settings';
+  const tab = (which) => {
+    shown = which;
+    bSet.classList.toggle('on', which === 'settings');
+    bKeys.classList.toggle('on', which === 'keys');
+    bVim.classList.toggle('on', which === 'vim');
+    bVerbs.classList.toggle('on', which === 'verbs');
+    boxSet.hidden = which !== 'settings';
+    boxKeys.hidden = which !== 'keys';
+    boxVim.hidden = which !== 'vim';
+    boxVerbs.hidden = which !== 'verbs';
+    actions.hidden = which === 'verbs';
+    reset.hidden = which !== 'keys';
+    reset.textContent = 'back to the default keys';
+    note.textContent = '';
+  };
+  bSet.addEventListener('click', () => tab('settings'));
+  bVim.addEventListener('click', () => tab('vim'));
+  bKeys.addEventListener('click', () => tab('keys'));
+  bVerbs.addEventListener('click', () => tab('verbs'));
+  // ---- the settings ----
+  const inputs = new Map();
+  {
+    let group = null;
+    for (const [grp, key, label, about, kind] of CFG_FIELDS) {
+      if (grp !== group) {
+        group = grp;
+        const h = document.createElement('div'); h.className = 'kh-grp'; h.textContent = grp;
+        boxSet.appendChild(h);
+      }
+      const row = document.createElement('div'); row.className = 'cfg-row';
+      const l = document.createElement('label'); l.textContent = label;
+      let input;
+      if (kind === 'bool') { input = document.createElement('input'); input.type = 'checkbox'; }
+      else {
+        input = document.createElement('select');
+        for (const [v, text] of kind) {
+          const o = document.createElement('option'); o.value = String(v); o.textContent = text;
+          input.appendChild(o);
+        }
+      }
+      const d = document.createElement('div'); d.className = 'cfg-about'; d.textContent = about;
+      row.append(l, input); boxSet.append(row, d);
+      inputs.set(key, [input, kind]);
+    }
+  }
+  const fillSettings = () => {
+    const c = Object.assign({}, CFG_DEFAULTS, cfg ? cfg() : {});
+    for (const [key, [input, kind]] of inputs) {
+      if (kind === 'bool') input.checked = c[key] !== false;
+      else input.value = String(c[key]);
+    }
+  };
+  const settingsOut = () => {
+    const out = {};
+    for (const [key, [input, kind]] of inputs) {
+      if (kind === 'bool') { out[key] = input.checked; continue; }
+      // the value off the option, not the string in the field: `highlight` is
+      // a number, and a config that has never held it cannot say so
+      const hit = kind.find(([v]) => String(v) === input.value);
+      out[key] = hit ? hit[0] : input.value;
+    }
+    return out;
+  };
+
+  // ---- the editor's own config ----
+  // vim-editor.json: the palette, and the mappings VimEditor hands to
+  // CodeMirror.Vim at load. `options` is a free map passed straight to
+  // Vim.setOption, so there is no set of controls to draw for it -- it stays
+  // in the file, and this panel keeps whatever is there.
+  let vimCfg = {};
+  const vimTheme = document.createElement('select');
+  for (const [v, t] of [['github-light', 'github light'], ['default', 'codemirror default']]) {
+    const o = document.createElement('option'); o.value = v; o.textContent = t; vimTheme.appendChild(o);
+  }
+  {
+    const h = document.createElement('div'); h.className = 'kh-grp'; h.textContent = 'Colours';
+    const row = document.createElement('div'); row.className = 'cfg-row';
+    const l = document.createElement('label'); l.textContent = 'Highlighting';
+    row.append(l, vimTheme);
+    const d = document.createElement('div'); d.className = 'cfg-about';
+    d.textContent = 'the palette, for reading and editing alike \u2014 both use the same highlighter';
+    boxVim.append(h, row, d);
+  }
+  const mapHead = document.createElement('div'); mapHead.className = 'kh-grp'; mapHead.textContent = 'Mappings';
+  const mapList = document.createElement('div');
+  const addMap = document.createElement('button'); addMap.className = 'cfg-add'; addMap.textContent = '+ a mapping';
+  const mapNote = document.createElement('div'); mapNote.className = 'cfg-about';
+  mapNote.textContent = 'typed in the editor: a key sequence, what it stands for, and the mode it applies in. Taken at load, so a change needs a reload.';
+  boxVim.append(mapHead, mapList, addMap, mapNote);
+
+  const mapRow = (m) => {
+    const row = document.createElement('div'); row.className = 'cfg-map';
+    const lhs = document.createElement('input'); lhs.placeholder = 'jj'; lhs.value = m.lhs || '';
+    const rhs = document.createElement('input'); rhs.placeholder = '<Esc>'; rhs.value = m.rhs || '';
+    const mode = document.createElement('select');
+    for (const v of ['insert', 'normal', 'visual']) {
+      const o = document.createElement('option'); o.value = v; o.textContent = v; mode.appendChild(o);
+    }
+    mode.value = m.mode || 'insert';
+    const del = document.createElement('button'); del.className = 'cfg-del'; del.textContent = '\u00d7';
+    del.title = 'drop this mapping';
+    del.addEventListener('click', () => row.remove());
+    row.append(lhs, rhs, mode, del);
+    mapList.appendChild(row);
+  };
+  addMap.addEventListener('click', () => mapRow({}));
+  const fillVim = () => {
+    vimCfg = vimFor ? (vimFor() || {}) : {};
+    vimTheme.value = vimCfg.theme || 'github-light';
+    mapList.textContent = '';
+    for (const m of (Array.isArray(vimCfg.mappings) ? vimCfg.mappings : [])) mapRow(m);
+  };
+  const vimOut = () => {
+    const maps = [];
+    for (const row of mapList.children) {
+      const [lhs, rhs, mode] = row.children;
+      if (!lhs.value.trim() || !rhs.value.trim()) continue;        // half a mapping is not one
+      maps.push({ lhs: lhs.value.trim(), rhs: rhs.value.trim(), mode: mode.value });
+    }
+    return Object.assign({}, vimCfg, { theme: vimTheme.value, mappings: maps });
+  };
+
+  // ---- remapping ----
+  // The keys tab IS the editor: a key is a button, pressing a key into it
+  // rebinds the command, and what you change is written to explorer.json as
+  // key-to-command. Nothing is saved until you say so, and reset empties the
+  // override rather than writing the defaults out -- a default that is
+  // recorded stops following the code.
+  // `binds` is the whole map being edited, not a diff: the file holds the
+  // bindings in force, so this holds them too and the save writes them out.
+  let binds = {};
+  let listening = null;
+  const G = () => customElements.get('gmux-host');
+  const defaults = () => {
+    const g = G();
+    const out = Object.assign({}, (g && g.KEYMAP) || {});
+    for (const t of PANE_TOGGLES) if (t.key && t.id) out[t.key] = t.id;
+    return out;
+  };
+  const bindings = () => binds;
+  const keyOf = (name) => {
+    for (const k of Object.keys(binds)) if (binds[k] === name) return k;
+    return '';
+  };
+  // one at a time, and it gives up on its own. Restoring the TEXT is the
+  // point: dropping only the class left a button still saying "press a key"
+  // while another one listened, so every one you had clicked looked armed.
+  const stopListening = (why) => {
+    if (!listening) return;
+    clearTimeout(listening.timer);
+    listening.el.classList.remove('kh-listen');
+    listening.el.textContent = G() ? G().keyName(keyOf(listening.name)) : '';
+    listening = null;
+    if (why) note.textContent = why;
+  };
+  const rebind = (name, k) => {
+    const g = G();
+    const held = g && g.RESERVED ? g.RESERVED[k] : null;
+    if (held) return 'that key is ' + held + '\u2019s, and not through the keymap';
+    const taken = binds[k];
+    if (taken && taken !== name) return 'that key runs ' + taken;
+    for (const old of Object.keys(binds)) if (binds[old] === name) delete binds[old];
+    binds[k] = name;
+    return null;
+  };
+  const keyBtn = (name) => {
+    const b = document.createElement('button');
+    b.className = 'kh-k kh-edit';
+    b.textContent = G() ? G().keyName(keyOf(name)) : '';
+    b.title = 'press a key to rebind';
+    b.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (listening && listening.el === b) { stopListening(); return; }   // clicking it again backs out
+      stopListening();
+      note.textContent = 'press a key \u2014 Esc or click away to leave it alone (Esc itself cannot be assigned)';
+      listening = { el: b, name, timer: setTimeout(() => stopListening('nothing pressed \u2014 the key is unchanged'), 5000) };
+      b.classList.add('kh-listen');
+      b.textContent = 'press a key';
+    });
+    return b;
+  };
+  // captured here, not on the button: the key has to be ours before the
+  // modal's own Esc-to-close takes it
+  md.addEventListener('click', () => stopListening());
+  md.addEventListener('keydown', (ev) => {
+    if (!listening) return;
+    ev.preventDefault(); ev.stopPropagation();
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;      // the prefix is the chord; this is one key
+    const { el, name } = listening;
+    // Esc is the way out of listening, so it is the one key you cannot
+    // assign. It costs nothing: Esc already runs `escape`, and moving that
+    // somewhere else is not a thing anyone wants.
+    if (ev.key === 'Escape') { stopListening(); return; }
+    const why = rebind(name, ev.key);
+    stopListening();
+    if (why) { note.textContent = why; return; }
+    note.textContent = 'changed \u2014 save to keep it';
+    render();
+  }, true);
+
+  // writing them: the override only, the rest of the settings kept as they
+  // are. Reset EMPTIES it rather than writing today's defaults out -- a
+  // default recorded in the file stops following the code.
+  const writeTo = async (where, out) => {
+    note.textContent = 'saving\u2026';
+    try {
+      const r = await fetch(where, {
+        method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ action: 'write-text', content: JSON.stringify(out, null, 2) + '\n' }),
+      });
+      note.textContent = r.ok ? 'saved \u2014 taken when a workspace next opens'
+                              : 'could not save: ' + (await r.text());
+      return r.ok;
+    } catch (e) { note.textContent = 'could not save: ' + e.message; return false; }
+  };
+  const write = (patch, dropKeys) => {
+    const out = Object.assign({}, cfg ? cfg() : {}, patch || {});
+    if (dropKeys) delete out.keys;
+    return writeTo(url, out);
+  };
+  save.addEventListener('click', () => {
+    if (shown === 'settings') { write(settingsOut()); return; }
+    if (shown === 'vim') { writeTo(vimUrl, vimOut()); return; }
+    write({ keys: binds });
+  });
+  reset.addEventListener('click', async () => {
+    binds = defaults();
+    if (await write({ keys: binds })) render();
+  });
+  let render = () => {};
+  return (which) => {
+    const fileKeys = cfg && cfg().keys;
+    binds = (fileKeys && Object.keys(fileKeys).length) ? Object.assign({}, fileKeys) : defaults();
+    fillSettings();
+    fillVim();
+    render = () => {
+    const by = new Map();
+    const g = G();
+    const rowsIn = (g && g.keyHelp ? g.keyHelp() : [])
+      .concat(PANE_TOGGLES.filter((t) => t.id)
+        .map((t) => ({ name: t.id, k: g ? g.keyName(keyOf(t.id)) : t.key, group: 'View', label: t.label })));
+    for (const e of rowsIn) {
+      if (!by.has(e.group)) by.set(e.group, []);
+      // the prerequisite's key as THIS editor has it, pending edits included
+      const after = e.afterName ? (g ? g.keyName(keyOf(e.afterName)) : e.after) : e.after;
+      by.get(e.group).push([e.k, e.label, e.name, e.then, after]);
+    }
+    rows(boxKeys, by, '\u2303B then the key \u2014 the prefix waits a moment, so it is two presses and not a chord.', true);
+    };
+    render();
+    rows(boxVerbs, new Map([['', verbs()]]),
+         'Typed at a pane\u2019s : prompt (\u2303B :) and, in a file, at vim\u2019s own. The ones that need a file say so, and answer nowhere else.');
+    note.textContent = '';
+    tab(which || 'settings');
+    md.show();
+  };
+}
+
 function sessionsPage(root, api, wait, waitFail) {
   const css = document.createElement('style');
   css.textContent = '.ss-wrap{max-width:720px;margin:0 auto;padding:40px 24px 24px;height:100%;box-sizing:border-box;display:flex;flex-direction:column;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#1f2328}' +
@@ -4852,6 +6144,8 @@ function sessionsPage(root, api, wait, waitFail) {
     '.ss-list{border:1px solid #d0d7de;border-radius:8px;overflow:auto;margin-bottom:28px;flex:0 1 auto;min-height:0}.ss-list.loading{border-color:transparent;min-height:96px}.ss-row,.ss-row:hover,.ss-row *{text-decoration:none}.ss-row{display:flex;align-items:center;gap:14px;padding:12px 16px;border-top:1px solid #d0d7de;color:inherit}.ss-row:first-child{border-top:0}.ss-row:hover{background:#f6f8fa}' +
     '.ss-name{font:600 14px ui-monospace,Menlo,monospace;min-width:140px;overflow-wrap:anywhere}.ss-meta{color:#57606a;flex:1;min-width:0}.ss-held{color:#9a6700}.ss-free{color:#1a7f37}.ss-del{border:0;background:none;color:#8c959f;cursor:pointer;font-size:16px;padding:0 4px}.ss-del:hover{color:#cf222e}' +
     '.ss-empty{padding:20px 16px;color:#57606a}' +
+    '.ss-gear{margin-left:auto;background:none;border:1px solid transparent;border-radius:8px;color:#8c959f;cursor:pointer;padding:5px;line-height:0;display:inline-flex}' +
+    '.ss-gear:hover{color:#24292f;background:#f6f8fa;border-color:#d0d7de}' +
     '.ss-new{border:1px solid #d0d7de;border-radius:8px;padding:16px;flex:0 0 auto}.ss-hint{color:#57606a;font-size:13px;margin:0 0 10px}.ss-hint code{font:12px ui-monospace,Menlo,monospace;background:#f6f8fa;padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}.ss-new h2{font-size:14px;font-weight:600;margin:0 0 12px}.ss-new label{display:flex;gap:10px;align-items:center;margin:10px 0 2px}.ss-new label span{min-width:90px;color:#57606a}.ss-new input[type=text]{flex:1;font:13px ui-monospace,Menlo,monospace;padding:6px 8px;border:1px solid #d0d7de;border-radius:6px}.ss-help{margin:0 0 6px 100px;color:#57606a;font-size:12px}' +
     '.ss-new button{font:inherit;font-weight:600;padding:6px 14px;border-radius:6px;border:1px solid #1f883d;background:#2da44e;color:#fff;cursor:pointer;margin-top:12px}.ss-err{color:#cf222e;margin-top:8px}' +
     // a phone: the page is the same page, with the room it actually has. The
@@ -4876,6 +6170,34 @@ function sessionsPage(root, api, wait, waitFail) {
   const wrap = document.createElement('div'); wrap.className = 'ss-wrap'; root.appendChild(wrap);
   const h1 = document.createElement('h1'); h1.textContent = 'gmux sessions'; wrap.appendChild(h1);
   const sub = document.createElement('p'); sub.className = 'ss-sub'; sub.textContent = 'A workspace the ship keeps. One tab holds a session at a time; opening it here takes it over.'; wrap.appendChild(sub);
+  // the keys and commands, from here: this page is where you arrive, and a
+  // workspace gives no other place to ask. With no panes of its own, the
+  // verbs it can speak for are the pane's and the file viewer's.
+  // read fresh whenever either opens: the file is the setting, and this page
+  // is the only place that edits it
+  let cfg = {}, vim = {};
+  const readCfg = async () => {
+    const one = async (u) => { try { const r = await fetch(u, { cache: 'no-store' }); return r.ok ? await r.json() : {}; } catch (_) { return {}; } };
+    [cfg, vim] = await Promise.all([one(CFG_URL), one(VIM_URL)]);
+  };
+  const openPrefs = prefsModal(root, () => VERB_HELP, () => cfg, CFG_URL, () => vim, VIM_URL);
+  const gear = document.createElement('button');
+  gear.className = 'ss-gear';
+  gear.title = 'settings, keys and commands';
+  gear.innerHTML = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"'
+    + ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+    + '<circle cx="12" cy="12" r="3"/>'
+    + '<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33'
+    + ' 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06'
+    + 'a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09'
+    + 'A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6'
+    + 'a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06'
+    + 'a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09'
+    + 'a1.65 1.65 0 0 0-1.51 1z"/></svg>';
+  gear.addEventListener('click', async () => { await readCfg(); openPrefs('settings'); });
+  // the gear sits with the title, not in the prose under it
+  h1.style.cssText = 'display:flex;align-items:center;gap:10px';
+  h1.appendChild(gear);
   const list = document.createElement('div'); list.className = 'ss-list'; wrap.appendChild(list);
   const when = (ms) => { if (!ms) return ''; const d = new Date(ms); const today = new Date(); return d.toDateString() === today.toDateString() ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString(); };
   let known = [];                                                  // the names in the list, for a default that is new
@@ -4994,7 +6316,7 @@ namespace-explorer #bang { margin: 12px 20px; padding: 10px 14px; background: #f
 namespace-explorer #bang:hover { background: #ffebe9; }
 namespace-explorer .dload { display: inline-block; animation: dpulse 1.1s ease-in-out infinite; }
 @keyframes dpulse { 50% { opacity: .2; } }
-namespace-explorer > #status { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: #24292f; color: #fff; font-size: 12px; padding: 7px 16px; border-radius: 8px; box-shadow: 0 8px 24px rgba(31,35,40,.25); display: none; max-width: 70vw; white-space: pre-wrap; z-index: 50; }
+namespace-explorer > #status { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: #24292f; color: #fff; font-size: 12px; padding: 7px 16px; border-radius: 8px; box-shadow: 0 8px 24px rgba(31,35,40,.25); display: none; max-width: 70vw; white-space: pre-wrap; z-index: 50; cursor: pointer; }
 namespace-explorer > #status.err { background: #cf222e; }
 
 namespace-explorer file-table { margin: 0 20px; --ft-header-top: auto; }
@@ -5022,6 +6344,11 @@ namespace-explorer #finder-tree:not(:defined) { display: none; }
 namespace-explorer #finder-preview { height: 100%; overflow: hidden; background: #fff; display: flex; flex-direction: column; }
 namespace-explorer #finder-tabs { flex: 1; min-height: 0; }
 namespace-explorer #finder-tabs[hidden] { display: none; }
+/* the hidden attribute is only the UA's display:none, which any rule setting
+   display beats -- and all:unset on a button wipes even that. Two places in
+   this page already needed their own [hidden] rule; this makes the attribute
+   mean what it says for everything under the component. */
+namespace-explorer [hidden] { display: none !important; }
 namespace-explorer #finder-preview .finder-empty { flex: 1; }
 namespace-explorer #finder-tabs [tab-label] { overflow: auto; }
 /* gmux workspace: tab strip auto-hides at one tab (pane chrome is gmux's own) */
@@ -5040,6 +6367,43 @@ namespace-explorer .m-title { margin: 0 0 12px; font-size: 15px; overflow-wrap: 
 namespace-explorer #w-path { word-break: break-all; }
 namespace-explorer .m-sec { margin-bottom: 14px; }
 namespace-explorer .m-sec h4 { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: #8b949e; margin: 0 0 6px; }
+namespace-explorer .kh-tabs { display:flex; gap:2px; margin:0 0 12px; border-bottom:1px solid #e2e7ee; }
+namespace-explorer .kh-tab { all:unset; cursor:pointer; padding:7px 14px; font:13px -apple-system,BlinkMacSystemFont,sans-serif; color:#57606a; border-bottom:2px solid transparent; }
+namespace-explorer .kh-tab:hover { color:#24292f; }
+namespace-explorer .kh-tab.on { color:#0969da; border-bottom-color:#0969da; font-weight:600; }
+namespace-explorer .kh-body { height:58vh; min-height:300px; overflow:auto; overscroll-behavior:contain; padding-right:2px; }
+namespace-explorer .kh-grp { font:600 10px -apple-system,sans-serif; text-transform:uppercase; letter-spacing:.06em; color:#8b949e; padding:12px 0 5px; }
+namespace-explorer .kh-grp:first-child { padding-top:0; }
+namespace-explorer .kh-row { display:grid; grid-template-columns:auto 1fr; gap:12px; align-items:baseline; padding:3px 0; font-size:13px; }
+namespace-explorer .kh-keys { display:inline-flex; align-items:baseline; gap:5px; min-width:118px; }
+namespace-explorer .kh-k.kh-dim { color:#8b949e; background:#fff; }
+namespace-explorer .kh-then { color:#8b949e; font-size:11px; }
+namespace-explorer .kh-k { font:12px ui-monospace,SFMono-Regular,Menlo,monospace; color:#24292f; background:#f6f8fa; border:1px solid #e2e7ee; border-radius:5px; padding:1px 6px; justify-self:start; white-space:nowrap; }
+namespace-explorer .kh-d { color:#57606a; }
+namespace-explorer .kh-note { color:#8b949e; font-size:12px; padding:12px 0 0; }
+namespace-explorer .kh-note:first-child { padding:0 0 10px; border-bottom:1px solid #f0f2f5; margin-bottom:4px; }
+namespace-explorer .kh-k.kh-edit { cursor:pointer; }
+namespace-explorer .kh-k.kh-edit:hover { border-color:#0969da; color:#0969da; }
+namespace-explorer .kh-k.kh-listen { border-color:#0969da; background:#ddf4ff; color:#0969da; }
+namespace-explorer .cfg-row { display:flex; align-items:center; gap:12px; padding:10px 0 2px; }
+namespace-explorer .cfg-row label { flex:1; font-size:13px; color:#1f2328; }
+namespace-explorer .cfg-row select, namespace-explorer .cfg-map select { font:13px -apple-system,BlinkMacSystemFont,sans-serif; padding:5px 30px 5px 10px; border:1px solid #d0d7de; border-radius:6px; background-color:#fff; color:#1f2328; cursor:pointer;
+  appearance:none; -webkit-appearance:none;
+  background-image:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2357606a' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat:no-repeat; background-position:right 10px center; }
+namespace-explorer .cfg-row select:hover, namespace-explorer .cfg-map select:hover { border-color:#8c959f; }
+namespace-explorer .cfg-row select:focus, namespace-explorer .cfg-map select:focus { border-color:#0969da; outline:none; box-shadow:0 0 0 3px #ddf4ff; }
+namespace-explorer .cfg-about { color:#8b949e; font-size:12px; padding:0 0 8px; border-bottom:1px solid #f0f2f5; }
+namespace-explorer .cfg-about:last-child { border-bottom:0; }
+namespace-explorer .cfg-map { display:grid; grid-template-columns:1fr 1fr 7.5rem 1.6rem; gap:8px; align-items:center; padding:4px 0; }
+namespace-explorer .cfg-map input { font:12px ui-monospace,SFMono-Regular,Menlo,monospace; padding:6px 9px; border:1px solid #d0d7de; border-radius:6px; min-width:0; color:#1f2328; }
+namespace-explorer .cfg-map input::placeholder { color:#b1b8c0; }
+namespace-explorer .cfg-map input:hover { border-color:#8c959f; }
+namespace-explorer .cfg-map input:focus { border-color:#0969da; outline:none; box-shadow:0 0 0 3px #ddf4ff; }
+namespace-explorer .cfg-del { all:unset; cursor:pointer; color:#8c959f; font-size:17px; padding:0 6px; line-height:1 }
+namespace-explorer .cfg-del:hover { color:#cf222e }
+namespace-explorer .cfg-add { all:unset; cursor:pointer; color:#0969da; font-size:12px; padding:8px 0 2px }
+namespace-explorer .cfg-add:hover { color:#0550ae; text-decoration:underline }
 namespace-explorer .m-row { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }
 namespace-explorer .m-row input[type="text"] { flex: 1; min-width: 120px; font: 12px ui-monospace, Menlo, monospace; padding: 5px 9px; border: 1px solid #d0d7de; border-radius: 7px; outline: none; }
 namespace-explorer .m-row input[type="text"]:focus { border-color: #0969da; }

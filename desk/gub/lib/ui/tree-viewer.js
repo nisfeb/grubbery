@@ -3,7 +3,7 @@
 // and any gmux pane (or explorer tab) that opens the declaring path mounts
 // it through the standard viewer system. Zero changes to gmux/explorer.
 //
-// Contract (window.Viewers[name], same as FileView):
+// Contract (an entry of the module's `panes`, same as FileView):
 //   mount(host, { url, args, onNavigate }) -> { destroy, onUpdate }
 // onUpdate  — the host says the root moved: the subtree is re-fetched and
 //             redrawn in place (open dirs stay open).
@@ -15,7 +15,7 @@
 // synchronously; clicks fire onOpenFile/onOpenDir. A compact strip carries the
 // finder's two sidebar affordances: expand/collapse all and show/hide badges
 // (badges via the shared window.attachBadges from lib/ui/badges.js).
-(function () {
+export const panes = (function () {
   const PREFIX = '/grubbery/ball';
   const urlOf = (ns) => (ns === '/' || !ns) ? PREFIX : PREFIX + ns;
 
@@ -28,8 +28,8 @@
     const wrap = document.createElement('div');
     wrap.style.cssText = 'display:flex;flex-direction:column;height:100%;min-height:0';
     const strip = document.createElement('div');
-    strip.style.cssText = 'flex:0 0 auto;display:flex;align-items:center;gap:6px;padding:4px 8px;border-bottom:1px solid #e2e7ee;background:#f6f8fa';
-    const btn = (t) => { const b = document.createElement('button'); b.textContent = t; b.style.cssText = 'all:unset;cursor:pointer;padding:2px 7px;border-radius:5px;color:#57606a;font:13px -apple-system,sans-serif'; b.addEventListener('mouseover', () => b.style.background = '#eaeef2'); b.addEventListener('mouseout', () => b.style.background = ''); return b; };
+    strip.style.cssText = 'flex:0 0 auto;display:flex;align-items:center;gap:6px;padding:4px 8px;border-bottom:1px solid var(--ws-line,#e2e7ee);background:var(--ws-raise,#f6f8fa)';
+    const btn = (t) => { const b = document.createElement('button'); b.textContent = t; b.style.cssText = 'all:unset;cursor:pointer;padding:2px 7px;border-radius:5px;color:var(--ws-mid,#57606a);font:13px -apple-system,sans-serif'; b.addEventListener('mouseover', () => b.style.background = 'var(--ws-hover,#eaeef2)'); b.addEventListener('mouseout', () => b.style.background = ''); return b; };
     const foldBtn = btn('expand all');
     const badgeBtn = btn('hide badges');
     const sp = document.createElement('span'); sp.style.flex = '1';
@@ -69,8 +69,10 @@
       tv.root = root;
       tv.persistKey = 'tree-viewer:' + root;
       tv.getChildren = kids;
-      tv.onOpenFile = (item, p) => onNav(p);
-      tv.onOpenDir = (item, p) => onNav(p);
+      //  a row says which it is: the host spells a dir with a trailing
+      //  slash and a file without, and an unsaid kind is taken for a dir
+      tv.onOpenFile = (item, p) => onNav(p, 'file');
+      tv.onOpenDir = (item, p) => onNav(p, 'dir');
       tv.decorateRow = (row, item, p) => {
         // the row carries its item (with the url of the dir it lives in), so a
         // host's context menu finds what was clicked the same way it does in a
@@ -79,7 +81,7 @@
         row.__item = Object.assign({}, item, { __dir: urlOf(parent) });
         if (typeof window.attachBadges !== 'function') return;
         // the weir shield opens the dir's weir view (where the host opens links); neck and blot open the path
-        window.attachBadges(row, item, { enabled: badgesOn, onWeir: () => onNav(p + '?view=weir', 'dir'), onNeck: () => onNav(p), onBlot: () => onNav(p) });
+        window.attachBadges(row, item, { enabled: badgesOn, onWeir: () => onNav(p + '?view=weir', 'dir'), onNeck: () => onNav(p, 'dir'), onBlot: () => onNav(p, item.kind) });
       };
       body.appendChild(tv);
       tv.render(kids(root));
@@ -92,7 +94,7 @@
 
     return { destroy() { clearTimeout(timer); try { wrap.remove(); } catch (_) {} }, onUpdate: later };
   }
-
-  window.Viewers = window.Viewers || {};
-  window.Viewers.tree = { label: 'tree', mount };
+  return {
+    'tree': { label: 'tree', mount },
+  };
 })();

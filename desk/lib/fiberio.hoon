@@ -64,7 +64,7 @@
   =/  m  (fiber ,~)
   ^-  form:m
   |=  input
-  ~|  %real-input-to-oneshot-step
+  ~|  [%real-input-to-oneshot-step %send-darts]
   ?>  =(~ in)
   [darts q.state %done ~]
 ::
@@ -73,7 +73,6 @@
   =/  m  (fiber ,~)
   ^-  form:m
   (send-darts dart ~)
-::
 ::
 ++  trace
   |=  =tang
@@ -90,7 +89,7 @@
   =/  m  (fiber ,vase)
   ^-  form:m
   |=  input
-  ~|  %real-input-to-oneshot-step
+  ~|  [%real-input-to-oneshot-step %get-state]
   ?>  =(~ in)
   [~ q.state %done state]
 ::
@@ -99,7 +98,7 @@
   =/  m  (fiber ,a)
   ^-  form:m
   |=  input
-  ~|  %real-input-to-oneshot-step
+  ~|  [%real-input-to-oneshot-step %get-state-as]
   ?>  =(~ in)
   [~ q.state %done ;;(a q.state)]
 ::
@@ -109,7 +108,7 @@
   =/  m  (fiber ,a)
   ^-  form:m
   |=  input
-  ~|  %real-input-to-oneshot-step
+  ~|  [%real-input-to-oneshot-step %gut-state-as]
   ?>  =(~ in)
   =/  res  (mule |.(;;(a q.state)))
   ?-  -.res
@@ -123,7 +122,7 @@
   ^-  form:m
   |=  input
   ^-  output:m
-  ~|  %real-input-to-oneshot-step
+  ~|  [%real-input-to-oneshot-step %replace]
   ?>  =(~ in)
   [~ new %done ~]
 ::
@@ -133,9 +132,10 @@
   ^-  form:m
   |=  input
   ^-  output:m
-  ~|  %real-input-to-oneshot-step
+  ~|  [%real-input-to-oneshot-step %transform]
   ?>  =(~ in)
   [~ q:(f state) %done ~]
+::
 ++  find-in-here
   |=  [=here:nexus target=(unit neck:tarball)]
   ^-  (unit @ud)
@@ -617,6 +617,27 @@
   ;<  =view:nexus  bind:m  (peek road ~)
   (pure:m !?=(?(%none %miss %veto) -.view))
 ::
+::  +file-entries: the [name sang] of every file a directory view holds.
+::  Empty for a view that is not a ball, and for a directory with no files.
+::
+++  file-entries
+  |=  =view:nexus
+  ^-  (list [@ta sang:tarball])
+  ?.  ?=([%ball *] view)  ~
+  ?~  fil.ball.view  ~
+  %+  turn  ~(tap by contents.u.fil.ball.view)
+  |=  [nam=@ta ent=[=sang:tarball *]]
+  [nam sang.ent]
+::  +count-files: how many files a directory view holds, 0 for a view that
+::  is not a ball
+::
+++  count-files
+  |=  =view:nexus
+  ^-  @ud
+  ?.  ?=([%ball *] view)  0
+  ?~  fil.ball.view  0
+  ~(wyt by contents.u.fil.ball.view)
+::
 ::  +ensure-fold: a directory with at least this layout. Nothing there:
 ::  made as the bole says. A directory there: every child directory the
 ::  bole names and it lacks is made the same way, down the tree; what is
@@ -662,8 +683,6 @@
       [%done ~]
     [%fail %cull-failed >road< u.err.u.in]
   ==
-::  Like +cull but logs and continues on error instead of crashing.
-::  Use for best-effort cleanup where the target may already be gone.
 ::
 ++  cull-soft
   |=  =road:tarball
@@ -675,9 +694,6 @@
   :+  ~  q.state
   ?+  in  [%skip ~]
       ~  [%wait ~]
-      ::  soft: a vetoed cull returns the veto as an error, it does
-      ::  NOT crash the caller (that is what +cull is for) — the
-      ::  poke-soft precedent
       [~ %veto *]
     [%done `(veto-error dart.u.in)]
       [~ %gone * *]
@@ -961,6 +977,12 @@
   :+  ~  q.state
   ?+  in  [%skip ~]
       ~  [%wait ~]
+      ::  a refused subscribe, failed like a refused peek. Skipping it
+      ::  would leave the follower waiting for a bond that is never
+      ::  coming, indistinguishable from a lane that has not changed.
+      ::
+      [~ %veto *]
+    [%fail (veto-error dart.u.in)]
       [~ %news * *]
     ?.  =(wire wire.u.in)
       [%skip ~]
@@ -1972,6 +1994,12 @@
   $%  [%news =wave:nexus]
       [%wake ~]
   ==
+::  a news as a read of the lane, or the deadline that arrived instead.
+::
++$  read-or-wake
+  $%  [%news read=(unit view:nexus)]
+      [%wake ~]
+  ==
 ::
 ::  +take-news-or-wake-on: +take-news-or-wake, but a wake counts only if it is
 ::  OUR timer's. +take-news-or-wake accepts any [/ %timer-wake] poke; a wake
@@ -1992,6 +2020,30 @@
     ?.  =(news-wire wire.u.in)
       [%skip ~]
     [%done %news wave.u.in]
+      [~ %poke * *]
+    ?.  =([/ %timer-wake] p.sage.u.in)
+      [%skip ~]
+    ?.  =(timer-wire (fall (mole |.(!<(path q.sage.u.in))) /))
+      [%skip ~]
+    [%done %wake ~]
+  ==
+::
+::  +take-read-or-wake-on: the news on this wire as a read, or the wake
+::  on that one. A watcher needs a deadline of its own: if the thing it
+::  watches never changes, no news comes and nothing else would wake it.
+::
+++  take-read-or-wake-on
+  |=  [news-wire=wire timer-wire=wire]
+  =/  m  (fiber ,read-or-wake)
+  ^-  form:m
+  |=  input
+  :+  ~  q.state
+  ?+  in  [%skip ~]
+      ~  [%wait ~]
+      [~ %news * *]
+    ?.  =(news-wire wire.u.in)
+      [%skip ~]
+    [%done %news read.u.in]
       [~ %poke * *]
     ?.  =([/ %timer-wake] p.sage.u.in)
       [%skip ~]
@@ -2132,6 +2184,37 @@
     ?.  =(wire wire.u.in)  [%skip ~]
     [%done ~]
   ==
+::  +set-response-self: put a page in eyre's cache at .url, owned by THIS
+::  grub, or clear it with ~. Readers get the page from vere's cache
+::  with no event. Culling this grub clears every page it owns.
+::
+::    Never crashes. A veto is a jailed app before its weir opens, and
+::    the approval reload runs this again. A nack is a url the kernel
+::    refused (reserved, under another binding, or another owner's), and
+::    is logged: a refused url must not bang the grub that holds the page.
+::    The wire is fixed for the same reason as +bind-http-self's.
+::
+++  set-response-self
+  |=  [url=@t entry=(unit cache-entry:eyre)]
+  =/  m  (fiber ,~)
+  ^-  form:m
+  =/  =wire  /set-response
+  ;<  ~  bind:m
+    %:  send-dart  %node  wire  server-road  %poke
+      [[/ %eyre-action] `eyre-action:nexus`[%set-response url entry]]
+    ==
+  |=  input
+  :+  ~  q.state
+  ?+  in  [%skip ~]
+      ~  [%wait ~]
+      [~ %veto *]
+    [%done ~]
+      [~ %pack * *]
+    ?.  =(wire wire.u.in)  [%skip ~]
+    ?~  err.u.in  [%done ~]
+    %-  (slog u.err.u.in)
+    [%done ~]
+  ==
 ::  +unbind-http: remove a binding
 ::
 ++  unbind-http
@@ -2196,8 +2279,12 @@
   ;<  [=from:fiber:nexus =sage:tarball]  bind:m  take-poke-from
   ?+    name.p.sage  $
       %handle-http-request
-    ::  only the kernel opens a request, and it pokes with no sender,
-    ::  which no grub can pose as
+    ::  only the kernel opens a request, and it pokes with no sender.
+    ::  The bunt is unforgeable: the kernel assigns .from itself with
+    ::  relativize-from from the actual source rail, so no grub can
+    ::  arrange the bunt as its own sender. The threat this refuses is
+    ::  a trusted-tier nexus or a shell-approved grub that holds a poke
+    ::  road to this main.sig.
     ?.  =(*from:fiber:nexus from)  $
     =/  [eyre-id=@ta src=@p req=inbound-request:eyre]
       !<([eyre-id=@ta @p inbound-request:eyre] q.sage)

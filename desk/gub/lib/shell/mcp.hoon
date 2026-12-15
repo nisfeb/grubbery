@@ -13,8 +13,9 @@
 ::  Every road is relative to the request grub, so the service reads
 ::  and writes only the shell's own tree wherever the shell lives.
 ::
-/<  nex-mcp   /lib/mcp-rpc.hoon
-/<  tools     /lib/tools.hoon
+/<  mcp-rpc    /lib/mcp-rpc.hoon
+/<  tools      /lib/tools.hoon
+/<  mcp-await  /lib/shell/mcp-await.hoon
 |%
 ::  +tools-bole: the /tools mount. The live tools/code subtree is read
 ::  from the shell's ball and the bundle merged onto it, bundle winning
@@ -37,7 +38,7 @@
   %-  pairs:enjs:format
   :~  title+s+'Tools'
       info+s+'tool registry & runs'
-      color+s+'#232630'
+      color+s+'#272b36'
       image+s+'/grubbery/tools/icon.svg'
       href+s+'/grubbery/tools'
       kind+s+'utility'
@@ -234,16 +235,10 @@
   =/  m  (fiber:fiber:nexus ,(list json))
   ^-  form:m
   =/  call-road=road:tarball  (nex-road:io rail [%& /tools %'main.sig'])
-  ;<  sent=(unit (unit tang))  bind:m
-    %^  (with-timeout:io ,(unit tang))  /list  ~s30
-    (poke-soft:io call-road [[/ %json] (pairs:enjs:format ~[['cmd' s+'list']])])
-  ::  the tools nexus is down or wedged: no dynamic tools this time,
-  ::  not a hang
-  ?.  ?=([~ ~] sent)  (pure:m ~)
-  ;<  got=(unit sage:tarball)  bind:m
-    ((with-timeout:io ,sage:tarball) /list-reply ~s30 take-poke:io)
-  ?~  got  (pure:m ~)
-  =/  j=json  !<(json q.u.got)
+  ;<  ~  bind:m
+    (poke:io call-road [[/ %json] (pairs:enjs:format ~[['cmd' s+'list']])])
+  ;<  =sage:tarball  bind:m  take-poke:io
+  =/  j=json  !<(json q.sage)
   (pure:m ?:(?=([%a *] j) p.j ~))
 ::  +entry-to-tool: one neutral schema entry -> tool:tools (handler is
 ::  a stub — these values only feed discovery, never execution).
@@ -382,7 +377,7 @@
       ::  the FULL registry, not the three-tool protocol allowlist
       ::  that tools/list advertises to MCP clients
       ;<  dynamic=(map @t tool:tools)  bind:m  (get-dynamic-tools rail)
-      (send-json eyre-id (mcp-tools-list:nex-mcp dynamic ~))
+      (send-json eyre-id (mcp-tools-list:mcp-rpc dynamic ~))
     ?:  ?=([%api %runs ~] suffix)
       ;<  runs=json  bind:m  (gather-runs at)
       (send-json eyre-id runs)
@@ -446,49 +441,31 @@
           ['name' u.tool-name]
           ['arguments' (fall arguments [%o ~])]
       ==
+    ::  Subscribe before starting it: a tool that rejects its arguments
+    ::  finishes INSIDE the poke that spawns it, so a watcher armed after
+    ::  the poke misses the only notice there is.
+    ;<  *  bind:m  (keep:io /watch run-road ~)
+    ::  whether this run was already started is read from the run itself.
+    ::  Asking the subscription instead — "do I already hold a keep" —
+    ::  says nothing about whether anything was ever spawned: a keep that
+    ::  outlives its run leaves the caller waiting on work nobody began.
     ;<  exists=?  bind:m  (peek-exists:io run-road)
-    ;<  =kept:nexus  bind:m  get-kept:io
-    =/  n  (fiber:fiber:nexus ,(unit tang))
-    ;<  err=(unit tang)  bind:m
-      ?.  =(~ kept)
-        (pure:n ~)
-      ;<  *  bind:n  (keep:io /watch run-road ~)
-      ?:  exists  (pure:n ~)
-      ;<  r=(unit (unit tang))  bind:n
-        %^  (with-timeout:io ,(unit tang))  /call  ~s30
-        (poke-soft:io call-road [[/ %json] call-body])
-      (pure:n ?:(?=([~ ~] r) ~ `~[leaf+"the tools nexus did not take the call"]))
-    ::  the tools nexus refused or is down: say so, rather than wait on a
-    ::  run that will never start and leave the client hanging
-    ?^  err
-      ;<  ~  bind:m  (drop:io /watch run-road)
-      %+  send-json  eyre-id
-      (rpc-error:nex-mcp rpc-internal-error:nex-mcp 'the tools nexus did not take the call; try again' id)
-    ::  Wait for the run to finish
-    |-
-    ;<  nw=news-or-wake:io  bind:m  (take-news-or-wake:io /watch)
-    ?:  ?=(%wake -.nw)  $
-    =/  cas=(unit cass:clay)
-      ?~  fil.wave.nw  ~
-      (~(get by file.u.fil.wave.nw) tid)
-    ?~  cas  $
-    ;<  =view:nexus  bind:m  (peek-at:io run-road ~ [%ud ud.u.cas])
-    ?.  ?=([%file *] view)  $
-    =/  st=tool-state:tools
-      !<(tool-state:tools (need-vase:tarball sang.view))
-    ?.  =(%done step.st)  $
-    ?~  update.st  $
+    ;<  ~  bind:m
+      ?:  exists  (pure:m ~)
+      (poke:io call-road [[/ %json] call-body])
+    ::  Wait for the run to finish — reading it, not waiting to be told.
+    ;<  upd=json  bind:m  (await-done:mcp-await run-road /watch)
     ::  Done — build JSON-RPC response from update
     =/  result-type=(unit json)
-      (~(get jo:json-utils u.update.st) /type)
+      (~(get jo:json-utils upd) /type)
     =/  rpc-result=json
       ?:  ?=([~ %s %'error'] result-type)
         =/  msg=@t
-          (~(dog jo:json-utils u.update.st) /message so:dejs:format)
-        (rpc-error:nex-mcp rpc-internal-error:nex-mcp msg id)
+          (~(dog jo:json-utils upd) /message so:dejs:format)
+        (rpc-error:mcp-rpc rpc-internal-error:mcp-rpc msg id)
       =/  txt=@t
-        (~(dog jo:json-utils u.update.st) /text so:dejs:format)
-      (mcp-text-result:nex-mcp txt id)
+        (~(dog jo:json-utils upd) /text so:dejs:format)
+      (mcp-text-result:mcp-rpc txt id)
     =/  json-bytes=octs
       (as-octs:mimes:html (en:json:html rpc-result))
     ;<  ~  bind:m
@@ -496,9 +473,8 @@
       [eyre-id [[200 ~[['content-type' 'application/json']]] `json-bytes]]
     ::  requester-owned GC: tell the child to cull the finished run.
     ;<  ~  bind:m  (drop:io /watch run-road)
-    ;<  *  bind:m
-      %^  (with-timeout:io ,(unit tang))  /cull  ~s10
-      %+  poke-soft:io  call-road
+    ;<  ~  bind:m
+      %+  poke:io  call-road
       [[/ %json] (pairs:enjs:format ~[['cmd' s+'cull'] ['id' s+tid]])]
     (pure:m ~)
   ::  Protocol methods (initialize, tools/list, etc.): handle inline.
@@ -508,7 +484,7 @@
     ?.  ?=([~ %s %'tools/list'] method)
       (pure:(fiber:fiber:nexus ,(map @t tool:tools)) ~)
     (get-dynamic-tools rail)
-  ;<  response=(unit json)  bind:m  (handle-request:nex-mcp u.parsed dynamic)
+  ;<  response=(unit json)  bind:m  (handle-request:mcp-rpc u.parsed dynamic)
   ?~  response
     (send-simple:http-res:io eyre-id [[202 ~] ~])
   =/  json-bytes=octs  (as-octs:mimes:html (en:json:html u.response))

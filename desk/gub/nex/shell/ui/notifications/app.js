@@ -81,7 +81,7 @@ function render() {
       card.style.cursor = 'pointer';
       card.onclick = function() {
         if (!acked) ack(n.id);
-        if (md.url && safeUrl(md.url)) window.open(md.url, '_blank');
+        if (md.url && safeUrl(md.url)) window.open(md.url, '_blank', 'noopener');
       };
     }
     el.appendChild(card);
@@ -114,3 +114,21 @@ function safeUrl(u) {
   var s = String(u || '').replace(/[\u0000-\u0020]/g, '');
   return !/^[a-z][a-z0-9+.\-]*:/i.test(s) || /^(https?|mailto):/i.test(s);
 }
+
+//  the one gesture: a permission request Chrome will honour. push.js keeps
+//  the subscription current on every page load after this, silently, so the
+//  button is only here for a device that has never said yes.
+(function () {
+  var btn = document.getElementById('enable-push');
+  if (!btn) return;
+  var push = window.grubberyPush;
+  if (!push || !push.supported() || Notification.permission === 'granted') return;
+  btn.hidden = false;
+  btn.onclick = async function () {
+    btn.disabled = true;
+    var res = await push.enable();
+    if (res === 'granted') { btn.hidden = true; return; }
+    btn.disabled = false;
+    btn.textContent = res === 'denied' ? 'Blocked in browser' : 'Could not enable';
+  };
+})();

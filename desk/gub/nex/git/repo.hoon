@@ -16,6 +16,7 @@
 /<  git-repo  /lib/git/repository.hoon
 /<  git-transport  /lib/git/transport.hoon
 /<  git-act  /lib/git/action.hoon
+/<  gh  /lib/sur/github.hoon  ::  the shapes @github's transport takes
 /&  man  ../../man/git/repo/readme.md
 =<  ^-  nexus:nexus
     |%
@@ -59,7 +60,7 @@
           ::  operations must not interleave.
           ::
           [~ %'run.git-action']
-        ;<  ~  bind:m  (rise-queue prod)
+        ;<  ~  bind:m  (clear-crashed-job prod)
         |-
         ::  take-poke-FROM: the queue remembers who asked, so it can answer
         ::  them when the command is actually finished. The %pack the poker
@@ -128,7 +129,6 @@
           ::  changes. 0 = off (park until the interval is set).
           ::
           [~ %'poll.json']
-        ;<  ~  bind:m  (rise-wait:io prod "%git/repo poll: failed")
         ::  pull once here, before the poll loop: a freshly-seeded repo
         ::  checks out immediately instead of waiting a full poll interval.
         ;<  boot-run-rd=road:tarball  bind:m
@@ -200,6 +200,8 @@
     %pull           op-pull
     %invalid        (pure:m [%error 'unrecognized command'])
     %stash-list     op-stash-list
+    %stash-show     (op-stash-show index.cmd pax.cmd)
+    %reset-hard     (op-reset-hard ref.cmd)
   ==
 ::  +op-stash, +op-stash-pop, +op-stash-drop: the stash stack, each one
 ::  request to the data nexus, which holds the tree and the index and
@@ -336,20 +338,192 @@
   =/  got  ?.(?=(%o -.i.l) ~ (~(get by p.i.l) 'id'))
   ?:  &(?=([~ %n *] got) =(`id (rush p.u.got dem)))  `i.l
   $(l t.l)
-::  +local-ahead: how many local commits the remote-tracking ref lacks
-::  (data/ui/status.json "ahead"); 0 when unknown.
+::  +object-getter: read any object of this repo, loose or packed.
 ::
-++  local-ahead
-  =/  m  (fiber:fiber:nexus ,@ud)
+::    A fetch stores what it brought in a pack, so a reader that sees only
+::    the loose store answers "absent" for most of the history. Everything
+::    that walks the object graph goes through this.
+::
+++  object-getter
+  =/  m  (fiber:fiber:nexus ,$-(hash:git-repo (unit object:git-obj)))
   ^-  form:m
-  ;<  status-rd=road:tarball  bind:m
-    (ancestor-road:io [/git %repo] [%& /data/ui %'status.json'])
-  ;<  status-view=view:nexus  bind:m  (peek:io status-rd `[/ %json])
-  =/  status-json=json  (view-to-json status-view)
-  ?.  ?=(%o -.status-json)  (pure:m 0)
-  =/  ah  (~(get by p.status-json) 'ahead')
-  ?.  ?=([~ %n *] ah)  (pure:m 0)
-  (pure:m (fall (rush p.u.ah dem) 0))
+  ;<  obj-rd=road:tarball  bind:m
+    (ancestor-road:io [/git %repo] [%| /data/objects])
+  ;<  obj-view=view:nexus  bind:m  (peek:io obj-rd ~)
+  =/  loose=(map hash:git-repo object:git-obj)
+    ?.  ?=([%ball *] obj-view)  ~
+    (read-loose-from-ball ball.obj-view)
+  ;<  pak-rd=road:tarball  bind:m
+    (ancestor-road:io [/git %repo] [%| /data/packs])
+  ;<  pak-view=view:nexus  bind:m  (peek:io pak-rd ~)
+  =/  packs=(list pack:git-pack)
+    ?.  ?=([%ball *] pak-view)  ~
+    (load-packs-from-ball ball.pak-view)
+  %-  pure:m
+  |=  h=hash:git-repo
+  ^-  (unit object:git-obj)
+  =/  l=(unit object:git-obj)  (~(get by loose) h)
+  ?^  l  l
+  =/  ps=(list pack:git-pack)  packs
+  |-  ^-  (unit object:git-obj)
+  ?~  ps  ~
+  =/  hit=(unit object:git-obj)  (~(get git-pack i.ps) h)
+  ?^  hit  hit
+  $(ps t.ps)
+::  +tree-paths: every blob in a tree, as path/hash pairs.
+::
+++  tree-paths
+  |=  $:  fetch=$-(hash:git-repo (unit object:git-obj))
+          root=hash:git-repo
+      ==
+  ^-  (map path hash:git-repo)
+  =|  out=(map path hash:git-repo)
+  =/  todo=(list [pax=path h=hash:git-repo])  ~[[/ root]]
+  |-  ^-  (map path hash:git-repo)
+  ?~  todo  out
+  =/  obj=(unit object:git-obj)  (fetch h.i.todo)
+  ?~  obj  $(todo t.todo)
+  ?.  ?=(%tree -.u.obj)  $(todo t.todo)
+  =/  kids=(list [pax=path h=hash:git-repo])
+    %+  turn  tree-dir.u.obj
+    |=  e=tree-entry:git-obj
+    [(weld pax.i.todo ~[name.e]) hash.e]
+  ::  a tree entry is a directory when its own object is a tree; blobs
+  ::  land in the map and trees go back on the queue
+  =/  [files=(list [pax=path h=hash:git-repo]) dirs=(list [pax=path h=hash:git-repo])]
+    %+  roll  kids
+    |=  [k=[pax=path h=hash:git-repo] f=(list [pax=path h=hash:git-repo]) d=(list [pax=path h=hash:git-repo])]
+    =/  ko=(unit object:git-obj)  (fetch h.k)
+    ?:  ?&(?=(^ ko) ?=(%tree -.u.ko))  [f [k d]]
+    [[k f] d]
+  =.  out
+    %+  roll  files
+    |=  [k=[pax=path h=hash:git-repo] a=_out]
+    (~(put by a) pax.k h.k)
+  $(todo (weld dirs t.todo))
+::  +op-stash-show: read a stash in place, without applying it.
+::
+::    With no path, the difference from the commit the stash was taken
+::    from: a stash commit carries a whole tree, so listing it would name
+::    every file in the repo. With a path, that file's content as the
+::    stash holds it.
+::
+::    Any stash by index, because the point is to look before choosing,
+::    and pop and drop only ever reach the top one.
+::
+++  op-stash-show
+  |=  [index=@ud pax=(unit @t)]
+  =/  m  (fiber:fiber:nexus ,outcome:git-act)
+  ^-  form:m
+  ;<  road=road:tarball  bind:m
+    (ancestor-road:io [/git %repo] [%& /data/ui %'stash.json'])
+  ;<  =view:nexus  bind:m  (peek:io road `[/ %json])
+  =/  jon=json  (view-to-json view)
+  =/  items=(list json)  ?:(?=(%a -.jon) p.jon ~)
+  ?~  items  (pure:m [%ok 'no stashes'])
+  ::  find the entry whose index matches; the list is newest first
+  =/  want=(unit @t)
+    ::  a fresh face, widened: the check above narrowed items to non-empty
+    =/  rest=(list json)  items
+    |-  ^-  (unit @t)
+    ?~  rest  ~
+    ?.  ?=(%o -.i.rest)  $(rest t.rest)
+    =/  ix=@t
+      =/  v  (~(get by p.i.rest) 'index')
+      ?:(?=([~ %n *] v) p.u.v '')
+    ?.  =(index (fall (rush ix dem) 999))  $(rest t.rest)
+    =/  h  (~(get by p.i.rest) 'hash')
+    ?:(?=([~ %s *] h) `p.u.h ~)
+  ?~  want
+    (pure:m [%error (crip "no stash@{(a-co:co index)}")])
+  =/  sh=(unit hash:git-repo)  (rust (trip u.want) parse-hash-sha-1:git-transport)
+  ?~  sh  (pure:m [%error 'stash entry is not a hash'])
+  ;<  fetch=$-(hash:git-repo (unit object:git-obj))  bind:m  object-getter
+  =/  sobj=(unit object:git-obj)  (fetch u.sh)
+  ?~  sobj  (pure:m [%error 'stash commit not found in this repo'])
+  ?.  ?=(%commit -.u.sobj)  (pure:m [%error 'stash ref is not a commit'])
+  =/  tag=tape  "stash@{(a-co:co index)} {(scag 7 (trip u.want))}"
+  =/  mine=(map path hash:git-repo)  (tree-paths fetch tree.commit.u.sobj)
+  ::  a path: that file as the stash holds it
+  ?^  pax
+    =/  want-pax=(unit path)  (rush u.pax stap)
+    ?~  want-pax  (pure:m [%error (crip "not a path: {(trip u.pax)}")])
+    =/  bh=(unit hash:git-repo)  (~(get by mine) u.want-pax)
+    ?~  bh
+      (pure:m [%error (crip "{tag} has no {(spud u.want-pax)}")])
+    =/  bobj=(unit object:git-obj)  (fetch u.bh)
+    ?~  bobj  (pure:m [%error 'blob not found in this repo'])
+    ?.  ?=(%blob -.u.bobj)  (pure:m [%error 'that path is not a file'])
+    =/  =octs  data.u.bobj
+    ::  text if it reads as one, otherwise say what it is and how big
+    =/  txt=(unit @t)  ((soft @t) q.octs)
+    ?:  &(?=(^ txt) ((sane %t) u.txt))
+      (pure:m [%ok (crip "{tag} {(spud u.want-pax)} ({(a-co:co p.octs)}b):\0a{(trip u.txt)}")])
+    (pure:m [%ok (crip "{tag} {(spud u.want-pax)}: binary, {(a-co:co p.octs)} bytes")])
+  ::  no path: what the stash changed
+  =/  base=(map path hash:git-repo)
+    ?~  parents.commit.u.sobj  ~
+    =/  pobj=(unit object:git-obj)  (fetch i.parents.commit.u.sobj)
+    ?~  pobj  ~
+    ?.  ?=(%commit -.u.pobj)  ~
+    (tree-paths fetch tree.commit.u.pobj)
+  =/  lines=(list tape)
+    %-  zing
+    :~  %+  murn  ~(tap by mine)
+        |=  [p=path h=hash:git-repo]
+        ^-  (unit tape)
+        =/  was=(unit hash:git-repo)  (~(get by base) p)
+        ?~  was  `"new {(spud p)}"
+        ?:(=(u.was h) ~ `"modified {(spud p)}")
+      ::
+        %+  murn  ~(tap by base)
+        |=  [p=path h=hash:git-repo]
+        ^-  (unit tape)
+        ?:((~(has by mine) p) ~ `"deleted {(spud p)}")
+    ==
+  ?~  lines  (pure:m [%ok (crip "{tag} changes nothing")])
+  =/  joined=tape
+    |-  ^-  tape
+    ?~  t.lines  i.lines
+    "{i.lines}, {$(lines t.lines)}"
+  (pure:m [%ok (crip "{tag}: {joined}")])
+::  +behind-or-equal: is the local tip reachable from the remote tip?
+::
+::    The only question a fast-forward asks, and it is asked of the object
+::    graph rather than of a cached count. Walks parents back from the
+::    remote tip and stops the moment it meets local, so taking on new
+::    commits costs only those commits.
+::
+::    Reads loose objects AND packs. A fetch stores what it brought in a
+::    pack, so a walk over the loose store alone cannot tell "local has
+::    commits origin lacks" from "those objects are not where I looked",
+::    and will answer the first when it means the second.
+::
+::    ~ means undecidable: the walk met an object it could not read. A
+::    caller must not read that as either answer.
+::
+++  behind-or-equal
+  |=  [local=hash:git-repo remote=hash:git-repo]
+  =/  m  (fiber:fiber:nexus ,(unit ?))
+  ^-  form:m
+  ?:  =(local remote)  (pure:m `&)
+  ?:  =(0x0 local)     (pure:m `&)
+  ?:  =(0x0 remote)    (pure:m `|)
+  ;<  fetch=$-(hash:git-repo (unit object:git-obj))  bind:m  object-getter
+  ::  every parent, not the first only: history is a graph
+  =|  seen=(set hash:git-repo)
+  =|  blind=?
+  =/  todo=(list hash:git-repo)  ~[remote]
+  |-  ^-  form:m
+  ?~  todo  (pure:m ?:(blind ~ `|))
+  =/  h=hash:git-repo  i.todo
+  ?:  =(h local)  (pure:m `&)
+  ?:  (~(has in seen) h)  $(todo t.todo)
+  =.  seen  (~(put in seen) h)
+  =/  obj=(unit object:git-obj)  (fetch h)
+  ?~  obj  $(todo t.todo, blind &)
+  ?.  ?=(%commit -.u.obj)  $(todo t.todo, blind &)
+  $(todo (weld parents.commit.u.obj t.todo))
 ::  +op-branch: create refs/heads/<name> at the current HEAD.
 ::
 ++  op-branch
@@ -441,13 +615,16 @@
   =/  m  (fiber:fiber:nexus ,outcome:git-act)
   ^-  form:m
   (request 'checkout' ~[['head' s+value] ['force' b+force]])
-::  +rise-queue: the queue fiber restarting after a crash. A command that
-::  crashed mid-run (a GitHub API error in +gh-request, a bad path in the
-::  data nexus) never reached the log, and `active` still names it, so the
-::  UI shows a job that runs forever. Close it out as an %error with the
-::  crash tang, then wait for the restart poke like any other fiber.
+::  +clear-crashed-job: close out a command that died mid-run. One that
+::  crashed (a GitHub API error in +gh-request, a bad path in the data
+::  nexus) never reached the log, and `active` still names it, so the UI
+::  shows a job that runs forever. Log it as an %error with the crash tang.
 ::
-++  rise-queue
+::  Dead as written: it does nothing unless `prod` carries a tang, and
+::  every caller passes ~ because nothing auto-restarts a fiber any more
+::  (see the +prod note in /lib/nexus). Kept until prod goes.
+::
+++  clear-crashed-job
   |=  =prod:fiber:nexus
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
@@ -461,7 +638,7 @@
     =/  msg=@t  (crip "crashed: {(trip (render-tang:build u.prod))}")
     =/  entry=done:git-act  [id.job raw.job [%error msg] now]
     (replace:io st(active ~, log [entry log.st]))
-  (rise-wait:io prod "%git/repo run: failed")
+  (pure:m ~)
 ::  +op-add: stage changes. Empty paths = add all; else selective. The
 ::  data nexus counts what the add changed in the index and says so.
 ::
@@ -662,16 +839,26 @@
   =/  remote-hash=@ux
     ?:  =('' chain-base)  0x0
     (fall (rust (trip chain-base) parse-hash-sha-1:git-transport) 0x0)
-  =/  chain=(list hash:git-repo)
+  ::  walk local's first-parent chain back toward the remote tip. `reached`
+  ::  records WHETHER the walk arrived at remote-hash: if it did, local
+  ::  descends from the remote tip and the push is a fast-forward; if it
+  ::  ran out at the root instead, local has diverged and the push would
+  ::  OVERWRITE commits the remote holds that we never saw. The remote-tip
+  ::  compare-and-set below guards against the remote moving since our last
+  ::  fetch, but NOT against this: a fetch can advance our tracking ref to
+  ::  the remote's new tip while our local branch still sits on a commit
+  ::  that tip does not descend from, and then the compare-and-set passes
+  ::  for a non-fast-forward update the server accepts as a force-push.
+  =/  [chain=(list hash:git-repo) reached=?]
     =|  acc=(list hash:git-repo)
     =/  h=hash:git-repo  u.local-hash
-    |-
-    ?:  =(h remote-hash)  acc
-    ?:  =(h 0x0)  acc
+    |-  ^-  [(list hash:git-repo) ?]
+    ?:  =(h remote-hash)  [acc &]
+    ?:  =(h 0x0)  [acc |]
     =/  com=(unit commit:git-repo)  (get-commit:sto h)
-    ?~  com  acc
+    ?~  com  [acc |]
     =/  new-acc=(list hash:git-repo)  [h acc]
-    ?~  parents.u.com  new-acc
+    ?~  parents.u.com  [new-acc |]
     $(h i.parents.u.com, acc new-acc)
   ?~  chain
     (pure:m [%ok 'nothing to push'])
@@ -692,6 +879,13 @@
   ?.  =(remote-tip remote-hash)
     =/  short=tape  (scag 7 (print-hash-sha-1:git-transport remote-tip))
     (pure:m [%error (crip "remote {(trip branch)} has moved ({short}): pull first")])
+  ::  a push MUST be a fast-forward: local has to descend from the remote
+  ::  tip, or we would discard commits the remote holds. A non-empty remote
+  ::  tip the chain never reached means the branches have diverged — refuse,
+  ::  rather than send a force-push that silently overwrites the remote.
+  ?:  &(!=(remote-tip 0x0) !reached)
+    =/  short=tape  (scag 7 (print-hash-sha-1:git-transport remote-tip))
+    (pure:m [%error (crip "local {(trip branch)} diverged from origin ({short}): not a fast-forward — pull and merge or reset before pushing, rather than overwrite the remote")])
   ::  every object reachable from the chain's commits that the remote
   ::  tip can't already reach: the commits, their trees, their blobs
   =/  get-tree=$-(@ux (unit tree-dir:git-repo))
@@ -761,13 +955,26 @@
 ++  read-config
   =/  m  (fiber:fiber:nexus ,repo-config)
   ^-  form:m
+  ::  identity and account are the forge's, held in its defaults.json; a
+  ::  repo that names its own overrides them, one that does not reads
+  ::  them from above. Stamping a copy into each repo on create is the
+  ::  convenience, not the source.
+  ;<  defs=road:tarball  bind:m
+    (ancestor-road:io [/git %forge] [%& / %'defaults.json'])
+  ;<  dv=view:nexus  bind:m  (peek:io defs `[/ %json])
+  =/  def=json
+    ?.  ?=([%file *] dv)  *json
+    (fall (mole |.(!<(json (need-vase:tarball sang.dv)))) *json)
+  =/  dget  |=(key=@t `@t`(fall (jget def key) ''))
+  =/  bare=repo-config
+    ['' 'main' (dget 'account') (dget 'author_name') (dget 'author_email')]
   ;<  road=road:tarball  bind:m  (ancestor-road:io [/git %repo] [%& / %'config.json'])
   ;<  =view:nexus  bind:m  (peek:io road `[/ %json])
   ?.  ?=([%file *] view)
-    (pure:m ['' 'main' '' '' ''])
+    (pure:m bare)
   =/  cfg=json  (fall (mole |.(!<(json (need-vase:tarball sang.view)))) *json)
   ?.  ?=(%o -.cfg)
-    (pure:m ['' 'main' '' '' ''])
+    (pure:m bare)
   =/  get
     |=  [key=@t default=@t]
     ^-  @t
@@ -775,8 +982,11 @@
     ?.  ?=([~ %s *] v)  default
     ?:(=('' p.u.v) default p.u.v)
   %-  pure:m
-  :*  (get 'repo' '')  (get 'ref' '')  (get 'account' '')
-      (get 'author_name' '')  (get 'author_email' '')
+  :*  (get 'repo' '')
+      (get 'ref' '')
+      (get 'account' account.bare)
+      (get 'author_name' author-name.bare)
+      (get 'author_email' author-email.bare)
   ==
 ::
 ::  +write-repo-file: write or create a file in the repo sub-nexus
@@ -930,15 +1140,27 @@
   ?:  =(local head-text)
     (pure:m [%ok ?~(fetched 'already up to date' (crip u.fetched))])
   ;<  clean=?  bind:m  working-tree-clean
-  ;<  ahead=@ud  bind:m  local-ahead
-  ?.  &(clean =(0 ahead))
-    =/  why=tape
-      ?.  clean  "the working tree has uncommitted changes"
-      "local {(trip active-ref)} is {(scow %ud ahead)} commit(s) ahead of origin"
+  =/  local-hash=(unit hash:git-repo)
+    (rust (trip local) parse-hash-sha-1:git-transport)
+  ;<  ff=(unit ?)  bind:m
+    =/  m  (fiber:fiber:nexus ,(unit ?))
+    ?~  local-hash  (pure:m ~)
+    (behind-or-equal u.local-hash head-hash)
+  ?.  &(clean ?=([~ %&] ff))
+    ::  each reason carries only the remedy that applies to it
+    =/  [why=tape fix=tape]
+      ?.  clean
+        :-  "the working tree has uncommitted changes"
+        "Commit or stash, then pull."
+      ?~  ff
+        :-  "cannot tell whether {(trip active-ref)} is behind origin: an object did not read"
+        "Re-fetch, then pull, or merge by hand."
+      :-  "local {(trip active-ref)} has commits origin does not"
+      "Push first, or merge by hand if origin has moved too."
     %-  pure:m
     :-  %ok
     %-  crip
-    :(weld pre "local {(trip active-ref)} and the tree kept: {why}. " "Commit or stash, then pull, or push first.")
+    :(weld pre "local {(trip active-ref)} and the tree kept: {why}. " fix)
   ;<  ~  bind:m  (advance-local branch-refs active-ref)
   ;<  ~  bind:m  (reload:io data-rd)
   %-  pure:m
@@ -1064,6 +1286,67 @@
   =/  mim=mime  !<(mime (need-vase:tarball sang.view))
   (pure:m (crip (trip q.q.mim)))
 ::
+::  +resolve-any-ref: a commit hash from whatever the caller named.
+::
+::    Three forms, in the order a person means them: a bare 40-character
+::    hash is itself, origin/<branch> reads the remote-tracking ref, and
+::    anything else is a local branch. '' when nothing matches.
+::
+++  resolve-any-ref
+  |=  =ref:git-act
+  =/  m  (fiber:fiber:nexus ,@t)
+  ^-  form:m
+  =/  t=tape  (trip ref)
+  =/  as-hash=(unit hash:git-repo)  (rust t parse-hash-sha-1:git-transport)
+  ?:  &(=(40 (lent t)) ?=(^ as-hash))  (pure:m ref)
+  ?.  =("origin/" (scag 7 t))  (resolve-ref ref)
+  =/  b=@ta  (crip (slag 7 t))
+  ;<  road=road:tarball  bind:m
+    (ancestor-road:io [/git %repo] [%& /data/refs/remotes/origin b])
+  ;<  =view:nexus  bind:m  (peek:io road `[/ %mime])
+  ?.  ?=([%file *] view)  (pure:m '')
+  =/  mim=mime  !<(mime (need-vase:tarball sang.view))
+  (pure:m (crip (trip q.q.mim)))
+::  +op-reset-hard: move the current branch and the working tree to a ref.
+::
+::    The way back when a branch has diverged from origin and a pull can
+::    only refuse. Writes the branch ref and HEAD; the tree follows on its
+::    own, because the data nexus checks out whenever tree-head names a
+::    commit other than HEAD, and that rebuilds the index from the new
+::    tree too.
+::
+::    Uncommitted work is discarded, which is what --hard means. Stash it
+::    first if you want it back.
+::
+++  op-reset-hard
+  |=  =ref:git-act
+  =/  m  (fiber:fiber:nexus ,outcome:git-act)
+  ^-  form:m
+  ?:  =('' ref)  (pure:m [%error 'reset needs a ref'])
+  ;<  target=@t  bind:m  (resolve-any-ref ref)
+  ?:  =('' target)
+    (pure:m [%error (crip "no such ref: {(trip ref)}")])
+  ;<  branch=@t  bind:m  read-head-branch
+  ?:  =('' branch)
+    (pure:m [%error 'HEAD is detached; reset needs a branch'])
+  ;<  was=@t  bind:m  resolve-head
+  ?:  =(was target)
+    (pure:m [%ok (crip "{(trip branch)} already at {(scag 7 (trip target))}")])
+  =/  hash-octs=octs  (as-octt:bytestream (trip target))
+  ;<  ref-rd=road:tarball  bind:m
+    (ancestor-road:io [/git %repo] [%& /data/refs/heads (crip (trip branch))])
+  ;<  ~  bind:m  (write-repo-file ref-rd [[/ %mime] [/text/plain hash-octs]])
+  =/  head-octs=octs
+    (as-octt:bytestream "ref: refs/heads/{(trip branch)}")
+  ;<  head-rd=road:tarball  bind:m
+    (ancestor-road:io [/git %repo] [%& /data %'HEAD'])
+  ;<  ~  bind:m  (write-repo-file head-rd [[/ %mime] [/text/plain head-octs]])
+  ;<  data-rd=road:tarball  bind:m  (ancestor-road:io [/git %repo] [%| /data])
+  ;<  ~  bind:m  (reload:io data-rd)
+  %-  pure:m
+  :-  %ok
+  %-  crip
+  "{(trip branch)}: {(scag 7 (trip was))} -> {(scag 7 (trip target))}"
 ::  +load-repo-maybe: rebuild repository from ./data/ if packs exist
 ::
 ::  Returns ~ if no packs found (triggers full clone).
@@ -1222,7 +1505,7 @@
   ;<  gh-nexus=path  bind:m  gh-root
   ::  the repo's configured account rides along; '' = first connected
   ;<  cfg=repo-config  bind:m  read-config
-  =/  xr
+  =/  xr=transfer-request:gh
     ?-  -.req
       %discovery       [%discovery account.cfg repo.req]
       %pack            [%pack account.cfg repo.req body.req]
@@ -1232,7 +1515,12 @@
   ;<  id=@ta  bind:m  gh-call-id
   =/  grub=road:tarball  [%& %& (weld gh-nexus /xfer) id]
   ;<  *  bind:m  (keep:io /ghx grub ~)
-  ;<  ~  bind:m  (poke:io [%& %& gh-nexus %'main.sig'] [[/ %noun] [%xfer id xr]])
+  ::  poked under @github's own mark, so the kernel refuses a malformed ask
+  ::  there instead of handing the dispatcher a noun to guess at
+  ::
+  ;<  ~  bind:m
+    %+  poke:io  [%& %& gh-nexus %'main.sig']
+    [[/github %transfer-ask] `transfer-ask:gh`[id xr]]
   ::  A DEADLINE. This wait used to be unbounded, and an unbounded wait here
   ::  stops the ship's whole install path.
   ::

@@ -59,7 +59,10 @@
 /=  t-  /tests/loader
 |%
 +$  versioned-state
-  $%  state-15:migrations
+  $%  state-18:migrations
+      state-17:migrations
+      state-16:migrations
+      state-15:migrations
       state-14:migrations
       state-13:migrations
       state-12:migrations
@@ -120,6 +123,11 @@
 ::  a single take too big for the loom is not helped by any budget.
 ::
 ++  take-budget  ^-(@ud 50)
+::  +tally-cap: how many takes /grubbery/api/queue will group by grub
+::  before answering with counts alone. The grouping is a roll into a map
+::  and a sort, both of which run inside the request's event.
+::
+++  tally-cap  ^-(@ud 10.000)
 ::  +take-pause: how long to wait before the next batch. Not a throttle:
 ::  the wait is how you get another event at all. Keep it small.
 ::
@@ -171,7 +179,7 @@
 ::  reference, and it only changes with the agent itself.
 ::
 =/  sut-hash=@uv  (sham q:sut)
-=|  state-15:migrations
+=|  state-18:migrations
 =*  state  -
 ::
 =<
@@ -190,37 +198,56 @@
   ::  without carrying continuations across the upgrade
   ::
   =.  pool  (bang-pool:hc pool %.y)
-  ::  parked takes do not cross an upgrade either. $take holds a $dart,
-  ::  so keeping them would make `owed` a SECOND place loads persist and
-  ::  put it in the freeze chain load -> dart -> pend -> take. Dropping
-  ::  them here keeps that chain where migrations.hoon says it is, and
-  ::  costs nothing: before `owed` existed a cascade either finished in
-  ::  its event or bailed and rolled back, so in-flight takes never
-  ::  survived an upgrade anyway. Emptied at save, `owed` is always ~ on
-  ::  load, so its live type never molds an older shape.
-  =.  owed  ~
+  ::  parked takes DO cross an upgrade. The dart path is vase-free by
+  ::  construction -- $pend carries a $bask, blot plus NOUN, where
+  ::  content carries a $sang, blot plus vase -- so `owed` molds like
+  ::  any other state and load -> dart -> pend -> take are in the
+  ::  migration chain at the ordinary price.
+  ::
+  ::  Emptying it would truncate a cascade the take budget had split
+  ::  across events, and nack nobody: the caller would never hear.
   !>(state)
 ::
 ++  on-load
   |=  old-state=vase
   ^-  (quip card _this)
   =/  old  !<(versioned-state old-state)
-  ?:  ?=(%15 -.old)
+  ?:  ?=(%18 -.old)
     =.  state  old
+    =^  start-cards  state
+      abet:cold-start:hc
+    [start-cards this]
+  ::  %17 -> %18: a queued %news gains the read it reports, so the content
+  ::  a watcher was told about is pinned until it reads. One queued before
+  ::  keeps the versions alone.
+  ?:  ?=(%17 -.old)
+    =.  state  (state-17-to-18:migrations old)
+    =^  start-cards  state
+      abet:cold-start:hc
+    [start-cards this]
+  ::  %16 -> %17: ckey and namespace leave the ject; every stored ject is
+  ::  rewritten to the new shape in place.
+  ?:  ?=(%16 -.old)
+    =.  state  (state-17-to-18:migrations (state-16-to-17:migrations old))
+    =^  start-cards  state
+      abet:cold-start:hc
+    [start-cards this]
+  ::  %15 -> %17: the kernel gained a halt flag, and parked takes stopped
+  ::  being discarded at save -- see +on-save.
+  ?:  ?=(%15 -.old)
+    =.  state  (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations old)))
     =^  start-cards  state
       abet:cold-start:hc
     [start-cards this]
   ::  %14 -> %15: no tomb pace; a dropped version is absent.
   ?:  ?=(%14 -.old)
-    ~>  %slog.[0 leaf+"grubbery: migrating state %14 -> %15"]
-    =.  state  (state-14-to-15:migrations old)
+    =.  state  (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations (state-14-to-15:migrations old))))
     =^  start-cards  state
       abet:cold-start:hc
     [start-cards this]
   ::  %13 -> %14: the take queue gets a place to wait between events.
   ?:  ?=(%13 -.old)
-    ~>  %slog.[0 leaf+"grubbery: migrating state %13 -> %14 -> %15"]
-    =.  state  (state-14-to-15:migrations (state-13-to-14:migrations old))
+    =.  state  (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations (state-14-to-15:migrations (state-13-to-14:migrations old)))))
     =^  start-cards  state
       abet:cold-start:hc
     [start-cards this]
@@ -228,24 +255,21 @@
   ::  reference goes, and a rail left with no versions goes with them --
   ::  peak still holds its number.
   ?:  ?=(%12 -.old)
-    ~>  %slog.[0 leaf+"grubbery: migrating state %12 -> %13 -> %14 -> %15"]
-    =.  state  (state-14-to-15:migrations (state-13-to-14:migrations (state-12-to-13:migrations old)))
+    =.  state  (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations (state-14-to-15:migrations (state-13-to-14:migrations (state-12-to-13:migrations old))))))
     =^  start-cards  state
       abet:cold-start:hc
     [start-cards this]
   ::  %11 -> %12: the %firm load carries the labels to set on the
   ::  version it promotes. A queued %firm carried none, so it gets none.
   ?:  ?=(%11 -.old)
-    ~>  %slog.[0 leaf+"grubbery: migrating state %11 -> %12 -> %13 -> %14 -> %15"]
-    =.  state  (state-14-to-15:migrations (state-13-to-14:migrations (state-12-to-13:migrations (state-11-to-12:migrations old))))
+    =.  state  (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations (state-14-to-15:migrations (state-13-to-14:migrations (state-12-to-13:migrations (state-11-to-12:migrations old)))))))
     =^  start-cards  state
       abet:cold-start:hc
     [start-cards this]
   ::  %10 -> %11: a %file cite carries the grub's position. A queued
   ::  peek is given its reader's, where its mark resolved from before.
   ?:  ?=(%10 -.old)
-    ~>  %slog.[0 leaf+"grubbery: migrating state %10 -> %11 -> %12 -> %13 -> %14 -> %15"]
-    =.  state  (state-14-to-15:migrations (state-13-to-14:migrations (state-12-to-13:migrations (state-11-to-12:migrations (state-10-to-11:migrations old)))))
+    =.  state  (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations (state-14-to-15:migrations (state-13-to-14:migrations (state-12-to-13:migrations (state-11-to-12:migrations (state-10-to-11:migrations old))))))))
     =^  start-cards  state
       abet:cold-start:hc
     [start-cards this]
@@ -253,8 +277,7 @@
   ::  but a suspended process is typed by it, so +proc-9-to-proc-10 replaces
   ::  live continuations with a crash tang and the reload rebuilds them.
   ?:  ?=(%9 -.old)
-    ~>  %slog.[0 leaf+"grubbery: migrating state %9 -> %10 -> %11 -> %12 -> %13 -> %14 -> %15"]
-    =.  state  (state-14-to-15:migrations (state-13-to-14:migrations (state-12-to-13:migrations (state-11-to-12:migrations (state-10-to-11:migrations (state-9-to-10:migrations old))))))
+    =.  state  (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations (state-14-to-15:migrations (state-13-to-14:migrations (state-12-to-13:migrations (state-11-to-12:migrations (state-10-to-11:migrations (state-9-to-10:migrations old)))))))))
     =^  start-cards  state
       abet:cold-start:hc
     [start-cards this]
@@ -279,19 +302,17 @@
           ==
         =/  as-5=state-5:migrations
           ?~  to-4  ?>(?=(%5 -.old) old)
-          ~>  %slog.[0 leaf+"grubbery: migrating state {<-.old>} -> %5"]
           (state-4-to-5:migrations u.to-4)
         =/  six=state-6:migrations
-          ~>  %slog.[0 leaf+"grubbery: migrating state %5 -> %6"]
           (state-5-to-6:migrations as-5)
-        =/  fsr=[pool-10:migrations silo:nexus]  (fsr-pool:hc pool.six silo.six)
+        =/  fsr=[pool-10:migrations silo-16:migrations]  (fsr-pool:hc pool.six silo.six)
         six(pool -.fsr, silo +.fsr)
-      ~>  %slog.[0 leaf+"grubbery: migrating state %6 -> %7"]
       (state-6-to-7:migrations as-6)
-    ~>  %slog.[0 leaf+"grubbery: migrating state %7 -> %8"]
     (state-7-to-8:migrations as-7)
-  ~>  %slog.[0 leaf+"grubbery: migrating state %8 -> %9 -> %10 -> %11 -> %12 -> %13 -> %14 -> %15"]
   =.  state
+    %-  state-17-to-18:migrations
+    %-  state-16-to-17:migrations
+    %-  state-15-to-16:migrations
     %-  state-14-to-15:migrations
     %-  state-13-to-14:migrations
     %-  state-12-to-13:migrations
@@ -450,6 +471,22 @@
       =^  cards  state
         abet:(set-weir:hc /apps ~)
       [cards this]
+      ::  Make grubbery the ship's home page: take eyre's / from whoever
+      ::  holds it (%docket, on a ship with Landscape) for the shell,
+      ::  which sends / to its launcher. A poke and not a default, so a
+      ::  ship that keeps Landscape as its home page keeps it.
+      ::
+        %bind-root
+      =^  cards  state
+        abet:bind-root:hc
+      [cards this]
+      ::  Undo %bind-root: give / back to %docket if it runs.
+      ::
+        %free-root
+      =^  cards  state
+        abet:free-root:hc
+      [cards this]
+      ::
       ::  Read the /apps weir from BOTH sources of truth. get-weir-for
       ::  reads the materialized ball; peek-weir reads the born/silo tree
       ::  entry (what +allowed actually gates on). If they disagree,
@@ -688,7 +725,12 @@
     ::  resume a cascade the budget cut short (see +abet). The wake only
     ::  moves `owed` back into the live queue; +abet drains it, and parks
     ::  whatever is still left for the next wake.
+    ::
+    ::  Halted there is nothing to resume into: +abet would gas the whole
+    ::  queue straight back, which at a large `owed` is a full round trip
+    ::  of it for no progress.
     =^  cards  state
+      ?:  halt  abet:hc
       abet:resume-owed:hc
     [cards this]
     ::
@@ -798,8 +840,8 @@
   =.  this  (save-file new-rail [[/ %behn-state] merged])
   (cull-if-exists %& old-rail)
 ++  fsr-pool
-  |=  [pol=pool-10:migrations sil=silo:nexus]
-  ^-  [pool-10:migrations silo:nexus]
+  |=  [pol=pool-10:migrations sil=silo-16:migrations]
+  ^-  [pool-10:migrations silo-16:migrations]
   =^  nfil  sil
     ?~  fil.pol  [fil.pol sil]
     =^  procs  sil  (fsr-procs proc.u.fil.pol sil)
@@ -807,32 +849,42 @@
   =^  ndir  sil
     =/  kids=(list [p=@ta q=pool-10:migrations])  ~(tap by dir.pol)
     =|  acc=(map @ta pool-10:migrations)
-    |-  ^-  [(map @ta pool-10:migrations) silo:nexus]
+    |-  ^-  [(map @ta pool-10:migrations) silo-16:migrations]
     ?~  kids  [acc sil]
     =^  sub  sil  (fsr-pool q.i.kids sil)
     $(kids t.kids, acc (~(put by acc) p.i.kids sub))
   [[nfil ndir] sil]
 ++  fsr-procs
-  |=  [ps=(map @ta proc-10:migrations) sil=silo:nexus]
-  ^-  [(map @ta proc-10:migrations) silo:nexus]
+  |=  [ps=(map @ta proc-10:migrations) sil=silo-16:migrations]
+  ^-  [(map @ta proc-10:migrations) silo-16:migrations]
   =/  items=(list [p=@ta q=proc-10:migrations])  ~(tap by ps)
   =|  acc=(map @ta proc-10:migrations)
-  |-  ^-  [(map @ta proc-10:migrations) silo:nexus]
+  |-  ^-  [(map @ta proc-10:migrations) silo-16:migrations]
   ?~  items  [acc sil]
   =^  sk  sil  (fsr-queue skip.q.i.items sil)
   $(items t.items, acc (~(put by acc) p.i.items q.i.items(skip sk)))
 ++  fsr-queue
-  |=  [q=(qeu take-10:migrations) sil=silo:nexus]
-  ^-  [(qeu take-10:migrations) silo:nexus]
+  |=  [q=(qeu take-10:migrations) sil=silo-16:migrations]
+  ^-  [(qeu take-10:migrations) silo-16:migrations]
   =/  items=(list take-10:migrations)  ~(tap to q)
   =|  acc=(list take-10:migrations)
-  |-  ^-  [(qeu take-10:migrations) silo:nexus]
+  |-  ^-  [(qeu take-10:migrations) silo-16:migrations]
   ?~  items  [(~(gas to *(qeu take-10:migrations)) (flop acc)) sil]
   =^  tk  sil  (fsr-take i.items sil)
   $(items t.items, acc [tk acc])
+::  +fsr-bump: increment a ject's refcount in a %16-shape silo. The live
+::  +bump-ject-ref is typed on the current silo; this repair runs on the
+::  frozen one, and a refcount is all it touches.
+::
+++  fsr-bump
+  |=  [sil=silo-16:migrations lobe=jobe:nexus]
+  ^-  silo-16:migrations
+  =/  got  (~(get by jects.sil) lobe)
+  ?~  got  sil
+  sil(jects (~(put by jects.sil) lobe [+(refs.u.got) ject.u.got]))
 ++  fsr-take
-  |=  [tk=take-10:migrations sil=silo:nexus]
-  ^-  [take-10:migrations silo:nexus]
+  |=  [tk=take-10:migrations sil=silo-16:migrations]
+  ^-  [take-10:migrations silo-16:migrations]
   ?~  in.tk  [tk sil]
   ?+    -.u.in.tk  [tk sil]
       %peep
@@ -842,7 +894,7 @@
     =.  sil
       %+  roll  present
       |=  [[* lobe=jobe:nexus] s=_sil]
-      (~(bump-ject-ref si:nexus s) lobe)
+      (fsr-bump s lobe)
     [tk(in `[%peep wire.u.in.tk &+present]) sil]
   ::
       %peek
@@ -850,7 +902,7 @@
         ?(%file %ball)
       =/  lobe=jobe:nexus  lobe.cite.u.in.tk
       ?:  (~(has by jects.sil) lobe)
-        [tk (~(bump-ject-ref si:nexus sil) lobe)]
+        [tk (fsr-bump sil lobe)]
       [tk(in `[%peek wire.u.in.tk [%none ~]]) sil]
     ==
   ==
@@ -1138,6 +1190,8 @@
   =.  this  (gage %spawn-all-files |.((spawn-all-files / (peek-bole-now /))))
   =.  this  (gage %sync-dill |.(sync-dill))
   =.  this  (gage %sync-clay |.(sync-clay))
+  ::  the desk watches are re-stated here, not assumed (see +ensure-clay-watch)
+  =.  this  (gage %ensure-clay-watch |.(ensure-clay-watch))
   =.  this  (gage %sync-jael |.(sync-jael))
   =.  this  (gage %sync-bowl |.(sync-bowl))
   =.  this  (gage %sync-peer |.(sync-peer))
@@ -1367,7 +1421,11 @@
   ~?  dbg  [%peek-discharged ship.pk dest.pk key=key peeks-remaining=~(wyt by peeks.remo)]
   =/  =cite:nexus
     ?-  -.dest.pk
-      %|  [%ball *wave:nexus lobe.pace.u.snap.pk deep.pk]
+        %|
+      ::  the directory's position here is its stand-in under /sys/ames
+      :*  %ball  *wave:nexus  lobe.pace.u.snap.pk  deep.pk
+          (weld /sys/ames/ships/[(scot %p ship.pk)]/root p.dest.pk)
+      ==
         %&
       ::  the grub's position here is its stand-in under /sys/ames
       :*  %file  cass.u.snap.pk  lobe.pace.u.snap.pk  blot.pk
@@ -1673,15 +1731,17 @@
     :_  cards
     [%pass /behn/snap-pin/[(scot %uv snap-id)]/[(scot %p src.bowl)] %arvo %b %wait expiry]
   (respond-transfer %peek [wire.req %snap dest-lane snap-id snap inline])
-::  process-keep: register the caller as a remote watcher, unless the weir
-::  gate blocks it (a vetoed subscribe is silently dropped).
+::  process-keep: register the caller as a remote watcher. A blocked
+::  subscribe is vetoed, the same as a blocked peek: the follower is
+::  waiting for a bond that is never coming, and a veto is the only
+::  thing that tells it apart from a lane that has simply not changed.
 ::
 ++  process-keep
   |=  [caller=rail:tarball req=load:remo:nexus]
   ^+  this
   ?>  ?=(%keep +<.req)
   ?:  ?=([~ %|] (allowed %peek caller `dest.req))
-    this
+    (respond-transfer %keep [wire.req %veto dest.req])
   (keep caller dest.req wire.req)
 ::  process-drop: remove the caller as a remote watcher.
 ::
@@ -2035,7 +2095,7 @@
     ::  subscription; drop it instead of delivering
     ?~  (peek-grub-now watcher)
       (sub-del:acc ns-lane watcher)
-    (enqu-take:acc watcher ~ ~ %news wire wave.resp)
+    (enqu-take:acc watcher ~ ~ %news wire wave.resp ~)
   ::  nobody watches this lane anymore: unsubscribe from the source,
   ::  so cross-ship cleanup rides the delivery path the same way
   ::  local self-heal does
@@ -2060,6 +2120,21 @@
   ::  The cut is only ever BETWEEN takes, since handling one is atomic.
   =|  done=@ud
   |-
+  ::  halted: park whatever is live and schedule NOTHING. Nothing is
+  ::  discarded and nobody is nacked -- the queue stays exactly where the
+  ::  halt found it, and the kernel's own eyre routes keep answering,
+  ::  which is the whole point of the flag. The wake deliberately does
+  ::  not go out here: the branch below would otherwise promise a drain
+  ::  that a halted kernel refuses to do, waking the ship forever.
+  ::  Resume clears the flag, and then that branch schedules the drain.
+  ?:  halt
+    ::  counted before any test: ?=(^ takes) would narrow a recursive
+    ::  type out of nesting under `to`, which is a mull-grow.
+    =/  live=(list take:nexus)  ~(tap to takes)
+    ~?  &(tak (gth (lent live) 0))
+      "abet: halted, parking {<(lent live)>} takes"
+    =.  owed  (~(gas to owed) live)
+    [(flop cards) state]
   ?:  =(~ takes)
     ?:  =(~ owed)
       ::  one line per EVENT, not per batch: every poke, request, sign and
@@ -2418,7 +2493,7 @@
 ++  validate-vase
   |=  [vale=$-(* vase) noun=*]
   ^-  (each vase tang)
-  (mule |.((vale noun)))
+  (~(mule vi %.n) |.((vale noun)))
 ::  Find the code nexus governing a given path.
 ::  Walks up ancestors, checking if any immediate child is in the code map.
 ::  Code namespace governance
@@ -2571,7 +2646,7 @@
   |=  [pax=path =bars:tarball]
   ^-  tube:clay
   =/  via-grow=(each tube:clay tang)
-    (mule |.((grow:(get-marc pax a.bars) b.bars)))
+    (~(mule vi %.n) |.((grow:(get-marc pax a.bars) b.bars)))
   ?:  ?=(%& -.via-grow)  p.via-grow
   (grab:(get-marc pax b.bars) a.bars)
 ::  Validate file content via compiled marc
@@ -2596,14 +2671,14 @@
     ::  arm computations so a bad artifact reads as a validation error
     ::  carrying the real trace instead.
     =/  vale-gate=(each $-(* vase) tang)
-      (mule |.(vale:p.marc-res))
+      (~(mule vi %.n) |.(vale:p.marc-res))
     ?:  ?=(%| -.vale-gate)
       |+[leaf+"validate-noun: vale build for %{(trip nam)} crashed at {(spud pax)}" p.vale-gate]
     =/  val-res=(each vase tang)
       (validate-vase p.vale-gate noun)
     ?:  ?=(%| -.val-res)  val-res
     =/  typ=(each type tang)
-      (mule |.(type:p.marc-res))
+      (~(mule vi %.n) |.(type:p.marc-res))
     ?:  ?=(%| -.typ)
       |+[leaf+"validate-noun: type build for %{(trip nam)} crashed at {(spud pax)}" p.typ]
     &+[p.typ noun]
@@ -2673,7 +2748,7 @@
 ::  rather than handed a boom indistinguishable from bad data.
 ::
 ++  peek-grub
-  |=  =jobe:nexus
+  |=  [at=path =jobe:nexus]
   ^-  (unit sang:tarball)
   =/  jot  (~(get by jects.silo) jobe)
   ?~  jot  ~
@@ -2681,20 +2756,18 @@
   ?.  ?=(%leaf -.jt)  ~
   =/  raw  (~(get si:nexus silo) lobe.leaf.jt)
   ?~  raw  ~
-  =/  =blot:tarball  blot.mark.leaf.jt
-  =/  ckey=@uv  ckey.mark.leaf.jt
+  =/  =blot:tarball  blot.leaf.jt
+  ::  resolve the mark fresh from the current build at this position; the
+  ::  ckey and namespace are derived here, never read off the leaf
+  =/  res  (resolve-built at %mar blot)
+  ?~  res
+    `[blot %| [~[leaf+"peek-grub: mark not resolvable {<blot>} from {(spud at)}"] u.raw]]
+  =/  ckey=@uv  ckey.u.res
   =/  hit  (vale-hit lobe.leaf.jt ckey)
-  =/  entry=(unit [refs=@ud =built:nexus])  (~(get by bins) ckey)
-  =?  entry  ?=(~ entry)
-    =/  res  (resolve-built ns.mark.leaf.jt %mar blot)
-    ?~  res  ~
-    (~(get by bins) ckey.u.res)
-  ?~  entry
-    `[blot %| [~[leaf+"peek-grub: mark not in bins {<blot>} ckey={<ckey>}"] u.raw]]
-  ?.  ?=(%vase -.built.u.entry)
-    `[blot %| [~[leaf+"peek-grub: bins entry not a vase {<blot>} ckey={<ckey>}"] u.raw]]
+  ?.  ?=(%vase -.built.u.res)
+    `[blot %| [~[leaf+"peek-grub: mark not a vase {<blot>} ckey={<ckey>}"] u.raw]]
   =/  marc-res=(each marc:tarball tang)
-    (mule |.(!<(marc:tarball vase.built.u.entry)))
+    (mule |.(!<(marc:tarball vase.built.u.res)))
   ?:  ?=(%| -.marc-res)
     `[blot %| [(weld ~[leaf+"peek-grub: marc extraction failed {<blot>}"] p.marc-res) u.raw]]
   ?^  hit
@@ -2703,27 +2776,26 @@
     `[blot %& type:p.marc-res u.raw]
   ::  Cache miss: validate via marc
   =/  val-res=(each vase tang)
-    (mule |.((vale:p.marc-res u.raw)))
+    (~(mule vi %.n) |.((vale:p.marc-res u.raw)))
   ?:  ?=(%| -.val-res)  `[blot %| [p.val-res u.raw]]
   `[blot %& p.val-res]
 ::  Peek a ball subtree by ject-lobe.  If the lobe is a tree ject,
 ::  recurse into fil (leaf children) and dir (tree children).
 ::
 ++  peek-ball
-  |=  =jobe:nexus
+  |=  [at=path =jobe:nexus]
   ^-  ball:tarball
   =/  jot  (~(get by jects.silo) jobe)
   ?~  jot  *ball:tarball
   =/  jt=ject:nexus  ject.u.jot
   ?.  ?=(%tree -.jt)  *ball:tarball
-  =/  nek=(unit neck:tarball)
-    (bind nek.tree.jt |=([=neck:tarball *] neck))
+  =/  nek=(unit neck:tarball)  nek.tree.jt
   =/  contents=(map @ta [=sang:tarball gain=? bang=(unit tang)])
     %-  ~(gas by *(map @ta [=sang:tarball gain=? bang=(unit tang)]))
     %+  murn  ~(tap by fil.tree.jt)
     |=  [name=@ta =jobe:nexus]
     ^-  (unit [@ta [=sang:tarball gain=? bang=(unit tang)]])
-    =/  got  (peek-grub jobe)
+    =/  got  (peek-grub at jobe)
     ?~  got  ~
     =/  leaf-jot  (~(get by jects.silo) jobe)
     =/  leaf-gain=?
@@ -2750,7 +2822,7 @@
     %+  turn  ~(tap by dir.tree.jt)
     |=  [name=@ta =jobe:nexus weir=(unit weir:tarball)]
     ^-  [@ta ball:tarball]
-    =/  child=ball:tarball  (peek-ball jobe)
+    =/  child=ball:tarball  (peek-ball (snoc `path`at name) jobe)
     =/  child-fil=lump:tarball  (fall fil.child [~ ~ %.n ~ ~])
     [name child(fil `child-fil(weir weir))]
   [`lump sub-dirs]
@@ -2763,8 +2835,7 @@
   ?~  jot  *bole:tarball
   =/  jt=ject:nexus  ject.u.jot
   ?.  ?=(%tree -.jt)  *bole:tarball
-  =/  nek=(unit neck:tarball)
-    (bind nek.tree.jt |=([=neck:tarball *] neck))
+  =/  nek=(unit neck:tarball)  nek.tree.jt
   =/  contents=(map @ta [=bask:tarball gain=?])
     %-  ~(gas by *(map @ta [=bask:tarball gain=?]))
     %+  murn  ~(tap by fil.tree.jt)
@@ -2775,7 +2846,7 @@
     ?.  ?=(%leaf -.ject.u.leaf-jot)  ~
     =/  raw  (~(get si:nexus silo) lobe.leaf.ject.u.leaf-jot)
     ?~  raw  ~
-    =/  =blot:tarball  blot.mark.leaf.ject.u.leaf-jot
+    =/  =blot:tarball  blot.leaf.ject.u.leaf-jot
     =/  leaf-gain=?  gain.leaf.ject.u.leaf-jot
     `[name [blot u.raw] leaf-gain]
   =/  weir=(unit weir:nexus)  ~
@@ -2797,26 +2868,27 @@
   =/  got=(unit [key=cass:clay val=entry:hist:nexus])
     (ram:hon:hist:nexus fold.u.node)
   ?~  got  *bole:tarball
+  ::  a culled directory is gone, however much of it born still holds
+  ?:  (~(gone-fold pk:nexus peak) fold key.u.got)  *bole:tarball
   =/  =pace:hist:nexus  pace.val.u.got
   (peek-bole lobe.pace)
 ::  Shallow peek: resolve files at this level, subdirs as empty balls.
 ::  No recursion — O(files at this level) instead of O(all files).
 ::
 ++  peek-ball-shallow
-  |=  =jobe:nexus
+  |=  [at=path =jobe:nexus]
   ^-  ball:tarball
   =/  jot  (~(get by jects.silo) jobe)
   ?~  jot  *ball:tarball
   =/  jt=ject:nexus  ject.u.jot
   ?.  ?=(%tree -.jt)  *ball:tarball
-  =/  nek=(unit neck:tarball)
-    (bind nek.tree.jt |=([=neck:tarball *] neck))
+  =/  nek=(unit neck:tarball)  nek.tree.jt
   =/  contents=(map @ta [=sang:tarball gain=? bang=(unit tang)])
     %-  ~(gas by *(map @ta [=sang:tarball gain=? bang=(unit tang)]))
     %+  murn  ~(tap by fil.tree.jt)
     |=  [name=@ta =jobe:nexus]
     ^-  (unit [@ta [=sang:tarball gain=? bang=(unit tang)]])
-    =/  got  (peek-grub jobe)
+    =/  got  (peek-grub at jobe)
     ?~  got  ~
     =/  leaf-jot  (~(get by jects.silo) jobe)
     =/  leaf-gain=?
@@ -2865,9 +2937,14 @@
   ::  a culled path is gone, however much of it born still holds
   !(~(gone-file pk:nexus peak) rail key.u.got)
 ::
-++  peek-grub-now
+::  +lobe-now: the lobe of the grub at a rail, now — without fetching
+::  what it names. A lobe IS the content, hashed, so it changes when and
+::  only when the bytes do: it answers "which version of this is here"
+::  for a reader that may already hold that version.
+::
+++  lobe-now
   |=  =rail:tarball
-  ^-  (unit sang:tarball)
+  ^-  (unit jobe:nexus)
   =/  node=(unit [fold=hist:nexus file=(map @ta hist:nexus)])
     (~(get of born) path.rail)
   ?~  node  ~
@@ -2881,7 +2958,14 @@
   ::  as its content now it made the cull never take for a reader
   ?:  (~(gone-file pk:nexus peak) rail key.u.got)  ~
   =/  =pace:hist:nexus  pace.val.u.got
-  (peek-grub lobe.pace)
+  `lobe.pace
+::
+++  peek-grub-now
+  |=  =rail:tarball
+  ^-  (unit sang:tarball)
+  =/  lob=(unit jobe:nexus)  (lobe-now rail)
+  ?~  lob  ~
+  (peek-grub path.rail u.lob)
 ::  Peek the current ball at a fold (born lookup + peek-ball).
 ::
 ++  peek-ball-now
@@ -2893,8 +2977,10 @@
   =/  got=(unit [key=cass:clay val=entry:hist:nexus])
     (ram:hon:hist:nexus fold.u.node)
   ?~  got  *ball:tarball
+  ::  a culled directory is gone, however much of it born still holds
+  ?:  (~(gone-fold pk:nexus peak) fold key.u.got)  *ball:tarball
   =/  =pace:hist:nexus  pace.val.u.got
-  (peek-ball lobe.pace)
+  (peek-ball fold lobe.pace)
 ::  Look up a directory's weir from its parent's tree ject.
 ::
 ++  get-weir-for
@@ -2929,11 +3015,13 @@
   =/  got=(unit [key=cass:clay val=entry:hist:nexus])
     (ram:hon:hist:nexus fold.u.node)
   ?~  got  ~
+  ::  a culled directory is gone, however much of it born still holds
+  ?:  (~(gone-fold pk:nexus peak) fold key.u.got)  ~
   =/  =pace:hist:nexus  pace.val.u.got
   =/  jot  (~(get by jects.silo) lobe.pace)
   ?~  jot  ~
   ?.  ?=(%tree -.ject.u.jot)  ~
-  (bind nek.tree.ject.u.jot |=([=neck:tarball *] neck))
+  nek.tree.ject.u.jot
 ::  Shallow peek: files at fold + subdir names, no recursion.
 ::
 ++  peek-ball-shallow-now
@@ -2945,8 +3033,10 @@
   =/  got=(unit [key=cass:clay val=entry:hist:nexus])
     (ram:hon:hist:nexus fold.u.node)
   ?~  got  *ball:tarball
+  ::  a culled directory is gone, however much of it born still holds
+  ?:  (~(gone-fold pk:nexus peak) fold key.u.got)  *ball:tarball
   =/  =pace:hist:nexus  pace.val.u.got
-  (peek-ball-shallow lobe.pace)
+  (peek-ball-shallow fold lobe.pace)
 ::  List file names at a directory (from born).
 ::
 ++  lis-born
@@ -3428,6 +3518,12 @@
       %file  this(silo (~(drop-ject si:nexus silo) lobe.cite.u.in))
       %ball  this(silo (~(drop-ject si:nexus silo) lobe.cite.u.in))
     ==
+      %news
+    ?~  read.u.in  this
+    ?+  -.u.read.u.in  this
+      %file  this(silo (~(drop-ject si:nexus silo) lobe.u.read.u.in))
+      %ball  this(silo (~(drop-ject si:nexus silo) lobe.u.read.u.in))
+    ==
       %peep
     ?.  ?=(%& -.res.u.in)  this
     =-  this(silo -)
@@ -3509,12 +3605,19 @@
   |=  dest=fold:tarball
   ^+  this
   =/  sub-ball  (peek-ball-now dest)
-  ?~  fil.sub-ball  ~|("no nexus at destination" !!)
-  ?~  neck.u.fil.sub-ball  ~|("no nexus at destination" !!)
-  ?:  =([/ %code] u.neck.u.fil.sub-ball)
+  =/  nek=(unit neck:tarball)
+    ?~(fil.sub-ball ~ neck.u.fil.sub-ball)
+  ::  nothing to reload. A caller reaches a nexus by a path it recorded,
+  ::  and a deleted app outlives the record, so this is the ordinary way
+  ::  a stale path arrives -- not an error of the asking fiber, which is
+  ::  where the crash landed: a failed %load travels back to its sender.
+  ?~  nek
+    ~&  >>  "reload-nexus: no nexus at {(spud dest)}"
+    this
+  ?:  =([/ %code] u.nek)
     (build-code dest ~)
   =/  nex=(each nexus:nexus tang)
-    (build-nexus dest u.neck.u.fil.sub-ball)
+    (build-nexus dest u.nek)
   ?:  ?=(%| -.nex)
     ~&  >>  "reload-nexus: build error at {(spud dest)}"
     (bang-nexus dest p.nex)
@@ -3539,7 +3642,7 @@
   =.  this  (clear-bangs-under dest)
   ::  Run on-load (may crash)
   =/  load-res=(each bole:tarball tang)
-    (mule |.((on-load:nex sub-ball)))
+    (~(mule vi %.n) |.((on-load:nex sub-ball)))
   ?:  ?=(%| -.load-res)
     (bang-nexus dest p.load-res)
   =/  upd-bole=bole:tarball  p.load-res
@@ -3665,7 +3768,7 @@
     =/  =blot:tarball  p.bask.i.files
     =/  rel=rail:tarball  (relativize-rail:tarball nxp file-rail)
     =/  spool-res=(each spool:fiber:nexus tang)
-      (mule |.((on-file:nxc rel blot)))
+      (~(mule vi %.n) |.((on-file:nxc rel blot)))
     =.  this  ?^((get-born file-rail) this (init-born file-rail))
     =.  this  (spawn-proc-with file-rail ~ spool-res)
     $(files t.files)
@@ -3809,34 +3912,13 @@
   =?  this  (lien ~(tap in changed) usergroups-lane)  recompute-all-weirs
   ::  If the upki file changed, give udiffs to gall subscribers
   =.  this  (maybe-give-jael changed)
-  ::  For each watched lane, find subscribers and send news
-  =/  watched=(list [target=lane:tarball watchers=(map rail:tarball [=wire blot=(unit blot:tarball)])])
-    tap-fwd
+  ::  Only the watchers on the changed paths are told: walk fwd.subs
+  ::  down each changed lane instead of listing every watcher
+  =/  reached=(list [target=lane:tarball watchers=subscribers:nexus relevant=(set lane:tarball)])
+    ~(tap by (reach-fwd:nexus fwd.subs changed))
   |-
-  ?~  watched  this
-  =/  [target=lane:tarball watchers=(map rail:tarball [=wire blot=(unit blot:tarball)])]  i.watched
-  ::  Find all changed lanes that are inside this target (or equal to target)
-  =/  relevant=(set lane:tarball)
-    %-  ~(gas in *(set lane:tarball))
-    %+  murn  ~(tap in changed)
-    |=  chg=lane:tarball
-    ^-  (unit lane:tarball)
-    ?-    -.target
-        ::  File target: only exact match counts
-        %&
-      ?.  &(?=(%& -.chg) =(p.chg p.target))  ~
-      `chg
-        ::  Dir target: changed lane must be under target dir
-        %|
-      ?-  -.chg
-        ::  Changed file: file's dir must be under target dir
-        %&  ?~((decap:tarball p.target path.p.chg) ~ `chg)
-        ::  Changed dir: must be under or equal to target dir
-        %|  ?~((decap:tarball p.target p.chg) ~ `chg)
-      ==
-    ==
-  ::  Skip if nothing relevant changed
-  ?:  =(~ relevant)  $(watched t.watched)
+  ?~  reached  this
+  =/  [target=lane:tarball watchers=subscribers:nexus relevant=(set lane:tarball)]  i.reached
   ::  Build wavefront for relevant lanes, relativized to target
   =/  =wave:nexus  (wave-at:nexus born target)
   ::  Send wavefront to each watcher
@@ -3870,9 +3952,16 @@
         :_  cards.acc
         [%pass /wave/[(scot %p dest)]/g1 %agent [dest %grubbery] %poke grubbery-intake+!>(resp)]
       acc
-    ::  Local watcher: deliver directly
-    (enqu-take:acc watcher ~ ~ %news wire wave)
-  $(watched t.watched)
+    ::  Local watcher: the versions, and a read of the lane at them. The
+    ::  ref is bumped per watcher, inside this fold: each queued take
+    ::  holds its own, released when that take is consumed or its queue
+    ::  is dropped.
+    =/  cit=(unit cite:nexus)  (cite-at:acc target blot)
+    ?.  ?=([~ ?(%file %ball) *] cit)
+      (enqu-take:acc watcher ~ ~ %news wire wave ~)
+    =.  silo.acc  (~(bump-ject-ref si:nexus silo.acc) lobe.u.cit)
+    (enqu-take:acc watcher ~ ~ %news wire wave cit)
+  $(reached t.reached)
 ::  Handle jael on-watch: give initial udiffs on subscription.
 ::  path=~ gives all udiffs, path=[@ ~] filters per ship.
 ::
@@ -4230,7 +4319,11 @@
       ::  Local subscribe
       =.  this  (sub-put u.dest-lane here wire.dart blot.load.dart)
       =/  =wave:nexus  (wave-at:nexus born u.dest-lane)
-      (enqu-take here ~ ~ %news wire.dart wave)
+      =/  cit=(unit cite:nexus)  (cite-at u.dest-lane blot.load.dart)
+      ?.  ?=([~ ?(%file %ball) *] cit)
+        (enqu-take here ~ ~ %news wire.dart wave ~)
+      =.  silo  (~(bump-ject-ref si:nexus silo) lobe.u.cit)
+      (enqu-take here ~ ~ %news wire.dart wave cit)
       ::
         %drop
       ::  Unsubscribe from dest
@@ -4417,6 +4510,13 @@
     =/  sub-born=born:nexus  (~(dip of born) dest)
     ?:  &(=(~ fil.sub-born) =(~ dir.sub-born))
       (enqu-take here ~ ~ %peek wire.dart [%none ~])
+    ::  a culled directory is gone, however much of it born still holds,
+    ::  and a peek of it answers %none the way a culled file's does
+    =/  dest-top=(unit cass:clay)
+      ?~  fil.sub-born  ~
+      (top:hist:nexus fold.u.fil.sub-born)
+    ?:  &(?=(^ dest-top) (~(gone-fold pk:nexus peak) dest u.dest-top))
+      (enqu-take here ~ ~ %peek wire.dart [%none ~])
     ::  Get root tree ject lobe from born fold hist:
     ::  historical if case is set, current top otherwise.
     =/  node=(unit [fold=hist:nexus file=(map @ta hist:nexus)])
@@ -4440,7 +4540,7 @@
     ::  Bump ref to keep tree alive while queued
     =.  silo  (~(bump-ject-ref si:nexus silo) u.root-lobe)
     =/  =wave:nexus  (wave-from-born:nexus sub-born)
-    (enqu-take here ~ ~ %peek wire.dart [%ball wave u.root-lobe deep.load.dart])
+    (enqu-take here ~ ~ %peek wire.dart [%ball wave u.root-lobe deep.load.dart dest])
     ::
       %&
     =/  dest=rail:tarball  p.dest-lane
@@ -4521,7 +4621,7 @@
     =/  from=blot:tarball  [/ i.t.inner]
     =/  to=blot:tarball  [/ name.dest]
     =/  tube-res=(each tube:clay tang)
-      (mule |.((grow:(get-marc (snip `path`u.nex) from) to)))
+      (~(mule vi %.n) |.((grow:(get-marc (snip `path`u.nex) from) to)))
     ?:  ?=(%| -.tube-res)
       (enqu-take here ~ ~ %code wire.dart |+|+p.tube-res)
     ::  Store tube in bins so it can be referenced by ckey
@@ -4596,8 +4696,8 @@
     ?:  ?&  =([/sys/eyre %'main.server-state'] dest)
             =([/ %eyre-action] p.sage)
         ==
-      =.  this  (handle-eyre-action here wire.dart q.sage)
-      (enqu-take here ~ ~ %pack wire.dart ~)
+      =^  err=(unit tang)  this  (handle-eyre-action here wire.dart q.sage)
+      (enqu-take here ~ ~ %pack wire.dart err)
     ?:  ?&  =([/sys/push %'main.push-state'] dest)
             =([/ %push-action] p.sage)
         ==
@@ -4665,7 +4765,7 @@
     (build-spool here)
   =/  spool-res=(each spool:fiber:nexus tang)
     ?:  ?=(%| -.spool-got)  spool-got
-    (mule |.((fall p.spool-got default-spool)))
+    (~(mule vi %.n) |.((fall p.spool-got default-spool)))
   (spawn-proc-with here prod spool-res)
 ::  Spawn a process with a pre-built spool result.
 ::  Used by spawn-all-files to avoid redundant silo lookups.
@@ -4680,7 +4780,7 @@
     ~&  >>  "spawn-proc: bang {(spud (snoc path.here name.here))} — on-file crash"
     (bang-file here p.spool-res)
   =/  proc-res=(each process:fiber:nexus tang)
-    (mule |.((p.spool-res prod)))
+    (~(mule vi %.n) |.((p.spool-res prod)))
   ?:  ?=(%| -.proc-res)
     ~&  >>  "spawn-proc: bang {(spud (snoc path.here name.here))} — spool crash"
     (bang-file here p.proc-res)
@@ -4694,7 +4794,10 @@
   =/  old-skip=(qeu take:fiber:nexus)  ?~(old ~ skip.u.old)
   =/  merged-skip=(qeu take:fiber:nexus)
     (~(gas to old-skip) ~(tap to old-next))
-  =.  this  (store-proc here [&+process ~ merged-skip])
+  ::  a restarting process takes ~ first: step one reads state or sends
+  ::  darts, it never consumes an input
+  =/  kick=(qeu take:fiber:nexus)  (~(put to *(qeu take:fiber:nexus)) [~ ~])
+  =.  this  (store-proc here [&+process kick merged-skip])
   (enqu-take here ~ ~)
 ::
 ++  default-spool
@@ -4814,6 +4917,87 @@
     [%& p.res this]
   [%| p.res]
 ::
+::  +cite-at: the cite for a read of this lane as it stands now.
+::
+::    The cold half of a read -- the lobe the content lives under -- so a
+::    queued take carries the content it names and cannot have it
+::    collected out from under it. ~ when there is nothing there to cite.
+::
+++  cite-at
+  |=  [=lane:tarball conv=(unit blot:tarball)]
+  ^-  (unit cite:nexus)
+  ?-    -.lane
+      %|
+    =/  dest=path  p.lane
+    =/  node  (~(get of born) dest)
+    ?~  node  ~
+    =/  got  (ram:hon:hist:nexus fold.u.node)
+    ?~  got  ~
+    :^  ~  %ball  (wave-from-born:nexus (~(dip of born) dest))
+    [lobe.pace.val.u.got %.y dest]
+      %&
+    =/  dest=rail:tarball  p.lane
+    =/  node  (~(get of born) path.dest)
+    ?~  node  ~
+    =/  sk=hist:nexus  (fall (~(get by file.u.node) name.dest) *hist:nexus)
+    =/  got  (ram:hon:hist:nexus sk)
+    ?~  got  ~
+    :^  ~  %file  (fall (top:hist:nexus sk) *cass:clay)
+    [lobe.pace.val.u.got conv path.dest]
+  ==
+::  +cite-to-view: the content a cite stands for, resolved from the silo.
+::
+::    A cite is the cold form of a read: a lobe and where it was read,
+::    carried through the take queue so the content it names cannot be
+::    collected before the fiber gets it. Resolving it is the same work
+::    whichever kind of take carried it, so both read it from here.
+::
+::    `cod` is the reader's own position, for resolving a mark the grub's
+::    own position does not answer.
+::
+++  cite-to-view
+  |=  [cod=path =cite:nexus]
+  ^-  view:nexus
+  ?-  -.cite
+    %none  [%none ~]
+    %miss  [%miss ~]
+    %veto  [%veto ~]
+      %file
+    =/  jot  (~(get by jects.silo) lobe.cite)
+    ?~  jot  [%none ~]
+    =/  jt=ject:nexus  ject.u.jot
+    ?.  ?=(%leaf -.jt)  [%none ~]
+    =/  got=(unit noun)  (~(get si:nexus silo) lobe.leaf.jt)
+    ?~  got  [%none ~]
+    ::  the bang rides with the grub, resolved from the ject the same
+    ::  way a ball's per-file bang is
+    =/  bang=(unit tang)
+      ?~  bang.leaf.jt  ~
+      =/  tn  (~(get si:nexus silo) u.bang.leaf.jt)
+      ?~  tn  ~
+      `!<(tang [-:!>(*tang) u.tn])
+    =/  =bask:tarball  [blot.leaf.jt u.got]
+    ::  the mark resolves from the grub's own position when it is
+    ::  found there, else from the reader's
+    =/  pos=path  (mark-position cod at.cite p.bask)
+    =/  res  (validate-known pos p.bask q.bask lobe.leaf.jt)
+    ?:  ?=(%| -.res)
+      [%file cass.cite [blot.leaf.jt %| [p.res u.got]] bang]
+    =/  =sage:tarball  p.res
+    =/  result=sang:tarball
+      ?~  conv.cite  (sage-to-sang:tarball sage)
+      ?:  =(p.sage u.conv.cite)  (sage-to-sang:tarball sage)
+      =/  =tube:clay  (get-tube pos [p.sage u.conv.cite])
+      (sage-to-sang:tarball [u.conv.cite (tube q.sage)])
+    [%file cass.cite result bang]
+      %ball
+    =/  sub-ball
+      ?:  deep.cite
+        (peek-ball at.cite lobe.cite)
+      (peek-ball-shallow at.cite lobe.cite)
+    [%ball wave.cite sub-ball]
+  ==
+::
 ++  hydrate
   |=  [cod=path in=(unit pend:fiber:nexus)]
   ^-  [(each (unit intake:fiber:nexus) tang) _this]
@@ -4830,53 +5014,23 @@
       this
     [&+`[%poke from.u.in [p.bask.u.in p.validated]] this]
       %peek
-    ::  cite → view: resolve lobe from silo, wrap with type
-    =/  =cite:nexus  cite.u.in
-    =/  =view:nexus
-      ?-  -.cite
-        %none  [%none ~]
-        %miss  [%miss ~]
-        %veto  [%veto ~]
-          %file
-        =/  jot  (~(get by jects.silo) lobe.cite)
-        ?~  jot  [%none ~]
-        =/  jt=ject:nexus  ject.u.jot
-        ?.  ?=(%leaf -.jt)  [%none ~]
-        =/  got=(unit noun)  (~(get si:nexus silo) lobe.leaf.jt)
-        ?~  got  [%none ~]
-        ::  the bang rides with the grub, resolved from the ject the same
-        ::  way a ball's per-file bang is
-        =/  bang=(unit tang)
-          ?~  bang.leaf.jt  ~
-          =/  tn  (~(get si:nexus silo) u.bang.leaf.jt)
-          ?~  tn  ~
-          `!<(tang [-:!>(*tang) u.tn])
-        =/  =bask:tarball  [blot.mark.leaf.jt u.got]
-        ::  the mark resolves from the grub's own position when it is
-        ::  found there, else from the reader's
-        =/  pos=path  (mark-position cod at.cite p.bask)
-        =/  res  (validate-known pos p.bask q.bask lobe.leaf.jt)
-        ?:  ?=(%| -.res)
-          [%file cass.cite [blot.mark.leaf.jt %| [p.res u.got]] bang]
-        =/  =sage:tarball  p.res
-        =/  result=sang:tarball
-          ?~  conv.cite  (sage-to-sang:tarball sage)
-          ?:  =(p.sage u.conv.cite)  (sage-to-sang:tarball sage)
-          =/  =tube:clay  (get-tube pos [p.sage u.conv.cite])
-          (sage-to-sang:tarball [u.conv.cite (tube q.sage)])
-        [%file cass.cite result bang]
-          %ball
-        =/  sub-ball
-          ?:  deep.cite
-            (peek-ball lobe.cite)
-          (peek-ball-shallow lobe.cite)
-        [%ball wave.cite sub-ball]
-      ==
     ::  The cite's ref is released by the eval loop when THIS take is
     ::  CONSUMED (+drop-pend-refs), not here. A skipped take is hydrated
     ::  again on every re-offer; dropping per read over-drops the jobe and
     ::  deletes a live grub's shared, content-addressed leaf. See #80.
-    [&+`[%peek wire.u.in view] this]
+    [&+`[%peek wire.u.in (cite-to-view cod cite.u.in)] this]
+      %news
+    ::  a subscription update carries the versions that changed and, when
+    ::  the lane is ours, a read of it -- resolved through the same cite a
+    ::  peek uses. A wave pushed by another ship has no content here: the
+    ::  watcher peeks that ship for it. The ref is released on consume
+    ::  with the peek's, below.
+    :_  this
+    :-  %&
+    :+  ~  %news
+    :+  wire.u.in  wave.u.in
+    ?~  read.u.in  ~
+    `(cite-to-view cod u.read.u.in)
       %peep
     ::  Resolve lobes to sages
     ?:  ?=(%| -.res.u.in)
@@ -4891,7 +5045,7 @@
       ?.  ?=(%leaf -.jt)  ~
       =/  got=(unit noun)  (~(get si:nexus silo) lobe.leaf.jt)
       ?~  got  ~
-      =/  res  (validate-known cod blot.mark.leaf.jt u.got lobe.leaf.jt)
+      =/  res  (validate-known cod blot.leaf.jt u.got lobe.leaf.jt)
       ?:  ?=(%| -.res)  ~
       `[cas p.res]
     ::  Refs released on consume (+drop-pend-refs), not per read: see the
@@ -4958,7 +5112,7 @@
     =/  hot-in=(unit intake:fiber:nexus)  p.hydrated
     =/  res=(each output tang)
       ?>  ?=(%& -.process.proc)
-      (mule |.((p.process.proc state hot-in)))
+      (~(mule vi %.n) |.((p.process.proc state hot-in)))
     ?:  ?=(%| -.res)
       =/  =tang  [leaf+"crash" p.res]
       %-  (slog ~[leaf+"%fiber-crash {(spud (snoc path.here name.here))} in={<in-tag=?~(in.take ~ `-.u.in.take)>}"])
@@ -5168,9 +5322,11 @@
       =/  fold-cas=(unit cass:clay)
         (top:hist:nexus fold.u.fil.existing)
       ?~  fold-cas  $(force %.y)
-      ::  a directory that is gone has no versions at all -- tested
-      ::  by the line above. There is no "latest version is empty"
-      ::  any more: a version always references content.
+      ::  a culled directory is gone, however much of it born still
+      ::  holds: retention keeps a gained path's record past its death,
+      ::  so born's top is not the question. The make lands as the next
+      ::  version of the history already recorded here.
+      ?:  (~(gone-fold pk:nexus peak) dest-path u.fold-cas)  $(force %.y)
       ~|("make failed: directory {(spud dest-path)} already exists" !!)
     ::  reload=%.y: a recompile reloads the directories it governs, always.
     ::  The walk below covers only the MADE subtree, and a namespace's
@@ -5221,6 +5377,9 @@
       =/  latest=(unit [key=cass:clay val=entry:hist:nexus])
         (ram:hon:hist:nexus u.sk)
       ?~  latest  $(force %.y)
+      ::  a culled file is gone, however much of it born still holds.
+      ::  Same as the directory above: born's top outlives a death.
+      ?:  (~(gone-file pk:nexus peak) dest-rail key.u.latest)  $(force %.y)
       ~|("make failed: file {(spud (snoc path.dest-rail name.dest-rail))} already exists" !!)
     ::  Convert mark if blot override is set
     =/  =bask:tarball
@@ -5239,7 +5398,7 @@
       =/  to=tape  (spud (rail-to-path:tarball u.blot.p.make))
       =/  what=tape  (spud (snoc path.dest-rail name.dest-rail))
       =/  conv=(each vase tang)
-        (mule |.(((get-tube path.dest-rail [p.bask.p.make u.blot.p.make]) p.src)))
+        (~(mule vi %.n) |.(((get-tube path.dest-rail [p.bask.p.make u.blot.p.make]) p.src)))
       ?:  ?=(%| -.conv)
         ~|("make: no conversion from {from} to {to} for {what}" (mean p.conv))
       =/  chk=(each vase tang)  (validate-noun path.dest-rail u.blot.p.make q.p.conv)
@@ -5277,6 +5436,7 @@
     ::  Remove from pool
     =.  pool  (~(lop of pool) dest-path)
     =.  this  (drop-bindings-of dest)
+    =.  this  (drop-pages-of dest)
     (load-ball-changes dest-path *bole:tarball %.y)
     ::
       %&
@@ -5286,6 +5446,7 @@
     ::  Nack queued pokes for this file
     =.  this  (nack-pool dest-path (~(dip of pool) dest-path) ~[leaf+"culled"])
     =.  this  (drop-bindings-of dest)
+    =.  this  (drop-pages-of dest)
     ::  Bump and remove from pool and ball
     (delete path.dest-rail name.dest-rail)
   ==
@@ -5382,7 +5543,7 @@
     ?~  jot  ~
     =/  jt=ject:nexus  ject.u.jot
     ?.  ?=(%tree -.jt)  ~
-    (bind nek.tree.jt |=([=neck:tarball *] neck))
+    nek.tree.jt
   $(remaining ancestor, pant [[dir neck] pant])
 ::
 ::  Sandboxing / weir filtering
@@ -5508,6 +5669,8 @@
   =/  got=(unit [key=cass:clay val=entry:hist:nexus])
     (ram:hon:hist:nexus fold.u.node)
   ?~  got  [~ ~]
+  ::  a culled directory is gone, however much of it born still holds
+  ?:  (~(gone-fold pk:nexus peak) dir key.u.got)  [~ ~]
   =/  =pace:hist:nexus  pace.val.u.got
   =/  jot  (~(get by jects.silo) lobe.pace)
   ?~  jot  [~ ~]
@@ -5666,32 +5829,39 @@
   |=  [here=rail:tarball =bask:tarball gain=? cas=(unit cass:clay)]
   ^+  this
   =/  sok=hist:nexus  (fall (get-born here) *hist:nexus)
+  =/  top=(unit cass:clay)  (top:hist:nexus sok)
   =/  mark=(unit cass:clay)  (~(get-file pk:nexus peak) here)
-  ::  the live top. A DEAD rail has none, though it may keep a gained
-  ::  record: read as live, a remake with its last content was skipped
-  ::  as unchanged, and the path stayed dead
-  =/  top=(unit cass:clay)
-    =/  t=(unit cass:clay)  (top:hist:nexus sok)
-    ?~  t  ~
-    ?:  (~(gone-file pk:nexus peak) here u.t)  ~
-    t
-  ::  the version replaced. With no live top that is the death, or
-  ::  nothing for a rail never written: above every version in the hist
-  ::  either way, so both of si:record's lookups miss
-  =/  file-cass=cass:clay  (fall top (fall mark [0 now.bowl]))
-  ::  provided cass, else next from the top -- and for the FIRST version
-  ::  of a life at this rail, above its peak, so [rail cass] never
-  ::  rebinds
+  ::  peak is the high-water mark. A rail whose peak stands above born's
+  ::  top holds NOTHING now, however much of it born still remembers.
+  =/  dead=?  ?&(?=(^ top) (~(gone-file pk:nexus peak) here u.top))
+  ::  a rail with no versions yet -- or one that is gone -- has nothing
+  ::  to be replaced: both of si:record's lookups miss, so any cass does.
+  ::  Without the gone case a create is deduped against the leaf the cull
+  ::  left behind, writes nothing, and the rail can never come back.
+  =/  file-cass=cass:clay  ?:(|(?=(~ top) dead) [0 now.bowl] u.top)
+  ::  provided cass, else the next above the HIGH-WATER MARK -- the
+  ::  greater of born's top and peak -- so a new version always rises
+  ::  past any death and [rail cass] never rebinds
   =/  new-cass=cass:clay
     ?^  cas  u.cas
-    ?^  top  (~(next-cass bo:nexus now.bowl born) u.top)
-    ?~(mark [0 now.bowl] (~(next-cass bo:nexus now.bowl born) u.mark))
+    =/  high=(unit cass:clay)
+      ?~  top  mark
+      ?~  mark  top
+      ?:((gth ud.u.mark ud.u.top) mark top)
+    ?~(high [0 now.bowl] (~(next-cass bo:nexus now.bowl born) u.high))
   =/  resolved  (resolve-built path.here %mar p.bask)
   =/  marc-ckey=@uv   ?~(resolved 0v0 ckey.u.resolved)
   =/  marc-ns=path     ?~(resolved / namespace.u.resolved)
   =/  raw=*  q.bask
-  ::  the leaf at the current top, for the vale cache below
-  =/  prev-leaf=(unit leaf:nexus)  ?~(top ~ (hist-leaf sok u.top))
+  ::  the leaf at the current top, for the vale cache below -- the LIVE
+  ::  one. A culled path is gone however much of it born still holds, so
+  ::  its top leaf is not what is here now: deduping a write against it
+  ::  compares new content to a corpse, finds them equal, writes nothing,
+  ::  and the path stays dead however many times it is created.
+  =/  prev-leaf=(unit leaf:nexus)
+    ?~  top  ~
+    ?:  (~(gone-file pk:nexus peak) here u.top)  ~
+    (hist-leaf sok u.top)
   ::  A version is filled once. A caller naming a cass that already holds
   ::  a leaf may only re-record the SAME thing — content, blot, marc, ns
   ::  and gain, the five si:record dedupes on — in which case nothing is
@@ -5704,9 +5874,7 @@
           =(u.cas file-cass)
           ?=(^ prev-leaf)
           ?|  !=((~(hash si:nexus silo) raw) lobe.u.prev-leaf)
-              !=(p.bask blot.mark.u.prev-leaf)
-              !=(marc-ckey ckey.mark.u.prev-leaf)
-              !=(marc-ns ns.mark.u.prev-leaf)
+              !=(p.bask blot.u.prev-leaf)
               !=(gain gain.u.prev-leaf)
           ==
       ==
@@ -5728,7 +5896,7 @@
     ~&  >>  "record: marc stale for {(spud path.p.bask)}/{(trip name.p.bask)}"
     this
   =/  res=(each vase tang)
-    (mule |.((vale:p.marc-res raw)))
+    (~(mule vi %.n) |.((vale:p.marc-res raw)))
   (vale-put nobe marc-ckey ?:(?=(%& -.res) ~ `p.res))
 ::  Sync a bole into the namespace.  One function for make, reload, and
 ::  cull (cull = empty bole).  Bottom-up walk: children settle before
@@ -5931,15 +6099,11 @@
   =/  settled-born=born:nexus  (~(dip of born) here)
   =/  settled-node=[fold=hist:nexus file=(map @ta hist:nexus)]
     (fall fil.settled-born default-node:boo)
-  ::  Neck from bole
-  =/  nek=(unit [neck:tarball @uv ns=path])
+  ::  Neck from bole. The governing build and namespace are derived at
+  ::  read, not stored, so the neck carries through as-is.
+  =/  nek=(unit neck:tarball)
     ?~  fil.bol  ~
-    ?~  neck.u.fil.bol  ~
-    =/  =neck:tarball  u.neck.u.fil.bol
-    ::  the nexus that governs here, by the ordinary resolution
-    =/  res  (resolve-built here %nex neck)
-    ?~  res  `[neck 0v0 /]
-    `[neck ckey.u.res namespace.u.res]
+    neck.u.fil.bol
   ::  File lobes from born, the dead ones left out
   =/  fil=(map @ta jobe:nexus)
     %-  ~(rep by file.settled-node)
@@ -5988,15 +6152,40 @@
   ::  total desk content, so no loom size is enough.
   ::
   ::  Nothing needs a mirror to exist at on-load. /code comes from +sync-gub,
-  ::  which scries the grubbery desk directly, not from this mirror. The only
-  ::  reader is the shell's docket tiles, and it skips %grubbery, %base and
-  ::  %kids. A desk arrives when something asks for it -- the shell when it
-  ::  builds its tile store, or +mount-to-grubbery by hand -- and the clay
-  ::  subscription +sync-clay-desk leaves behind keeps it current from then on.
+  ::  which scries the grubbery desk directly, and the shell's launcher reads
+  ::  each desk's docket straight from clay. A desk arrives here only when
+  ::  someone mounts it with +mount-to-grubbery, and the clay subscription
+  ::  +sync-clay-desk leaves behind keeps it current from then on.
   =.  this  (ensure-dir /sys/clay/desks)
   =/  known=(set desk)  (silt (lss-born /sys/clay/desks))
   =/  clay-rail=rail:tarball  [/sys/clay %'main.clay-state']
   (save-file clay-rail [[/ %clay-state] [%0 known]])
+::
+::  +ensure-clay-watch: the desk subscriptions this agent must hold.
+::  %grubbery always — its commits are what /code is made of — plus every
+::  desk already mirrored under /sys/clay/desks, which is the set someone
+::  asked for. A %warp on the same wire REPLACES the one before it, so
+::  this is idempotent: run it and the watch is live whether or not it
+::  already was.
+::
+::  It has to be STATED, not inherited. The live subscription is a %next,
+::  one shot, renewed by +on-clay-writ when the writ arrives. Miss one —
+::  an event that failed, a pier restored from an older snapshot, an agent
+::  that came up without it — and nothing renews it ever again. The desk
+::  still mounts, |commit still reports the commit, and /code sits frozen
+::  at the last sync with no error anywhere. ~bud spent a night in that
+::  state (2026-11-17); hence an invariant re-stated at every cold start.
+::
+++  ensure-clay-watch
+  ^+  this
+  =/  known=(set desk)  (silt (lss-born /sys/clay/desks))
+  =/  all=(list desk)  ~(tap in (~(put in known) %grubbery))
+  |-  ^+  this
+  ?~  all  this
+  =.  this
+    %-  emit-card
+    [%pass /clay-desk/[i.all] %arvo %c %warp our.bowl i.all `[%next %z da+now.bowl /]]
+  $(all t.all)
 ::
 ++  sync-clay-desk
   |=  dek=desk
@@ -6373,7 +6562,13 @@
   ^-  vale:nexus
   ?~  prev  vale
   ?:  (~(has by nouns.silo) lobe.u.prev)  vale
-  (~(del by vale) [lobe.u.prev ckey.mark.u.prev])
+  ::  evict every cached verdict for this noun, across any build key —
+  ::  the ckey is derived at read now, not stored on the leaf. Over-
+  ::  eviction is harmless: entries rebuild lazily on miss.
+  %-  ~(gas by *vale:nexus)
+  %+  skip  ~(tap by vale)
+  |=  [[n=nobe:nexus @uv] (unit tang)]
+  =(n lobe.u.prev)
 ::  The same incremental eviction for a transfer's released refs. A
 ::  transfer used to run the full +gc-vale-cache sweep, which rebuilds
 ::  the whole map, on every want, data merge and snap expiry
@@ -6385,22 +6580,23 @@
 ::
 ++  vale-keys-of
   |=  refs=lobes:nexus
-  ^-  (list [nobe:nexus @uv])
+  ^-  (list nobe:nexus)
   %+  murn  ~(tap in jects.refs)
   |=  j=jobe:nexus
-  ^-  (unit [nobe:nexus @uv])
+  ^-  (unit nobe:nexus)
   =/  got  (~(get by jects.silo) j)
   ?~  got  ~
   ?.  ?=(%leaf -.ject.u.got)  ~
-  `[lobe.leaf.ject.u.got ckey.mark.leaf.ject.u.got]
+  `lobe.leaf.ject.u.got
 ::
 ++  gc-vale-keys
-  |=  keys=(list [nobe:nexus @uv])
+  |=  nobes=(list nobe:nexus)
   ^-  vale:nexus
-  %+  roll  keys
-  |=  [k=[nobe:nexus @uv] v=_vale]
-  ?:  (~(has by nouns.silo) -.k)  v
-  (~(del by v) k)
+  =/  gone=(set nobe:nexus)  (silt nobes)
+  %-  ~(gas by *vale:nexus)
+  %+  skip  ~(tap by vale)
+  |=  [[n=nobe:nexus @uv] (unit tang)]
+  &((~(has in gone) n) !(~(has by nouns.silo) n))
 ::  Validate marks: for each changed mark in bin/mar/, build a vale gate
 ::  Walk ball under a code namespace, pruning at child code namespaces.
 ::  Returns all [fold lump] pairs governed by this code namespace —
@@ -6499,10 +6695,18 @@
     =/  top=(unit [key=cass:clay val=entry:hist:nexus])
       (ram:hon:hist:nexus sk)
     ?~  top  ~
+    ::  a culled grub is retained in born but gone to any reader; it is
+    ::  not live state to validate, and re-recording it would un-cull it
+    ?:  (~(gone-file pk:nexus peak) [fold name] key.u.top)  ~
     =/  entry  (~(get by jects.silo) lobe.pace.val.u.top)
     ?~  entry  ~
     ?.  ?=(%leaf -.ject.u.entry)  ~
-    ?.  =(cod ns.mark.leaf.ject.u.entry)  ~
+    ::  the namespace a grub resolves its mark from is derived at its
+    ::  position, not stored; keep only grubs governed by the namespace
+    ::  whose marks changed
+    =/  res  (resolve-built fold %mar blot.leaf.ject.u.entry)
+    ?~  res  ~
+    ?.  =(cod namespace.u.res)  ~
     `[[fold name] lobe.pace.val.u.top leaf.ject.u.entry]
   ::  Process each changed mark
   =/  remaining=_changed  changed
@@ -6518,7 +6722,7 @@
   =/  grubs=(list [=rail:tarball lob=jobe:nexus =leaf:nexus])
     %+  skim  all-grubs
     |=  [=rail:tarball lob=jobe:nexus =leaf:nexus]
-    =(blot blot.mark.leaf)
+    =(blot blot.leaf)
   ?~  grubs  $(remaining t.remaining)
   ::  Get marc, or skip if mark failed to compile
   =/  marc-res=(each marc:tarball tang)
@@ -6546,7 +6750,7 @@
     =?  this  ?=(~ hit)
       (vale-put lob ckey ?:(?=(%& -.res) ~ `p.res))
     ?:  ?=(%& -.res)
-      =.  this  (save-file rail [blot.mark.leaf noun])
+      =.  this  (save-file rail [blot.leaf noun])
       =.  n-ok  +(n-ok)
       $(grubs t.grubs)
     ~&  >>  "validate-marks: boom {(spud (snoc path.rail name.rail))}"
@@ -6581,25 +6785,20 @@
     ~?  dbg  "revalidate-all: done — {<n-ok>} ok, {<n-boom>} boom, {<n-skip>} skip"
     this
   =/  [=rail:tarball lob=jobe:nexus =leaf:nexus]  i.all-grubs
-  =/  nam=@tas  (rail-to-arm:tarball blot.mark.leaf)
+  =/  nam=@tas  (rail-to-arm:tarball blot.leaf)
   ?:  ?=(?(%hoon %tang %mime %kelvin) nam)
     $(all-grubs t.all-grubs, n-skip +(n-skip))
-  =/  cod=path  ns.mark.leaf
-  =/  mark-ckey=(unit @uv)
-    =/  cod-lode=(unit lode:nexus)  (~(get by code) cod)
-    ?~  cod-lode  ~
-    (~(get by keys.u.cod-lode) (source-rail:tarball %mar blot.mark.leaf))
-  ?~  mark-ckey
-    ~&  >>  "revalidate-all: no ckey for {(spud (snoc path.blot.mark.leaf name.blot.mark.leaf))}"
+  ::  resolve the mark fresh from the current build at this position; the
+  ::  ckey and namespace are derived here, never read off the leaf
+  =/  res-built  (resolve-built path.rail %mar blot.leaf)
+  ?~  res-built
+    ~&  >>  "revalidate-all: mark not resolvable for {(trip nam)}"
     $(all-grubs t.all-grubs, n-skip +(n-skip))
-  =/  bin-entry=(unit [refs=@ud =built:nexus])  (~(get by bins) u.mark-ckey)
-  ?~  bin-entry
-    ~&  >>  "revalidate-all: no bin for {(trip nam)}"
-    $(all-grubs t.all-grubs, n-skip +(n-skip))
+  =/  mark-ckey=@uv  ckey.u.res-built
   =/  marc-res=(each marc:tarball tang)
-    ?.  ?=(%vase -.built.u.bin-entry)
+    ?.  ?=(%vase -.built.u.res-built)
       |+~[leaf+"revalidate-all: {(trip nam)} not a vase"]
-    (mule |.(!<(marc:tarball vase.built.u.bin-entry)))
+    (mule |.(!<(marc:tarball vase.built.u.res-built)))
   ?:  ?=(%| -.marc-res)
     ~&  >>  "revalidate-all: marc failed for {(trip nam)}"
     $(all-grubs t.all-grubs, n-skip +(n-skip))
@@ -6607,13 +6806,13 @@
   =/  res=(each vase tang)
     =/  val  (validate-vase vale:p.marc-res noun)
     ?:(?=(%| -.val) val &+[type:p.marc-res noun])
-  =.  this  (vale-put lob u.mark-ckey ?:(?=(%& -.res) ~ `p.res))
+  =.  this  (vale-put lob mark-ckey ?:(?=(%& -.res) ~ `p.res))
   ?:  ?=(%& -.res)
-    =.  this  (save-file rail [blot.mark.leaf noun])
+    =.  this  (save-file rail [blot.leaf noun])
     $(all-grubs t.all-grubs, n-ok +(n-ok))
   ~&  >>  "revalidate-all: boom {(spud (snoc path.rail name.rail))}"
   %-  (slog p.res)
-  =.  this  (save-file rail [blot.mark.leaf noun])
+  =.  this  (save-file rail [blot.leaf noun])
   $(all-grubs t.all-grubs, n-boom +(n-boom))
 ::  Reload nexuses: for each changed nexus in bin/nex/, find all
 ::  directories using that neck, run on-load with the new code, and
@@ -6647,8 +6846,12 @@
     ?~  entry  ~
     ?.  ?=(%tree -.ject.u.entry)  ~
     ?~  nek.tree.ject.u.entry  ~
-    ?.  =(cod ns.u.nek.tree.ject.u.entry)  ~
-    ?.  =(neck neck.u.nek.tree.ject.u.entry)  ~
+    ?.  =(neck u.nek.tree.ject.u.entry)  ~
+    ::  the namespace this nexus builds from is derived at its position,
+    ::  not stored; keep only dirs governed by the namespace that changed
+    =/  res  (resolve-built pax %nex u.nek.tree.ject.u.entry)
+    ?~  res  ~
+    ?.  =(cod namespace.u.res)  ~
     `pax
   ?~  dirs  $(remaining t.remaining)
   ::  Run on-load and apply results for each directory
@@ -6707,7 +6910,7 @@
 ::    and, under /nex, validate it as a nexus — a failure that bangs the
 ::    host nexus for a file it never executes. So everything under a
 ::    bundle directory is stored as mime, untouched. (tool-bundle,
-::    docs-bundle, itinerary-bundle, forge/tool-bundle.)
+::    notifications-bundle, forge/tool-bundle.)
 ::
 ::  +is-bundle-dir: the bundle convention — a directory segment that is
 ::  bundle or ends in -bundle
@@ -7482,7 +7685,12 @@
   ::  +compute-peer-weir-from already unions every ship's weir with
   ::  /public's grant -- so it needs no position of its own, and no
   ::  usergroup carries a weir for it to stand in.
-  =.  this  (ensure-peer-ship src)
+  ::
+  ::  An unauthenticated request arrives as a fresh guest comet, so
+  ::  materializing a directory here costs three grubs and three fibers
+  ::  per request, bounded only by how many requests arrive. No
+  ::  directory means no grub representation means no access.
+  ::  =.  this  (ensure-peer-ship src)
   [(ship-sig-rail src) this]
 ::  +asker-allowed: pre-check an HTTP op so a veto becomes a 403
 ::
@@ -7659,6 +7867,12 @@
 ::  the subtree only to look at its bang, all in one event: over a big
 ::  tree that killed a production serf twice (gwbtc/grubbery#121).
 ::
+::  TODO: this disagrees with itself by scope. /bang over /apps answers 0
+::  while /bang over /apps/shell/desks/hatchery.desk answers 1, for the
+::  same banged grub (.../desk/data/test.web-test/main.sig). Either the
+::  walk stops short of a nested tree ject or a ject's bang field is not
+::  where the bang lives at depth. Find which and fix the walk.
+::
 ++  ject-bangs
   |=  [sub=path top=jobe:nexus max=@ud]
   ^-  (list [where=path kind=@tas =tang])
@@ -7733,10 +7947,11 @@
   |=  [method=@tas endpoint=@tas]
   ^-  (unit jump:nexus)
   ?+    [method endpoint]  ~
-      [%'GET' ?(%peek %keep %born %build %bang %queue %procs)]  `%peek
+      [%'GET' ?(%peek %keep %born %peak %build %bang %queue %procs)]  `%peek
       [%'POST' %poke]                `%poke
+      [%'POST' %load]                `%make
       [%'PUT' ?(%make %sand)]        `%make
-      [%'DELETE' ?(%cull %sand)]     `%make
+      [%'DELETE' ?(%cull %sand %lose)]  `%make
   ==
 ::  +api-lane: which lane does an api path address?
 ::
@@ -7763,22 +7978,25 @@
   =/  got=(unit [key=cass:clay val=entry:hist:nexus])
     (ram:hon:hist:nexus fold.u.node)
   ?~  got  %.n
-  %.y
+  ::  a culled directory is gone, however much of it born still holds
+  !(~(gone-fold pk:nexus peak) fold key.u.got)
 ::
 ++  api-lane
   |=  api-path=path
   ^-  (unit lane:tarball)
   ?~  api-path  `[%| /]
-  ?:  =('' (rear api-path))  `[%| (snip `path`api-path)]
+  ::  an empty last name is the nameless grub when one is there
   ?^  (api-grub api-path)  `[%& [(snip `path`api-path) (rear api-path)]]
+  ?:  =('' (rear api-path))  `[%| (snip `path`api-path)]
   `[%| api-path]
 ::  +ball-op-dest: which lane does this endpoint address?
 ::
 ++  ball-op-dest
   |=  [endpoint=@tas api-path=path]
   ^-  (unit lane:tarball)
-  ::  a weir is set on a directory, never on a grub
-  ?:  ?=(%sand endpoint)
+  ::  a weir is set on a directory, never on a grub; a nexus is loaded at
+  ::  its fold, likewise
+  ?:  ?=(?(%sand %load) endpoint)
     =/  bare=path
       ?:  ?&(?=(^ api-path) =('' (rear api-path)))  (snip `path`api-path)
       api-path
@@ -7859,6 +8077,19 @@
   ::  grub's field survives only so stored server-states still nest,
   ::  and a stale copy in there would only mislead a reader.
   (save-file [/sys/eyre %'main.server-state'] [[/ %server-state] st(conns ~)])
+::  +get-eyre-pages: the ledger of pages grubbery has cached in eyre
+::
+++  get-eyre-pages
+  ^-  eyre-pages:nexus
+  =/  old=(unit sang:tarball)  (peek-grub-now [/sys/eyre %'main.eyre_pages'])
+  ?~  old  ~
+  ?:  (is-boom:tarball u.old)  ~
+  !<(eyre-pages:nexus (need-vase:tarball u.old))
+::
+++  save-eyre-pages
+  |=  pages=eyre-pages:nexus
+  ^+  this
+  (save-file [/sys/eyre %'main.eyre_pages'] [[/eyre %pages] pages])
 ::  cancel-http: a client dropped an http subscription — cancel its in-flight
 ::  request. no binding means it was a ball-API request (cull the request
 ::  fiber); a bound request is dropped from conns and its handler told to cancel.
@@ -7947,13 +8178,209 @@
       %-  give-simple-payload:app:server
       :-  eyre-id
       [[403 ~] `(as-octs:mimes:html 'Forbidden')]
+    ::  POST /grubbery/api/halt, POST /grubbery/api/resume: the kernel's
+    ::  own throttle. Handled HERE for two reasons that both rule out the
+    ::  obvious homes. +serve-api-read-sync cannot do it: that arm returns
+    ::  cards only, so nothing in it can change state. And a grub cannot
+    ::  do it either -- an HTTP write becomes a dart becomes a take, so
+    ::  the un-halt would park behind the halt and the ship would be
+    ::  unrecoverable short of a suspend.
+    ::
+    ::  A halt parks takes and drains nothing. It discards nothing and
+    ::  nacks nobody: the queue stays where the halt found it. Meanwhile
+    ::  these kernel-served routes go on answering, which is the entire
+    ::  point -- a saturated event queue is only diagnosable while
+    ::  something still replies.
+    ::
+    ::  Resume needs no kick: clearing the flag is enough, because +abet
+    ::  runs at the end of this event, sees owed work with nothing live,
+    ::  and schedules the drain wake itself.
+    ::
+    ?:  ?&  =(%'POST' method.request.req)
+            ?=([%grubbery %api ?(%halt %resume) *] site)
+        ==
+      ::  owner only, the same src == our gate every write asks
+      ?.  =(our.bowl src.bowl)
+        %-  emit-cards
+        %-  give-simple-payload:app:server
+        :-  eyre-id
+        [[403 ~] `(as-octs:mimes:html 'Forbidden')]
+      =/  want=?  =(%halt i.t.t.site)
+      =.  halt  want
+      ::  counted without a ?=(^ owed) test: narrowing a qeu, a recursive
+      ::  type, stops it nesting under the `to` door's sample.
+      =/  owing=@ud  (lent ~(tap to owed))
+      ~&  >  ?:(want [%grubbery-halted owed=owing] [%grubbery-resumed owed=owing])
+      %-  emit-cards
+      %+  give-simple-payload:app:server  eyre-id
+      :+  [200 ['content-type' 'application/json']~]
+        ~
+      %-  as-octs:mimes:html
+      %-  en:json:html
+      %-  pairs:enjs:format
+      :~  ['halt' b+want]
+          ['owed' (numb:enjs:format owing)]
+      ==
+    ::  POST /grubbery/api/flush: drop everything owed.
+    ::
+    ::  Each is nacked first, so a caller waiting on one hears that it
+    ::  failed rather than waiting forever. Only the namespace is
+    ::  reified: a fiber that must survive this writes its intent to a
+    ::  grub before acting, and resumes from there.
+    ::
+    ?:  ?&  =(%'POST' method.request.req)
+            ?=([%grubbery %api %flush *] site)
+        ==
+      ?.  =(our.bowl src.bowl)
+        %-  emit-cards
+        %+  give-simple-payload:app:server  eyre-id
+        [[403 ~] `(as-octs:mimes:html 'Forbidden')]
+      =/  owing=(list take:nexus)  ~(tap to owed)
+      =/  dropped=@ud  (lent owing)
+      =.  owed  ~
+      =.  this
+        |-  ^+  this
+        ?~  owing  this
+        =.  this
+          %^    nack-poke-takes
+              here.i.owing
+            (~(gas to *(qeu take:fiber:nexus)) ~[+.i.owing])
+          ~[leaf+"flushed"]
+        $(owing t.owing)
+      %-  emit-cards
+      %+  give-simple-payload:app:server  eyre-id
+      :+  [200 ['content-type' 'application/json']~]
+        ~
+      %-  as-octs:mimes:html
+      %-  en:json:html
+      (pairs:enjs:format ~[['flushed' (numb:enjs:format dropped)]])
+    ::  POST /grubbery/api/load/<fold>/: run a nexus's on-load.
+    ::
+    ::  +reload-nexus rebuilds the nexus and runs its on-load against
+    ::  `this`, so the outcome is settled before the response is written.
+    ::  A fold that holds no nexus is nothing for it to do, so the fold is
+    ::  checked here: the caller asked for a load and deserves a 404,
+    ::  not a 200 over a reload that did not happen.
+    ::
+    ?:  ?&  =(%'POST' method.request.req)
+            ?=([%grubbery %api %load *] site)
+        ==
+      =/  raw=path  t.t.t.site
+      =/  fold=path
+        ?:  ?&(?=(^ raw) =('' (rear raw)))  (snip `path`raw)
+        raw
+      =/  b=ball:tarball  (peek-ball-now fold)
+      ?.  ?&  ?=(^ fil.b)
+              ?=(^ neck.u.fil.b)
+          ==
+        %-  emit-cards
+        %+  give-simple-payload:app:server  eyre-id
+        [[404 ~] `(as-octs:mimes:html 'No nexus here')]
+      =.  this  (reload-nexus fold)
+      %-  emit-cards
+      %+  give-simple-payload:app:server  eyre-id
+      [[200 ~] `(as-octs:mimes:html 'Loaded')]
+    ::  DELETE /grubbery/api/cull/<path>: culled HERE, by the kernel.
+    ::
+    ::  A cull is a kernel operation: it applies to `this` in this event
+    ::  and its outcome is settled before the response is written. Served
+    ::  through a request fiber it would need a TAKE to run, and so would
+    ::  not run at all on a halted kernel.
+    ::
+    ::  What the cull provokes -- news to whoever was subscribed to what
+    ::  just went away -- queues as takes like any other consequence, and
+    ::  parks if the kernel is halted. That part is meant to be
+    ::  asynchronous; the deletion itself never was.
+    ::
+    ::  Gating already happened above: +ball-op-dest maps %cull to a
+    ::  %make jump and +asker-allowed judged it from the asker's rail.
+    ::
+    ?:  ?&  =(%'DELETE' method.request.req)
+            ?=([%grubbery %api %cull *] site)
+        ==
+      =/  raw=path  t.t.t.site
+      ::  +api-lane answers an EMPTY path with [%| /] -- the whole
+      ::  namespace. ball-api refuses that case and so must this.
+      ?~  raw
+        %-  emit-cards
+        %+  give-simple-payload:app:server  eyre-id
+        [[400 ~] `(as-octs:mimes:html 'Path required')]
+      =/  dest=(unit lane:tarball)  (api-lane raw)
+      ?~  dest
+        %-  emit-cards
+        %+  give-simple-payload:app:server  eyre-id
+        [[400 ~] `(as-octs:mimes:html 'Path required')]
+      ::  absent is a 404, not a silent success -- same as +serve-file-cull
+      =/  present=?
+        ?-  -.u.dest
+          %&  ?=(^ (peek-grub-now p.u.dest))
+          %|  (api-fold-exists p.u.dest)
+        ==
+      ?.  present
+        %-  emit-cards
+        %+  give-simple-payload:app:server  eyre-id
+        [[404 ~] `(as-octs:mimes:html 'Not found')]
+      =.  this  (cull u.dest)
+      %-  emit-cards
+      %+  give-simple-payload:app:server  eyre-id
+      [[200 ~] `(as-octs:mimes:html 'Deleted')]
+    ::  DELETE /grubbery/api/lose/<path> -- drop remembered versions at a
+    ::  path, grub or directory. ?from= and ?to= bound the run by NUMBER
+    ::  (inclusive, open-ended when absent), so with neither it drops
+    ::  everything droppable. THE LIVE TOP IS NEVER DROPPED -- that is
+    ::  +cull's job -- so this prunes what born remembers and nothing
+    ::  else. Like a cull it applies to `this` in this event.
+    ::
+    ?:  ?&  =(%'DELETE' method.request.req)
+            ?=([%grubbery %api %lose *] site)
+        ==
+      =/  raw=path  t.t.t.site
+      ?~  raw
+        %-  emit-cards
+        %+  give-simple-payload:app:server  eyre-id
+        [[400 ~] `(as-octs:mimes:html 'Path required')]
+      =/  dest=(unit lane:tarball)  (api-lane raw)
+      ?~  dest
+        %-  emit-cards
+        %+  give-simple-payload:app:server  eyre-id
+        [[400 ~] `(as-octs:mimes:html 'Path required')]
+      =/  args=quay:eyre  +:(parse-url:http-utils url.request.req)
+      =/  numb=(unit @ud)
+        |^  (bind (get-key:kv:html-utils 'from' args) parse)
+        ++  parse  |=(t=@t `@ud`(rash t dem))
+        --
+      =/  tonu=(unit @ud)
+        |^  (bind (get-key:kv:html-utils 'to' args) parse)
+        ++  parse  |=(t=@t `@ud`(rash t dem))
+        --
+      =/  =lose:nexus  [%numb numb tonu]
+      =/  res=(each _this tang)
+        %-  mule  |.
+        ?-  -.u.dest
+          %&  (drop-hist p.u.dest lose)
+          %|  (drop-fold-hist p.u.dest lose)
+        ==
+      ?:  ?=(%| -.res)
+        %-  emit-cards
+        %+  give-simple-payload:app:server  eyre-id
+        [[500 ~] `(as-octs:mimes:html 'lose failed')]
+      =.  this  p.res
+      %-  emit-cards
+      %+  give-simple-payload:app:server  eyre-id
+      [[200 ~] `(as-octs:mimes:html 'Dropped')]
     ::  ARCHITECTURAL RULE: a request enters the namespace (materializes
     ::  as a grub in /sys/eyre/requests, spawning a fiber) ONLY if it
     ::  needs a general-purpose ASYNCHRONOUS script to handle it — one
-    ::  that emits darts and awaits responses (writes, pokes, keep-SSE,
-    ::  upload). A request answerable synchronously from current state —
-    ::  every built-in read — is served inline here: no grub, no
-    ::  make+cull cascade, no permanent event-log record per read.
+    ::  that emits darts and awaits responses. That is keep-SSE, which is
+    ::  a long-lived subscription, and multipart upload, which is many
+    ::  steps. Everything else is served inline here: no grub, no
+    ::  make+cull cascade, no permanent event-log record per request.
+    ::
+    ::  A make, a cull or a sand applies to `this` in this event and its
+    ::  outcome is settled before the response is written, so none of
+    ::  them is asynchronous and none belongs in a fiber. Poke carries
+    ::  the one genuine asynchrony: enqueueing is immediate, being
+    ::  CONSUMED is not, and a caller may want to hear about either.
     ::
     =/  handled=(unit (list card:agent:gall))
       (serve-api-read-sync eyre-id who req)
@@ -8039,7 +8466,11 @@
   ::  the trailing slash names the fold; strip it and the handlers below
   ::  read the path exactly as they always have
   =/  slashed=?  ?&(?=(^ raw-path) =('' (rear raw-path)))
-  =/  api-path=path  ?.(slashed raw-path (snip `path`raw-path))
+  ::  a last segment of $ is the empty name: the nameless grub, spelled
+  =/  api-path=path
+    ?:  slashed  (snip `path`raw-path)
+    ?:  &(?=(^ raw-path) =('$' (rear raw-path)))  (snoc (snip `path`raw-path) '')
+    raw-path
   ::  ?as= picks which rendering of a peek you want; without it a grub
   ::  comes back as its contents and a fold as its children. The arms
   ::  below are the renderings, named as they were.
@@ -8063,6 +8494,7 @@
         %born
       ?:(=('1' (fall (get-key:kv:html-utils 'ghosts' args) '')) %ghost %born)
     ::
+        %peak   %peak
         %build  %build
         %bang   %bang
         %queue  %queue
@@ -8191,8 +8623,16 @@
     :~  ['takes' (numb:enjs:format (lent live))]
         ['owed' (numb:enjs:format (lent park))]
         ['budget' (numb:enjs:format take-budget)]
-        ['live-by-grub' (rows (tally live))]
-        ['owed-by-grub' (rows (tally park))]
+        ::  halted, nothing is draining and `owed` only grows. Without
+        ::  this the readout looks like an idle ship with a backlog.
+        ['halt' b+halt]
+        ::  the tally rolls every take into a map and sorts it, which is
+        ::  affordable at a backlog and not at a flood -- and a flood is
+        ::  when this is worth reading. Past the cap the counts above
+        ::  still answer and the breakdown is empty.
+        ['tallied' b+(lte (max (lent live) (lent park)) tally-cap)]
+        ['live-by-grub' ?:((gth (lent live) tally-cap) a+~ (rows (tally live)))]
+        ['owed-by-grub' ?:((gth (lent park) tally-cap) a+~ (rows (tally park)))]
     ==
   ::
       ::  GET /grubbery/api/procs/<path> -- the fibers under here as the
@@ -8228,10 +8668,10 @@
     =/  bal=(unit ball:tarball)
       ?^  as
         =/  jb  (asof-jobe u.as api-path %.n)
-        ?~(jb ~ `(peek-ball-shallow u.jb))
+        ?~(jb ~ `(peek-ball-shallow api-path u.jb))
       ?~  cas  `(peek-ball-now api-path)
       =/  jb  (jobe-at-case [%| api-path] u.cas)
-      ?~(jb ~ `(peek-ball-shallow u.jb))
+      ?~(jb ~ `(peek-ball-shallow api-path u.jb))
     ?~  bal
       ?^  as  (err 410 'that directory was not there in that version')
       (err 410 (case-gone [%| api-path] (need cas)))
@@ -8248,10 +8688,10 @@
     =/  bal=(unit ball:tarball)
       ?^  as
         =/  jb  (asof-jobe u.as api-path %.n)
-        ?~(jb ~ `(peek-ball u.jb))
+        ?~(jb ~ `(peek-ball api-path u.jb))
       ?~  cas  `(peek-ball-now api-path)
       =/  jb  (jobe-at-case [%| api-path] u.cas)
-      ?~(jb ~ `(peek-ball u.jb))
+      ?~(jb ~ `(peek-ball api-path u.jb))
     ?~  bal
       ?^  as  (err 410 'that directory was not there in that version')
       (err 410 (case-gone [%| api-path] (need cas)))
@@ -8310,6 +8750,32 @@
         ['broken' b+broken]
     ==
   ::
+      [%'GET' %peak]
+    ::  the HIGH-WATER cass of this directory and of every grub in it:
+    ::  the number each has ever reached, whether or not it is still
+    ::  here. Read WITH born -- a peak standing above born's top is a
+    ::  path that no longer exists, and its date is when it stopped.
+    ::  Without this the only way to tell a deleted path from one that
+    ::  never was is to infer it, which is how a name ends up wedged.
+    =/  node=(unit [fold=(unit cass:clay) file=(map @ta cass:clay)])
+      (~(get of peak) api-path)
+    ?~  node  (err 404 'no peak at that path')
+    =/  cass-json
+      |=  =cass:clay  ^-  json
+      %-  pairs:enjs:format
+      :~  ['ud' (numb:enjs:format ud.cass)]
+          ['da' s+(scot %da da.cass)]
+      ==
+    %-  ok-json
+    %-  pairs:enjs:format
+    :~  ['fold' ?~(fold.u.node ~ (cass-json u.fold.u.node))]
+        :-  'file'
+        %-  pairs:enjs:format
+        %+  turn  ~(tap by file.u.node)
+        |=  [nam=@ta =cass:clay]
+        [nam (cass-json cass)]
+    ==
+  ::
       [%'GET' %ghost]
     ::  the GHOSTS under a directory -- the children that used to be
     ::  here. The listing draws them greyed beside the living ones, so
@@ -8342,13 +8808,40 @@
     ::  its content, and says so rather than 404ing as if it never was.
     =/  cas=(unit @ud)  (case-arg args)
     =/  as=(unit [anchor=path cas=@ud])  (asof-arg args)
+    ::  which bytes these are, decided before any of them are fetched. The
+    ::  lobe names the content; the rest of the tag names what else the
+    ::  response depends on — which conversion was asked for, and whether
+    ::  this grub may be served runnable, since a weir can change that
+    ::  without the grub moving at all.
+    =/  lob=(unit jobe:nexus)
+      ?^  as  (asof-jobe u.as api-path %.y)
+      ?~  cas  (lobe-now dir name)
+      (jobe-at-case [%& [dir name]] u.cas)
+    =/  eyre-lane=lane:tarball  [%& /sys/eyre %'main.server-state']
+    =/  file-rail=rail:tarball  [dir name]
+    =/  eyre-privileged=?
+      ?|  !?=([~ %|] (allowed-quiet %poke file-rail `eyre-lane))
+          !?=([~ %|] (allowed-quiet %make file-rail `eyre-lane))
+      ==
+    =/  blot-param=(unit @t)  (get-key:kv:html-utils 'blot' args)
+    =/  tag=(unit @t)
+      ?~  lob  ~
+      :-  ~
+      %+  rap  3
+      ^-  (list @t)
+      :~  '"'  (crip (scow %uv u.lob))
+          '.'  (fall blot-param '')
+          '.'  ?:(eyre-privileged 'p' 's')
+          '"'
+      ==
+    ::  the reader already holds these bytes: say so and send none of them
+    ?:  ?&  ?=(^ tag)
+            =(tag (get-header:http 'if-none-match' header-list.request.req))
+        ==
+      (ok-payload (not-modified:http-utils u.tag))
     =/  content=(unit sang:tarball)
-      ?^  as
-        =/  jb  (asof-jobe u.as api-path %.y)
-        ?~(jb ~ (peek-grub u.jb))
-      ?~  cas  (peek-grub-now dir name)
-      =/  jb  (jobe-at-case [%& [dir name]] u.cas)
-      ?~(jb ~ (peek-grub u.jb))
+      ?~  lob  ~
+      (peek-grub dir u.lob)
     ?~  content
       ?^  as  (err 410 'that file was not there in that version')
       ?~  cas  (gone 'Not found')
@@ -8370,15 +8863,16 @@
       ==
     =/  =sage:tarball  [p.u.content (need-vase:tarball u.content)]
     ::  optional ?blot= conversion, then blot->mime, all synchronous via
-    ::  get-tube (resolved from the grub's own governing code nexus)
-    =/  blot-param=(unit @t)  (get-key:kv:html-utils 'blot' args)
+    ::  get-tube (resolved from the grub's own governing code nexus).
+    ::  +blot-param is read above, where the etag is built: which
+    ::  conversion was asked for is part of which bytes come back.
     =/  target=blot:tarball
       ?~  blot-param  p.sage
       =/  tp=path  (stab u.blot-param)
       ?~(tp p.sage [(snip `path`tp) (rear tp)])
     =/  conv=(each sage:tarball tang)
       ?:  =(p.sage target)  &+sage
-      (mule |.(`sage:tarball`[target ((get-tube dir [p.sage target]) q.sage)]))
+      (~(mule vi %.n) |.(`sage:tarball`[target ((get-tube dir [p.sage target]) q.sage)]))
     ?:  ?=(%| -.conv)  (err 400 'No tube for mark conversion')
     =/  cs=sage:tarball  p.conv
     ::  serve-sandbox: a grub may be served to the browser as runnable code
@@ -8388,23 +8882,23 @@
     ::  Otherwise downgrade to inert text/plain (+ nosniff vs MIME sniffing).
     ::  The gate is pure +allowed, no /sys special-case; a grub with no
     ::  restricting weir passes (privilege is the absence of a weir).
-    =/  eyre-lane=lane:tarball  [%& /sys/eyre %'main.server-state']
-    =/  file-rail=rail:tarball  [dir name]
-    =/  eyre-privileged=?
-      ?|  !?=([~ %|] (allowed-quiet %poke file-rail `eyre-lane))
-          !?=([~ %|] (allowed-quiet %make file-rail `eyre-lane))
-      ==
+    ::  +eyre-privileged is decided above, where the etag is built: which
+    ::  of these two shapes a reader got is part of what it holds.
+    =/  stamp
+      |=  =simple-payload:http  ^-  simple-payload:http
+      ?~(tag simple-payload (tagged:http-utils simple-payload u.tag))
     =/  serve-mime
       |=  =mime  ^-  (unit (list card:agent:gall))
-      ?:  |(eyre-privileged !(runnable-mime:http-utils p.mime))  (ok-mime mime)
+      ?:  |(eyre-privileged !(runnable-mime:http-utils p.mime))
+        (ok-payload (stamp (mime-response:http-utils mime)))
       ::  and say so: a reader (the explorer, loading a declared pane's
       ::  script) can then tell "sandboxed, served inert" from "missing"
       ::  or "broken", which look the same from the browser's side
-      (ok-payload (inert-response:http-utils q.mime))
+      (ok-payload (stamp (inert-response:http-utils q.mime)))
     ?:  =([/ %mime] p.cs)
       (serve-mime !<(mime q.cs))
     =/  mres=(each vase tang)
-      (mule |.((`tube:clay`(get-tube dir [p.cs [/ %mime]]) q.cs)))
+      (~(mule vi %.n) |.((`tube:clay`(get-tube dir [p.cs [/ %mime]]) q.cs)))
     ?:  ?=(%| -.mres)
       (serve-mime [/application/x-urb-jam (as-octs:mimes:html (jam q.cs))])
     (serve-mime !<(mime p.mres))
@@ -9129,7 +9623,7 @@
 ++  drop-bindings
   |=  gone=(list binding:eyre)
   ^+  this
-  ?~  gone  this
+  ?:  =(~ gone)  this
   =/  set-gone=(set binding:eyre)  (sy gone)
   =/  orphans=(list @ta)
     %+  murn  ~(tap by conns)
@@ -9154,6 +9648,31 @@
     |=  [=binding:eyre *]
     (~(has in set-gone) binding)
   (save-server-state st)
+::  +root-handler: the grub that answers eyre's / after %bind-root: the
+::  shell's router, which sends / to the launcher
+::
+++  root-handler  `rail:tarball`[/apps/shell/ui %'http.sig']
+::  +bind-root: bind / to +root-handler. eyre replaces a binding at the
+::  same path, so this takes / from %docket; +sync-eyre takes it again
+::  on every load, since server-state holds it from here on
+::
+++  bind-root
+  ^+  this
+  ?.  ?=(^ (peek-grub-now root-handler))
+    ~|(%bind-root-no-shell !!)
+  =/  st=server-state:nexus  get-server-state
+  =.  bindings.st  (~(put by bindings.st) [~ /] root-handler)
+  =.  this  (save-server-state st)
+  (emit-card [%pass /eyre-bind %arvo %e %connect [~ /] dap.bowl])
+::  +free-root: forget /, and hand it to %docket as eyre had it before
+::  +bind-root. with no %docket running, / is left unbound
+::
+++  free-root
+  ^+  this
+  =.  this  (drop-bindings ~[[~ /]])
+  ?:  .^(? %gu /(scot %p our.bowl)/docket/(scot %da now.bowl)/$)
+    (emit-card [%pass /eyre-bind %arvo %e %connect [~ /] %docket])
+  (emit-card [%pass /eyre-bind %arvo %e %disconnect [~ /]])
 ::  +drop-bindings-of: forget every eyre binding whose handler is a culled
 ::  grub: a request to its route would be poked at nothing and never
 ::  answered. Lane %| names a subtree, %& one file.
@@ -9171,9 +9690,85 @@
     ==
   (drop-bindings gone)
 ::
+::  +drop-pages-of: clear every page a culled grub put in eyre's cache,
+::  so eyre falls through to its bindings again. Lane %| names a
+::  subtree, %& one file.
+::
+++  drop-pages-of
+  |=  dest=lane:tarball
+  ^+  this
+  =/  pages=eyre-pages:nexus  get-eyre-pages
+  =/  gone=(list @t)
+    %+  murn  ~(tap by pages)
+    |=  [url=@t owner=rail:tarball *]
+    ^-  (unit @t)
+    ?-  -.dest
+      %&  ?:(=(p.dest owner) `url ~)
+      %|  ?:(=(p.dest (scag (lent p.dest) path.owner)) `url ~)
+    ==
+  ?:  =(~ gone)  this
+  =.  this
+    %-  save-eyre-pages
+    %+  roll  gone
+    |=  [url=@t acc=_pages]
+    (~(del by acc) url)
+  %-  emit-cards
+  %+  turn  gone
+  |=  url=@t
+  ^-  card
+  [%pass /eyre-cache %arvo %e %set-response url ~]
+::  +refuse-page: why .sender may not cache a page at .url, or ~ if it
+::  may. .have is the ledger's entry for .url.
+::
+++  refuse-page
+  |=  [sender=rail:tarball url=@t have=(unit [owner=rail:tarball hash=@uv])]
+  ^-  (unit tang)
+  =/  pax=(unit path)  (rush url stap)
+  ?~  pax
+    `~[leaf+"set-response: {(trip url)} is not a plain path"]
+  ::  eyre serves its own pages under these
+  ?:  ?=([?(%'~' %'~_~' %'_~_') *] u.pax)
+    `~[leaf+"set-response: eyre reserves {(trip url)}"]
+  ?:  ?&(?=(^ have) !=(sender owner.u.have))
+    =*  own  owner.u.have
+    `~[leaf+"set-response: {(spud (snoc path.own name.own))} owns {(trip url)}"]
+  ::  a live entry we have no record of was cached by another agent
+  =/  cache=(map @t [aeon=@ud val=(unit cache-entry:eyre)])
+    .^  (map @t [aeon=@ud val=(unit cache-entry:eyre)])
+        %e  /(scot %p our.bowl)/cache/(scot %da now.bowl)
+    ==
+  ?:  ?&  ?=(~ have)
+          ?=([~ [* ^]] (~(get by cache) url))
+      ==
+    `~[leaf+"set-response: another agent has cached {(trip url)}"]
+  ::  the cache answers before bindings do, so a page must not cover
+  ::  anyone else's binding. a binding at / claims only /, or every
+  ::  page would fall under landscape's. a grubbery binding is the
+  ::  sender's own when its handler sits in the sender's directory.
+  =/  ours=(map binding:eyre rail:tarball)  bindings:get-server-state
+  =/  bound=(list [=binding:eyre =duct =action:eyre])
+    .^  (list [=binding:eyre =duct =action:eyre])
+        %e  /(scot %p our.bowl)/bindings/(scot %da now.bowl)
+    ==
+  |-  ^-  (unit tang)
+  ?~  bound  ~
+  =*  bin  binding.i.bound
+  ?.  ?:  =(~ path.bin)  =(~ u.pax)
+      =(path.bin (scag (lent path.bin) u.pax))
+    $(bound t.bound)
+  =/  handler=(unit rail:tarball)  (~(get by ours) bin)
+  ?:  ?&  =([%app dap.bowl] action.i.bound)
+          ?=(^ handler)
+          =(path.u.handler path.sender)
+      ==
+    $(bound t.bound)
+  `~[leaf+"set-response: {(trip url)} falls under the binding {(spud path.bin)}"]
+::  +handle-eyre-action: run an eyre action for .sender. a tang says
+::  why it was refused, and goes back to the sender as a nack.
+::
 ++  handle-eyre-action
   |=  [sender=rail:tarball =wire vaz=vase]
-  ^+  this
+  ^-  [(unit tang) _this]
   =/  act=eyre-action:nexus  !<(eyre-action:nexus vaz)
   ::  a route belongs to the grub that bound it. Anyone who may poke
   ::  /sys/eyre could otherwise take over another app's route, unbind
@@ -9205,6 +9800,27 @@
   ::  the server-state grub is read per branch, not up front. %send
   ::  fires on every header, body chunk and kick, and it needs the
   ::  grub only to find the handler of a bound connection.
+  ?:  ?=(%set-response -.act)
+    =/  pages=eyre-pages:nexus  get-eyre-pages
+    =/  have=(unit [owner=rail:tarball hash=@uv])  (~(get by pages) url.act)
+    =/  hash=@uv  (sham entry.act)
+    ::  unchanged, as when an agent reload restarts every fiber
+    ?:  ?&  ?=(^ have)
+            =(sender owner.u.have)
+            =(hash hash.u.have)
+        ==
+      [~ this]
+    =/  err=(unit tang)  (refuse-page sender url.act have)
+    ?^  err  [err this]
+    ::  nothing to clear
+    ?:  &(?=(~ have) ?=(~ entry.act))  [~ this]
+    =.  this
+      %-  save-eyre-pages
+      ?~  entry.act  (~(del by pages) url.act)
+      (~(put by pages) url.act [sender hash])
+    :-  ~
+    (emit-card [%pass /eyre-cache %arvo %e %set-response url.act entry.act])
+  :-  ~
   ?-    -.act
       %bind
     ::  NB: avoid dots in binding paths. Eyre parses a dotted final

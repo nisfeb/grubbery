@@ -68,6 +68,15 @@
     </button>
   </div>
 </div>
+<div id="tok-modal" class="modal" hidden>
+  <div class="modal-card">
+    <h2>Add an account</h2>
+    <p class="muted">Paste a token belonging to the account.<br>It is checked against GitHub and filed under whichever account it names.</p>
+    <input id="token-input" type="password" size="28" placeholder="gho_…" autocomplete="off" spellcheck="false">
+    <button id="tok-save" class="primary">Save token</button>
+    <p id="tok-state" class="muted">&nbsp;</p>
+  </div>
+</div>
 <div id="cid-modal" class="modal" hidden>
   <div class="modal-card">
     <h2>OAuth Client ID</h2>

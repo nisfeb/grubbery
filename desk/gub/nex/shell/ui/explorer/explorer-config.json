@@ -1,0 +1,13 @@
+{
+  "chrome": "hidden",
+  "surface": "editor",
+  "dirMode": "table",
+  "badges": true,
+  "finderView": "list",
+  "hoverBars": true,
+  "highlight": 2,
+  "wrap": true,
+  "nums": true,
+  "vim": true,
+  "keys": {}
+}
