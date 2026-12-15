@@ -56,17 +56,17 @@
     (expect-eq:test !>(%.y) !>((is-groundwire-desks:branding (dset ~[%base %grubbery %groundwire]))))
     (expect-eq:test !>(%.y) !>((is-groundwire-desks:branding (dset ~[%base %grubbery %gw-base]))))
   ==
-::  +test-resolve-brand-auto: auto-detects from clay desks when no override
+::  +test-resolve-brand-auto: defaults to Groundwire unless explicitly overridden
 ::
 ++  test-resolve-brand-auto
   |.  ^-  tang
   =/  std=(set desk)  (dset ~[%base %grubbery %landscape])
   =/  gw=(set desk)   (dset ~[%base %grubbery %gw-btc])
   ;:  weld
-    (expect-eq:test !>(`brand:branding`%grubbery) !>((resolve-brand:branding ~ std)))
+    (expect-eq:test !>(`brand:branding`%groundwire) !>((resolve-brand:branding ~ std)))
     (expect-eq:test !>(`brand:branding`%groundwire) !>((resolve-brand:branding ~ gw)))
     (expect-eq:test !>(`brand:branding`%groundwire) !>((resolve-brand:branding `(jobj ~[['brand' s+'auto']]) gw)))
-    (expect-eq:test !>(`brand:branding`%grubbery) !>((resolve-brand:branding `(jobj ~[['brand' s+'auto']]) std)))
+    (expect-eq:test !>(`brand:branding`%groundwire) !>((resolve-brand:branding `(jobj ~[['brand' s+'auto']]) std)))
   ==
 ::  +test-resolve-brand-override: explicit launcher.json brand wins over desks
 ::

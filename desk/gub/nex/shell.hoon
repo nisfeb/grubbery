@@ -728,11 +728,11 @@
           ?:  =('' name)
             ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'name required')])
             (pure:m ~)
-          ;<  cur=(set @t)  bind:m  (read-hidden-tiles rail)
-          =/  next=(set @t)  ?:(hide (~(put in cur) name) (~(del in cur) name))
+          ;<  cur=tile-vis:tile-cat  bind:m  (read-hidden-tiles rail)
+          =/  next=tile-vis:tile-cat  (set-tile-vis:tile-cat cur name hide)
           ;<  ~  bind:m
             %+  over:io  (nex-road:io rail [%& / %'hidden-tiles.json'])
-            [[/ %json] [%a (turn ~(tap in next) |=(n=@t s+n))]]
+            [[/ %json] (encode-tile-vis:tile-cat next)]
           ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[200 ~] `(as-octs:mimes:html 'ok')])
           (pure:m ~)
         ::  POST /launcher {<pref>: <value>}: set launcher preferences. The
@@ -905,7 +905,7 @@
         ::  /grubbery/tiles/tiles.json → all tile data
         ?:  ?=([%'tiles.json' ~] suffix)
           ;<  tiles=(list [tile (unit path) ?])  bind:m  read-all-tiles
-          ;<  hidden=(set @t)  bind:m  (read-hidden-tiles rail)
+          ;<  hidden=tile-vis:tile-cat  bind:m  (read-hidden-tiles rail)
           =/  =json  (tiles-to-json tiles hidden)
           =/  body=octs  (as-octs:mimes:html (en:json:html json))
           ;<  ~  bind:m
@@ -3294,6 +3294,8 @@
       own=?
       ::  optional live Bento widget summary endpoint URL (from tile.json)
       widget=@t
+      ::  whether the backing desk is suspended (%dead / %held in kiln)
+      suspended=?
   ==
 ::  +shell-routes: the url prefixes ui/http.sig binds
 ++  shell-routes
@@ -3440,6 +3442,7 @@
       (fall (bind (~(get by m) 'own') |=(=json ?>(?=(%b -.json) p.json))) %.n)
       =/  wid=(unit json)  (~(get by m) 'widget')
       ?.(?=([~ %s *] wid) '' p.u.wid)
+      %.n
   ==
 ::
 ++  read-app-tiles
@@ -4863,7 +4866,7 @@
 ::  infrastructure desks (Trunk, Gevolut, Nebula, Terminal, etc.) route
 ::  to Utilities ('utility'), while primary apps stay in 'app'.
 ++  docket-tile
-  |=  [dk=@ta =docket:dock]
+  |=  [dk=@ta =docket:dock suspended=?]
   ^-  tile
   =/  img=@t  ?~(image.docket '' u.image.docket)
   =/  url=@t
@@ -4872,7 +4875,25 @@
       %glob  (cat 3 (cat 3 '/apps/' base.href.docket) '/')
     ==
   =/  kind=@t  (normalize-kind:tile-cat dk 'app')
-  [dk title.docket info.docket (color-hex color.docket) img url kind %.n '']
+  [dk title.docket info.docket (color-hex color.docket) img url kind %.n '' suspended]
+::  +try-scry-noun: soft /sys/scry returning ~ on veto/failure so optional
+::  metadata (like kiln pikes) can never break tiles.json.
+++  try-scry-noun
+  |=  =path
+  =/  m  (fiber:fiber:nexus ,(unit *))
+  ^-  form:m
+  ;<  err=(unit tang)  bind:m
+    (poke-soft:io &+&+[/sys/scry %'main.sig'] [[/ %scry-request] [%noun `^path`path]])
+  ?^  err  (pure:m ~)
+  |=  =input:fiber:nexus
+  :+  ~  q.state.input
+  ?+  in.input  [%skip ~]
+      ~  [%wait ~]
+      [~ %veto *]  [%done ~]
+      [~ %poke * *]
+    ?.  =([/ %noun] p.sage.u.in.input)  [%skip ~]
+    [%done `!<(* q.sage.u.in.input)]
+  ==
 ::  +read-docket-tiles: a tile for every desk that ships a desk.docket-0,
 ::  read straight from clay over the /sys/scry service. no desk is
 ::  mirrored for this: a whole-desk mirror of every desk ran a pill
@@ -4885,6 +4906,9 @@
   =/  desks=(list desk)
     =/  got=(each (set desk) tang)  (mule |.(;;((set desk) raw)))
     ?:(?=(%| -.got) ~ ~(tap in p.got))
+  ;<  raw-pikes=(unit *)  bind:m  (try-scry-noun /gx/hood/kiln/pikes/noun)
+  =/  susp=(set desk)
+    ?~(raw-pikes ~ (suspended-from-pikes:tile-cat u.raw-pikes))
   =|  acc=(list tile)
   |-  ^-  form:m
   ?~  desks  (pure:m (flop acc))
@@ -4896,7 +4920,7 @@
   ;<  doc=*  bind:m  (typed-scry:io * %noun /cx/[dk]/desk/docket-0)
   =/  got=(each docket:dock tang)  (mule |.(;;(docket:dock doc)))
   ?:  ?=(%| -.got)  $(desks t.desks)
-  $(desks t.desks, acc [(docket-tile dk p.got) acc])
+  $(desks t.desks, acc [(docket-tile dk p.got (~(has in susp) dk)) acc])
 ::
 ++  read-all-tiles
   =/  m  (fiber:fiber:nexus ,(list [tile root=(unit path) docket=?]))
@@ -4952,7 +4976,7 @@
   (pure:m (sort merged |=([a=[tile *] b=[tile *]] (aor name.-.a name.-.b))))
 ::
 ++  tiles-to-json
-  |=  [tiles=(list [t=tile root=(unit path) docket=?]) hidden=(set @t)]
+  |=  [tiles=(list [t=tile root=(unit path) docket=?]) hidden=tile-vis:tile-cat]
   ^-  json
   :-  %a
   %+  turn  tiles
@@ -4971,8 +4995,9 @@
       source+s+?:(own.t 'grubbery' ?:(docket 'docket' ?~(root 'link' 'desk')))
       own+b+own.t
       widget+s+widget.t
+      suspended+b+suspended.t
       root+?~(root ~ s+(crip (spud u.root)))
-      hidden+b+(~(has in hidden) name.t)
+      hidden+b+(is-tile-hidden:tile-cat hidden name.t suspended.t)
   ==
 ::  +clean-name-list: deduplicated non-empty cords from a json array
 ::
@@ -5031,10 +5056,9 @@
 ::  names suppressed from the home grid, from /hidden-tiles.json. ~ = none.
 ++  read-hidden-tiles
   |=  rail=rail:tarball
-  =/  m  (fiber:fiber:nexus ,(set @t))
+  =/  m  (fiber:fiber:nexus ,tile-vis:tile-cat)
   ^-  form:m
   ;<  hv=(unit json)  bind:m
     (peek-as:io (nex-road:io rail [%& / %'hidden-tiles.json']) ,json)
-  ?.  ?=([~ %a *] hv)  (pure:m ~)
-  (pure:m (silt (murn p.u.hv |=(j=json ?:(?=([%s *] j) `p.j ~)))))
+  (pure:m (parse-tile-vis:tile-cat hv))
 --

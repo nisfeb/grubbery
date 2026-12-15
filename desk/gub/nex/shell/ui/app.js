@@ -350,7 +350,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         fetch('/grubbery/contacts/api/facets')
           .then(function(x) { return x.json(); })
           .catch(function() { return {}; })
-          .then(function(f) { meRender(f || {}); say('saved'); });
+          .then(function(f) { meRender(f || {}); say('saved'); loadShipAvatar(); });
       }, 400);
     }).catch(function() { say('not saved'); });
   }
@@ -447,11 +447,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       body: JSON.stringify(payload)
     }).then(function(r) {
       msg.textContent = r.ok ? 'saved' : 'not saved (' + r.status + ')';
-      if (r.ok) {
-        updateWinState = payload;
-        updateWinLoaded = true;
-        renderBento();
-      }
     }).catch(function() { msg.textContent = 'not saved'; });
   }
   function copyShip() {
@@ -546,6 +541,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
     var clean = {};
     if (typeof data.stat === 'string') clean.stat = data.stat;
+    if (typeof data.empty === 'string') clean.empty = data.empty;
     if (data.badge && typeof data.badge === 'object' && !Array.isArray(data.badge)) {
       clean.badge = {
         text: data.badge.text != null ? String(data.badge.text) : '',
@@ -876,6 +872,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       warn.textContent = '⚠ Needs permissions';
       lbl.appendChild(warn);
     }
+    if (t.suspended) {
+      d.classList.add('suspended');
+      var susp = document.createElement('span');
+      susp.className = 'tile-suspended';
+      susp.textContent = 'Suspended';
+      lbl.appendChild(susp);
+    }
     d.appendChild(lbl);
 
     var acts = document.createElement('div');
@@ -947,8 +950,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function isTilePinned(name) { return tileLayout.isPinned(name, prefs.pinned); }
   var widgetData = {};  // tile name -> parsed widget.json payload
   var cmdQuery = '';
-  var updateWinState = null;
-  var updateWinLoaded = false;
   var pendingWidgetRepaint = false;
 
   function applyTheme(theme) {
@@ -983,7 +984,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var dock = document.getElementById('utilities-dock');
     var strip = document.getElementById('utilities-strip');
     if (!dock || !strip) return;
-    if (showingHidden || tileTab === 'utility' || cmdQuery) {
+    if (showingHidden || cmdQuery) {
       dock.style.display = 'none';
       return;
     }
@@ -999,11 +1000,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     dock.style.display = '';
     strip.innerHTML = '';
     ordered.forEach(function(t) {
-      var a = document.createElement('a');
-      a.className = 'util-pill';
-      a.href = (t.href && safeUrl(t.href)) ? t.href : '#';
-      if (t.href && safeUrl(t.href)) { a.target = '_blank'; a.rel = 'noopener'; }
-      a.title = t.info || t.title || t.name;
+      var card = document.createElement('div');
+      card.className = 'util-pill' + (t.suspended ? ' suspended' : '');
+      card.dataset.tile = t.name;
+      card.title = t.info || t.title || t.name;
       var ico = document.createElement('span');
       ico.className = 'util-pill-ico';
       if (t.color) ico.style.backgroundColor = t.color;
@@ -1019,9 +1019,50 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       } else {
         ico.textContent = ((t.title || t.name || '?').trim().charAt(0) || '?').toUpperCase();
       }
-      a.appendChild(ico);
-      a.appendChild(document.createTextNode(t.title || t.name));
-      strip.appendChild(a);
+      card.appendChild(ico);
+      var body = document.createElement('div');
+      body.className = 'util-pill-body';
+      var ttl = document.createElement('div');
+      ttl.className = 'util-pill-title';
+      ttl.textContent = t.title || t.name;
+      body.appendChild(ttl);
+      if (t.suspended) {
+        var stag = document.createElement('span');
+        stag.className = 'util-pill-tag';
+        stag.textContent = 'Suspended';
+        body.appendChild(stag);
+      } else if (t.info) {
+        var inf = document.createElement('div');
+        inf.className = 'util-pill-info';
+        inf.textContent = t.info;
+        body.appendChild(inf);
+      }
+      card.appendChild(body);
+      if (t.href && safeUrl(t.href)) {
+        var a = document.createElement('a');
+        a.className = 'util-pill-link';
+        a.href = t.href;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        a.setAttribute('aria-label', (t.title || t.name) + (t.suspended ? ' (Suspended)' : ''));
+        card.appendChild(a);
+      }
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'util-pill-menu tile-menu-btn';
+      btn.title = isAppTile(t) ? 'App settings' : 'Tile settings';
+      btn.setAttribute('aria-label', btn.title);
+      btn.setAttribute('aria-haspopup', 'menu');
+      btn.setAttribute('aria-expanded', 'false');
+      btn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>';
+      btn.onclick = function(e) { e.preventDefault(); e.stopPropagation(); openTileMenu(card, btn, t.name); };
+      card.appendChild(btn);
+      card.addEventListener('contextmenu', function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        openTileMenu(card, btn, t.name, { x: e.clientX, y: e.clientY });
+      });
+      strip.appendChild(card);
     });
   }
   function updateClock() {
@@ -1033,6 +1074,93 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var tm = now.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
       el.textContent = day + ' \u00b7 ' + tm;
     } catch (e) {}
+  }
+  function parseProfileHex(raw) {
+    if (typeof raw !== 'string') return '';
+    var s = raw.trim();
+    if (/^0x/i.test(s)) {
+      var hx = s.slice(2).replace(/\./g, '');
+      if (!/^[0-9a-f]{1,6}$/i.test(hx)) return '';
+      while (hx.length < 6) hx = '0' + hx;
+      return '#' + hx;
+    }
+    if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(s)) return s;
+    if (/^([0-9a-f]{3}|[0-9a-f]{6})$/i.test(s)) return '#' + s;
+    return '';
+  }
+  function profileField(obj, key) {
+    if (!obj || typeof obj !== 'object') return '';
+    var v = obj[key];
+    if (typeof v === 'string') return v.trim();
+    if (v && typeof v === 'object' && typeof v.value === 'string') return v.value.trim();
+    return '';
+  }
+  function renderShipAvatar(profile) {
+    var box = document.getElementById('ship-avatar');
+    if (!box) return;
+    profile = profile || {};
+    var avatar = profile.avatar || '';
+    var color = parseProfileHex(profile.color || '');
+    var label = (profile.nickname || profShip || '').replace(/^~/, '').trim();
+    var chars = label ? Array.from(label) : [];
+    var initial = chars.length ? chars[0].toUpperCase() : '~';
+    box.innerHTML = '';
+    if (color) {
+      box.style.backgroundColor = color;
+      box.style.color = isLightColor(color) ? '#14161c' : '#ffffff';
+    } else {
+      box.style.backgroundColor = '';
+      box.style.color = '';
+    }
+    var fb = document.createElement('span');
+    fb.id = 'ship-avatar-fallback';
+    fb.className = 'brand-avatar-fallback';
+    fb.setAttribute('aria-hidden', 'true');
+    fb.textContent = initial;
+    if (avatar && safeUrl(avatar)) {
+      var img = document.createElement('img');
+      img.referrerPolicy = 'no-referrer';
+      img.src = avatar;
+      img.alt = '';
+      img.onerror = function() {
+        if (this.parentNode !== box) return;
+        this.remove();
+        box.appendChild(fb);
+      };
+      box.appendChild(img);
+    } else {
+      box.appendChild(fb);
+    }
+  }
+  function loadShipAvatar() {
+    var readContactsSelf = function() {
+      return fetch('/~/scry/contacts/v1/self.json')
+        .then(function(r) { return r.ok ? r.json() : null; })
+        .catch(function() { return null; })
+        .then(function(c) {
+          if (c && typeof c === 'object') return c;
+          return fetch('/~/scry/contacts/self.json')
+            .then(function(r) { return r.ok ? r.json() : null; })
+            .catch(function() { return null; });
+        });
+    };
+    return Promise.all([
+      fetch('/grubbery/contacts/api/facets')
+        .then(function(r) { return r.ok ? r.json() : null; })
+        .catch(function() { return null; }),
+      readContactsSelf()
+    ]).then(function(res) {
+      var facets = res[0] || {};
+      var pub = (facets && typeof facets === 'object' && facets['/public']) || {};
+      var self = res[1] || {};
+      var avatar = profileField(pub, 'avatar') || profileField(pub, 'image') || profileField(pub, 'picture') ||
+        profileField(self, 'avatar');
+      var color = profileField(pub, 'color') || profileField(self, 'color');
+      var nickname = profileField(pub, 'nickname') || profileField(self, 'nickname');
+      renderShipAvatar({ avatar: avatar, color: color, nickname: nickname });
+    }).catch(function() {
+      renderShipAvatar({});
+    });
   }
   function loadHeaderMeta() {
     updateClock();
@@ -1047,19 +1175,130 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         var el = document.getElementById('ship-patp');
         if (el) el.textContent = ship;
         meShipShow();
+        var fb = document.getElementById('ship-avatar-fallback');
+        if (fb && fb.textContent === '~') {
+          var ch = ship.replace(/^~/, '').trim().charAt(0);
+          if (ch) fb.textContent = ch.toUpperCase();
+        }
         renderBento();
       })
       .catch(function() {});
-    fetch('/apps/grubbery/update-window')
-      .then(function(r) { return r.ok ? r.json() : null; })
-      .then(function(w) {
-        if (w && typeof w === 'object') {
-          updateWinState = w;
-          updateWinLoaded = true;
-          renderBento();
-        }
-      })
-      .catch(function() {});
+    loadShipAvatar();
+  }
+  function isCalendarTile(t) {
+    if (!t || t.hidden || t.suspended || t.widget) return false;
+    if (t.root && needsGrant[t.root]) return false;
+    if (!t.href || !sameOriginUrl(t.href)) return false;
+    var base = String(t.href).replace(/[?#].*$/, '').replace(/\/+$/, '');
+    if (/\/calendar$/i.test(base)) return true;
+    return /(^|\/)calendar(\.json)?$/i.test(String(t.name || ''));
+  }
+  function formatClockTime(ms) {
+    try {
+      return new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    } catch (e) {
+      return '';
+    }
+  }
+  function buildCalendarWidget(res, nowMs, baseHref) {
+    var rows = Array.isArray(res) ? res : (res && Array.isArray(res.rows) ? res.rows : null);
+    if (!rows) return null;
+    var now = new Date(nowMs);
+    var dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
+    var dayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0).getTime();
+    var todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    var tomorrowUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    var items = [];
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (!r || typeof r !== 'object') continue;
+      var cat = String(r.cat || '');
+      if (cat === 'todo' && r.done) continue;
+      var l = typeof r.l === 'number' ? r.l : (typeof r.start === 'number' ? r.start : null);
+      var end = typeof r.r === 'number' ? r.r : (typeof r.end === 'number' ? r.end : l);
+      if (l == null) continue;
+      var allDay = !!(r.all || cat === 'allday' || cat === 'date');
+      var effectiveEnd = (end != null && end > l) ? end : (l + 1);
+      if (allDay) {
+        if (effectiveEnd <= todayUtc || l >= tomorrowUtc) continue;
+      } else {
+        if (effectiveEnd <= dayStart || l >= dayEnd) continue;
+      }
+      var m = (r.meta && typeof r.meta === 'object') ? r.meta : {};
+      var title = (typeof m.name === 'string' && m.name.trim()) ? m.name.trim()
+        : ((typeof r.name === 'string' && r.name.trim()) ? r.name.trim() : '(untitled)');
+      var loc = (typeof m.location === 'string' && m.location.trim()) ? m.location.trim() : '';
+      var isTodo = cat === 'todo';
+      var isNow = !allDay && !isTodo && l <= nowMs && (end != null ? end > nowMs : false);
+      var isUpcoming = !allDay && !isTodo && l > nowMs;
+      var isPast = !allDay && !isTodo && !isNow && !isUpcoming;
+      items.push({
+        title: title,
+        loc: loc,
+        l: l,
+        r: end,
+        allDay: allDay,
+        isTodo: isTodo,
+        isNow: isNow,
+        isUpcoming: isUpcoming,
+        isPast: isPast
+      });
+    }
+    items.sort(function(a, b) {
+      var rank = function(x) {
+        if (x.isNow) return 0;
+        if (x.isUpcoming) return 1;
+        if (x.allDay) return 2;
+        if (x.isTodo) return 3;
+        return 4;
+      };
+      var ra = rank(a), rb = rank(b);
+      if (ra !== rb) return ra - rb;
+      return a.l - b.l;
+    });
+    if (!items.length) {
+      return {
+        stat: 'Clear today',
+        empty: 'Nothing scheduled for today.'
+      };
+    }
+    var active = items.filter(function(x) { return !x.isPast; });
+    var count = items.length;
+    var stat = count === 1 ? '1 today' : (count + ' today');
+    var highlight = null;
+    var badge = null;
+    var rest = items;
+    if (active.length && !active[0].isTodo) {
+      var top = active[0];
+      var timeStr = top.allDay ? 'All day'
+        : (formatClockTime(top.l) + (top.r && top.r > top.l ? (' \u2013 ' + formatClockTime(top.r)) : ''));
+      highlight = {
+        eyebrow: top.isNow ? 'NOW' : (top.allDay ? 'TODAY' : 'UP NEXT'),
+        meta: timeStr,
+        title: top.title,
+        subtitle: top.loc || ''
+      };
+      badge = {
+        text: top.isNow ? 'Now' : (top.allDay ? stat : formatClockTime(top.l)),
+        tone: top.isNow ? 'green' : 'accent'
+      };
+      rest = items.filter(function(x) { return x !== top; });
+    } else {
+      badge = { text: stat, tone: active.length ? 'amber' : 'muted' };
+    }
+    var listItems = rest.slice(0, 3).map(function(x) {
+      return {
+        title: x.title,
+        subtitle: x.loc || (x.allDay ? 'All day' : (x.isTodo ? 'Todo' : '')),
+        meta: x.allDay ? 'All day' : (x.isTodo ? 'Todo' : formatClockTime(x.l)),
+        tone: x.isNow ? 'green' : (x.isUpcoming ? 'accent' : (x.isTodo ? 'amber' : 'muted')),
+        href: baseHref || ''
+      };
+    });
+    var out = { stat: stat, badge: badge };
+    if (highlight) out.highlight = highlight;
+    if (listItems.length) out.items = listItems;
+    return out;
   }
   function scheduleWidgetRepaint() {
     if (dragState) {
@@ -1072,7 +1311,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var pruned = false;
     Object.keys(widgetData).forEach(function(name) {
       var t = tileData[name];
-      if (!t || t.hidden || (t.root && needsGrant[t.root])) {
+      if (!t || t.hidden || t.suspended || (t.root && needsGrant[t.root])) {
         delete widgetData[name];
         tileEls[name] = null;
         pruned = true;
@@ -1080,9 +1319,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     });
     if (pruned) scheduleWidgetRepaint();
     var targets = allTiles.filter(function(t) {
-      return !t.hidden && t.widget && sameOriginUrl(t.widget) && !(t.root && needsGrant[t.root]);
+      return !t.hidden && !t.suspended && t.widget && sameOriginUrl(t.widget) && !(t.root && needsGrant[t.root]);
     });
-    if (!targets.length) return;
+    var calTargets = allTiles.filter(isCalendarTile);
+    if (!targets.length && !calTargets.length) return;
     targets.forEach(function(t) {
       fetch(t.widget, { redirect: 'error' })
         .then(function(r) { return r.ok ? r.json() : null; })
@@ -1096,6 +1336,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             }
             return;
           }
+          if (JSON.stringify(clean) === JSON.stringify(widgetData[t.name])) return;
           widgetData[t.name] = clean;
           tileEls[t.name] = null;
           scheduleWidgetRepaint();
@@ -1108,6 +1349,39 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           }
         });
     });
+    if (calTargets.length) {
+      var now = new Date();
+      var localFrom = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
+      var localTo = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0).getTime();
+      var utcFrom = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+      var utcTo = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      var fromMs = Math.min(localFrom, utcFrom);
+      var toMs = Math.max(localTo, utcTo);
+      calTargets.forEach(function(t) {
+        var base = String(t.href).replace(/[?#].*$/, '').replace(/\/+$/, '');
+        var url = base + '/window.json?from=' + fromMs + '&to=' + toMs;
+        if (!sameOriginUrl(url)) return;
+        fetch(url, { redirect: 'error' })
+          .then(function(r) { return r.ok ? r.json() : null; })
+          .then(function(res) {
+            var built = buildCalendarWidget(res, Date.now(), t.href);
+            var clean = sanitizeWidgetData(built);
+            if (!clean) {
+              if (Object.prototype.hasOwnProperty.call(widgetData, t.name)) {
+                delete widgetData[t.name];
+                tileEls[t.name] = null;
+                scheduleWidgetRepaint();
+              }
+              return;
+            }
+            if (JSON.stringify(clean) === JSON.stringify(widgetData[t.name])) return;
+            widgetData[t.name] = clean;
+            tileEls[t.name] = null;
+            scheduleWidgetRepaint();
+          })
+          .catch(function() {});
+      });
+    }
   }
   function makeBentoCard(opts) {
     var card = document.createElement('article');
@@ -1259,6 +1533,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         card.appendChild(mg);
       }
     }
+    if (typeof w.empty === 'string' && w.empty && !w.highlight && !(Array.isArray(w.items) && w.items.length) && !(Array.isArray(w.metrics) && w.metrics.length)) {
+      var em = document.createElement('div');
+      em.className = 'bento-empty';
+      em.textContent = w.empty;
+      card.appendChild(em);
+    }
     return card;
   }
   function renderBento() {
@@ -1290,7 +1570,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       cards.push({ kind: 'asks', asks: asks });
     }
     cards.push({ kind: 'inbox', notes: notes, unread: unread });
-    cards.push({ kind: 'pulse', asksCount: asks.length });
 
     var n = cards.length;
     var rem = n % 3;
@@ -1382,41 +1661,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             ic.appendChild(bl);
           }
           grid.appendChild(ic);
-        } else if (spec.kind === 'pulse') {
-          var visibleApps = allTiles.filter(function(t) { return !t.hidden && tabOf(t) === 'app'; }).length;
-          var visibleUtils = allTiles.filter(function(t) { return !t.hidden && tabOf(t) === 'utility'; }).length;
-          var winLabel = !updateWinLoaded
-            ? 'Unknown'
-            : ((updateWinState && updateWinState.on)
-              ? (hhmm(updateWinState.start) + '\u2013' + hhmm(updateWinState.end))
-              : 'Always open');
-          var shipStatus = tilesState === 'ready' ? 'Ready' : (tilesState === 'failed' ? 'Offline' : 'Syncing');
-          var pc = makeBentoCard({
-            col: col,
-            title: 'Ship Pulse',
-            stat: shipStatus,
-            iconBg: '#1f8a5b',
-            iconText: '~',
-            actionLabel: 'Settings',
-            onAction: function() { openSettings(); }
-          });
-          var mg = document.createElement('div');
-          mg.className = 'bento-metrics';
-          var pairs = [
-            { val: String(visibleApps), lab: visibleApps === 1 ? 'App' : 'Apps' },
-            { val: String(visibleUtils), lab: visibleUtils === 1 ? 'Utility' : 'Utilities' },
-            { val: spec.asksCount ? (spec.asksCount + ' pending') : 'All clear', lab: 'Permissions' },
-            { val: winLabel, lab: 'Updates' }
-          ];
-          pairs.forEach(function(p) {
-            var m = document.createElement('div'); m.className = 'bento-metric';
-            var mv = document.createElement('div'); mv.className = 'bento-metric-val'; mv.textContent = p.val;
-            var ml = document.createElement('div'); ml.className = 'bento-metric-lab'; ml.textContent = p.lab;
-            m.appendChild(mv); m.appendChild(ml);
-            mg.appendChild(m);
-          });
-          pc.appendChild(mg);
-          grid.appendChild(pc);
         }
       } catch (e) {}
     });
@@ -1424,8 +1668,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var sub = document.getElementById('bento-subtitle');
     if (sub) {
       sub.textContent = appWidgets.length
-        ? ('Live summary from ' + appWidgets.map(function(t) { return t.title || t.name; }).join(', ') + ' and shell')
-        : 'Live notifications, permissions, and ship status';
+        ? ('Live summary from ' + appWidgets.map(function(t) { return t.title || t.name; }).join(', ') + ' and inbox')
+        : 'Live notifications and permissions';
     }
   }
 
@@ -1708,9 +1952,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     });
   }
   function updateSuiteTab() {
+    var tabsEl = document.getElementById('tile-tabs');
     var btn = document.querySelector('#tile-tabs .ttab[data-kind="suite"]');
+    var appBtn = document.querySelector('#tile-tabs .ttab[data-kind="app"]');
     var hasSuites = suitesShown().length > 0;
     if (btn) btn.style.display = hasSuites ? '' : 'none';
+    if (tabsEl) tabsEl.classList.toggle('single-tab', !hasSuites);
+    if (appBtn) appBtn.setAttribute('tabindex', hasSuites ? '0' : '-1');
     if (!hasSuites && tileTab === 'suite') {
       openSuite = null;
       tileTab = 'app';
@@ -1718,6 +1966,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
   }
   function setTileTab(k) {
+    if (k !== 'suite') k = 'app';
     if (k === 'suite' && !suitesShown().length) k = 'app';
     tileTab = k;
     syncTabButtons();
@@ -1744,7 +1993,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     // the warning is part of what a tile shows, so granting an app has to
     // rebuild its tile even though nothing in tiles.json moved
     return [t.title, t.info, t.color, t.image, t.href, t.kind, t.root,
-            !!(t.root && needsGrant[t.root])].join('');
+            !!t.suspended, !!(t.root && needsGrant[t.root])].join('');
   }
   function getTileEl(t) {
     var c = tileEls[t.name], sig = tileSig(t);
@@ -1836,27 +2085,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (cmdQuery) list = list.filter(matchesCmd);
     // the tab bar is only meaningful in the normal view.
     if (tabsEl) tabsEl.style.display = showingHidden ? 'none' : '';
-    if (tileTab === 'utility' && !showingHidden && !cmdQuery) {
-      var banner = document.createElement('div');
-      banner.className = 'section-banner';
-      var blbl = document.createElement('span');
-      blbl.className = 'section-banner-label';
-      var bname = document.createElement('b');
-      bname.textContent = 'Utilities';
-      blbl.appendChild(bname);
-      blbl.appendChild(document.createTextNode(' \u00b7 Infrastructure & system utilities'));
-      banner.appendChild(blbl);
-      tilesTop.appendChild(banner);
-    }
     // detach current children WITHOUT destroying the cached nodes (innerHTML
     // '' would delete them and force an image reload next time).
     while (tilesDiv.firstChild) tilesDiv.removeChild(tilesDiv.firstChild);
     if (!list.length) {
       var msg = cmdQuery
         ? ('No matches for "' + cmdQuery + '"')
-        : (showingHidden
-          ? 'No hidden tiles'
-          : (tileTab === 'utility' ? 'No utilities yet' : 'No apps yet'));
+        : (showingHidden ? 'No hidden tiles' : 'No apps yet');
       tilesDiv.appendChild(emptyNote(msg));
     } else {
       paintTileGroup(list, tabSectionLabel(tileTab), !showingHidden && !cmdQuery);
@@ -2542,6 +2777,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     // an app's icon is served by the shell itself; only a pinned link's
     // image is something you chose
     if (t.image && t.image.indexOf('/grubbery/tiles/icon/') !== 0) row('Image', mono(t.image));
+    if (t.suspended) row('Status', text('Suspended'));
     if (isTilePinned(t.name)) row('Pinned', text('pinned to top of grid'));
     if (t.hidden) row('Shown', text('hidden from the home grid'));
   }
@@ -2762,6 +2998,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   loadTiles();
   loadHeaderMeta();
+  setInterval(function() {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    loadWidgets();
+  }, 300000);
+  document.addEventListener('visibilitychange', function() {
+    if (!document.hidden) loadWidgets();
+  });
 
   // Quick-jump command bar: Cmd/Ctrl+K or '/' focuses, live filters tiles
   // and utilities, Enter launches the first visible match.
