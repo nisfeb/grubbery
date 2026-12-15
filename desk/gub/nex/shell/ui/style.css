@@ -107,19 +107,28 @@
     width: 36px;
     height: 36px;
     border-radius: 10px;
-    background: var(--util-bg);
+    background: var(--surface-muted);
+    color: var(--text);
+    text-decoration: none;
     display: flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
     overflow: hidden;
-    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.08);
+    border: 1px solid var(--border);
   }
   .brand-mark img {
-    width: 24px;
-    height: 24px;
+    width: 100%;
+    height: 100%;
     display: block;
-    object-fit: contain;
+    object-fit: cover;
+  }
+  .brand-avatar-fallback {
+    font-family: var(--font-mono);
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1;
+    user-select: none;
   }
   .ship-meta {
     display: flex;

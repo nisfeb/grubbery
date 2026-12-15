@@ -350,7 +350,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         fetch('/grubbery/contacts/api/facets')
           .then(function(x) { return x.json(); })
           .catch(function() { return {}; })
-          .then(function(f) { meRender(f || {}); say('saved'); });
+          .then(function(f) { meRender(f || {}); say('saved'); loadShipAvatar(); });
       }, 400);
     }).catch(function() { say('not saved'); });
   }
@@ -1047,6 +1047,86 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       el.textContent = day + ' \u00b7 ' + tm;
     } catch (e) {}
   }
+  function parseProfileHex(raw) {
+    if (typeof raw !== 'string') return '';
+    var s = raw.trim();
+    var ux = /^0x([0-9a-f]{2})\.?([0-9a-f]{4})$/i.exec(s);
+    if (ux) return '#' + ux[1] + ux[2];
+    if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(s)) return s;
+    if (/^([0-9a-f]{3}|[0-9a-f]{6})$/i.test(s)) return '#' + s;
+    return '';
+  }
+  function profileField(obj, key) {
+    if (!obj || typeof obj !== 'object') return '';
+    var v = obj[key];
+    if (typeof v === 'string') return v.trim();
+    if (v && typeof v === 'object' && typeof v.value === 'string') return v.value.trim();
+    return '';
+  }
+  function renderShipAvatar(profile) {
+    var box = document.getElementById('ship-avatar');
+    if (!box) return;
+    profile = profile || {};
+    var avatar = profile.avatar || '';
+    var color = parseProfileHex(profile.color || '');
+    var label = (profile.nickname || profShip || '').replace(/^~/, '').trim();
+    var initial = label ? label.charAt(0).toUpperCase() : '~';
+    box.innerHTML = '';
+    if (color) {
+      box.style.backgroundColor = color;
+      box.style.color = isLightColor(color) ? '#14161c' : '#ffffff';
+    } else {
+      box.style.backgroundColor = '';
+      box.style.color = '';
+    }
+    var fb = document.createElement('span');
+    fb.id = 'ship-avatar-fallback';
+    fb.className = 'brand-avatar-fallback';
+    fb.setAttribute('aria-hidden', 'true');
+    fb.textContent = initial;
+    if (avatar && safeUrl(avatar)) {
+      var img = document.createElement('img');
+      img.src = avatar;
+      img.alt = profile.nickname || profShip || 'Profile';
+      img.onerror = function() {
+        this.remove();
+        box.appendChild(fb);
+      };
+      box.appendChild(img);
+    } else {
+      box.appendChild(fb);
+    }
+  }
+  function loadShipAvatar() {
+    var readContactsSelf = function() {
+      return fetch('/~/scry/contacts/v1/self.json')
+        .then(function(r) { return r.ok ? r.json() : null; })
+        .catch(function() { return null; })
+        .then(function(c) {
+          if (c && typeof c === 'object') return c;
+          return fetch('/~/scry/contacts/self.json')
+            .then(function(r) { return r.ok ? r.json() : null; })
+            .catch(function() { return null; });
+        });
+    };
+    return Promise.all([
+      fetch('/grubbery/contacts/api/facets')
+        .then(function(r) { return r.ok ? r.json() : null; })
+        .catch(function() { return null; }),
+      readContactsSelf()
+    ]).then(function(res) {
+      var facets = res[0] || {};
+      var pub = (facets && typeof facets === 'object' && facets['/public']) || {};
+      var self = res[1] || {};
+      var avatar = profileField(pub, 'avatar') || profileField(pub, 'image') || profileField(pub, 'picture') ||
+        profileField(self, 'avatar');
+      var color = profileField(pub, 'color') || profileField(self, 'color');
+      var nickname = profileField(pub, 'nickname') || profileField(self, 'nickname');
+      renderShipAvatar({ avatar: avatar, color: color, nickname: nickname });
+    }).catch(function() {
+      renderShipAvatar({});
+    });
+  }
   function loadHeaderMeta() {
     updateClock();
     setInterval(updateClock, 60000);
@@ -1060,9 +1140,15 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         var el = document.getElementById('ship-patp');
         if (el) el.textContent = ship;
         meShipShow();
+        var fb = document.getElementById('ship-avatar-fallback');
+        if (fb && fb.textContent === '~') {
+          var ch = ship.replace(/^~/, '').trim().charAt(0);
+          if (ch) fb.textContent = ch.toUpperCase();
+        }
         renderBento();
       })
       .catch(function() {});
+    loadShipAvatar();
     fetch('/apps/grubbery/update-window')
       .then(function(r) { return r.ok ? r.json() : null; })
       .then(function(w) {

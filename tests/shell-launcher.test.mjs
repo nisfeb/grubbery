@@ -768,3 +768,44 @@ test('suspended apps show Suspended badge on tiles, utilities dock, and details 
     vm.runInContext(`tileSig({ name: 'groups', title: 'Groups', suspended: false })`, sandbox)
   );
 });
+
+test('header avatar renders user profile image from contacts/facets with clean fallback', async () => {
+  const { sandbox, byId } = makeDom();
+  const NodeCtor = byId.get('tiles').constructor;
+  const avatarBox = new NodeCtor('a');
+  avatarBox.id = 'ship-avatar';
+  byId.set('ship-avatar', avatarBox);
+
+  await new Promise((r) => setTimeout(r, 0));
+
+  sandbox.fetch = (url) => {
+    if (url === '/grubbery/contacts/api/facets') {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ '/public': {} }) });
+    }
+    if (url === '/~/scry/contacts/v1/self.json') {
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({
+          avatar: { type: 'look', value: 'https://cdn.example/avatar.png' },
+          color: { type: 'tint', value: '0x2b.6cb0' },
+          nickname: { type: 'text', value: 'Sneagan' }
+        })
+      });
+    }
+    return Promise.resolve({ ok: false, json: () => Promise.resolve(null) });
+  };
+
+  vm.runInContext(`profShip = '~ricsul-bilwyt'; loadShipAvatar();`, sandbox);
+  await new Promise((r) => setTimeout(r, 15));
+
+  const img = avatarBox.querySelector('img');
+  assert.ok(img, 'should render profile avatar image');
+  assert.equal(img.src, 'https://cdn.example/avatar.png');
+  assert.equal(avatarBox.style.backgroundColor, '#2b6cb0');
+
+  // Broken avatar image falls back to user initial without throwing
+  img.onerror.call(img);
+  assert.equal(avatarBox.querySelector('img'), null);
+  assert.equal(avatarBox.textContent, 'S');
+  assert.doesNotMatch(homeHtml, /class="brand-mark"[\s\S]*?\/apps\/grubbery\/icon\.svg/);
+});

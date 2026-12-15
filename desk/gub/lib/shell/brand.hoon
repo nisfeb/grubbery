@@ -38,14 +38,14 @@
   ^-  ?
   !=(~ (~(int in desks) groundwire-desks))
 ::  +resolve-brand: determine the ship's brand from launcher.json (if
-::  explicitly set) and the ship's clay desks
+::  explicitly set), defaulting to %groundwire.
 ::
 ++  resolve-brand
   |=  [launcher=(unit json) desks=(set desk)]
   ^-  brand
   =/  explicit=(unit brand)  (parse-brand launcher)
   ?^  explicit  u.explicit
-  ?:((is-groundwire-desks desks) %groundwire %grubbery)
+  %groundwire
 ::  +is-root-favicon: whether a root-routed URL (through %bind-root) asks
 ::  for /favicon.ico or /favicon.svg (with optional query string)
 ::
