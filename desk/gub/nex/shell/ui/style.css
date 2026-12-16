@@ -78,10 +78,11 @@
     overflow-x: hidden;
   }
 
-  /* An app shell, not a document: the chrome holds still and only the
-     tiles scroll. Four bands stay put -- the header, Today, the picker
-     and the utilities dock -- so the ship's identity, the jump bar and
-     the sections are reachable from anywhere in a long grid.
+  /* An app shell, not a document: the header holds still and the rest
+     scrolls under it, so the ship's identity and the jump bar are
+     reachable from anywhere in a long grid. Today and the utilities
+     scroll with the tiles: the utilities are a grid of several rows
+     here, and pinning them leaves the tiles two rows on a laptop.
      100dvh, not vh: a mobile browser's toolbars change the usable
      height, and vh would put the dock under them. */
   #app {
@@ -304,12 +305,15 @@
     gap: 18px;
     flex: 1;
     min-width: 0;
-    /* min-height:0 on every flex parent down to the scroller, or the
-       grid's own height wins and the page scrolls instead */
+    /* min-height:0 on the scroller, or the content's own height wins and
+       the page scrolls instead */
     min-height: 0;
+    overflow-y: auto;
+    /* out to #app's edges, so no card's shadow is clipped */
+    margin: -18px -28px -20px;
+    padding: 18px 28px 20px;
   }
-  /* Today holds its size, and gives way first on a short window */
-  #bento-section { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+  #bento-section { flex: none; }
   .bento-section-head { flex: none; }
 
   /* ── Live Bento Today Section ── */
@@ -615,8 +619,7 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
-    flex: 1;
-    min-height: 0;
+    flex: 1 0 auto;
   }
   .picker-bar {
     flex: none;
@@ -690,13 +693,6 @@
     gap: 12px;
     align-content: start;
     padding: 2px 0 6px;
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    /* room for the shadow a tile casts, which a clipped box would cut */
-    margin: 0 -4px;
-    padding-left: 4px;
-    padding-right: 4px;
   }
   #tiles-top { flex: none; }
   .tile {
@@ -1468,18 +1464,16 @@
     .tile.is-pinned .tile-pin-btn { opacity: 1; }
   }
 
-  /* The shell wants height to divide. On a short or narrow window the
-     four bands leave the grid a sliver, so the page goes back to being
-     a document: everything scrolls together and nothing is pinned. */
+  /* On a short or narrow window the header costs too much height to pin,
+     so the page goes back to being a document. */
   @media (max-width: 640px), (max-height: 600px) {
     #app { height: auto; min-height: 100dvh; overflow: visible; }
-    #home-main, #apps-section { min-height: 0; flex: none; }
-    #bento-section { overflow-y: visible; }
-    #tiles { overflow-y: visible; flex: none; }
+    #home-main { flex: none; overflow-y: visible; margin: 0; padding: 0; }
   }
 
   @media (max-width: 640px) {
     #app { padding: 14px 14px 28px; gap: 16px; }
+    #header { margin: -14px -14px 0; padding: 14px 14px 12px; }
     #home-main { gap: 16px; }
     .bento-grid { gap: 10px; }
     .bento-card.col-4, .bento-card.col-5, .bento-card.col-6, .bento-card.col-7 { grid-column: span 12; }

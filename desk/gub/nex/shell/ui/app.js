@@ -2667,9 +2667,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   document.addEventListener('keydown', function(e) {
     if (e.key === 'Escape' && tileMenuEl) closeTileMenu(true);
   });
-  if (tilesDiv) {
-    tilesDiv.addEventListener('scroll', function() { if (tileMenuEl) closeTileMenu(false); });
-  }
+  // captured, so it hears whichever box scrolls: #home-main, or the page
+  document.addEventListener('scroll', function() { if (tileMenuEl) closeTileMenu(false); }, true);
   if (typeof window !== 'undefined' && window.addEventListener) {
     window.addEventListener('resize', function() { if (tileMenuEl) closeTileMenu(false); });
   }
