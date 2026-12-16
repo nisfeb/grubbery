@@ -5241,7 +5241,7 @@
   =/  m  (fiber:fiber:nexus ,armillary-state:helper)
   ^-  form:m
   ;<  base=(unit path)  bind:m  find-armillary-base
-  ?~  base  (pure:m (eval-armillary:helper ~ ~ ~ ~ ~ ~))
+  ?~  base  (pure:m (eval-armillary:helper ~ ~ ~ ~ ~ ~ ~))
   ;<  inf=(unit json)     bind:m  (peek-json-soft u.base %'app-inference.json')
   ;<  view=(unit json)    bind:m  (peek-json-soft u.base %'view.json')
   ;<  vend=(unit json)    bind:m  (peek-json-soft u.base %'vendor.json')
@@ -5254,6 +5254,14 @@
   ;<  acct=(unit json)    bind:m
     ?.  =(our-txt vship)  (pure:(fiber:fiber:nexus ,(unit json)) ~)
     (peek-json-soft (weld u.base /accounts/[our-txt]) %'account.json')
+  ;<  settings=(unit json)  bind:m
+    ?.  =(our-txt vship)  (pure:(fiber:fiber:nexus ,(unit json)) ~)
+    (peek-json-soft u.base %'settings.json')
+  =/  live-free=(unit ?)
+    ?~  settings  ~
+    =/  v=json  (gj:helper u.settings 'own_free')
+    ?.  ?=([%b *] v)  ~
+    `p.v
   %-  pure:m
   %:  eval-armillary:helper
     (fall inf ~)
@@ -5262,6 +5270,7 @@
     acct
     lease
     cat
+    live-free
   ==
 ::  +helper-hhmm: minutes of day -> "HH:MM"
 ::

@@ -1550,6 +1550,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function applyHelperStatus(st) {
     if (!st || typeof st !== 'object') return;
     var wasReady = !!helperStatus.ready;
+    var wasNeedsTopup = helperNeedsTopup();
     helperStatus = {
       ready: !!st.ready,
       configured: !!st.configured,
@@ -1563,7 +1564,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     };
     syncCmdBarHelperUI();
     updateHelperBalanceUI();
-    if (wasReady !== helperStatus.ready && cmdQuery) paintTiles();
+    if ((wasReady !== helperStatus.ready || wasNeedsTopup !== helperNeedsTopup()) && cmdQuery) paintTiles();
   }
 
   function loadHelperStatus() {

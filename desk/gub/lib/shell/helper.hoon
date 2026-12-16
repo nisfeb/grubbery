@@ -173,12 +173,13 @@
           acct=(unit json)
           lease=(unit json)
           cat=(unit json)
+          live-free=(unit ?)
       ==
   ^-  armillary-state
   =/  mode=@t  (gs inf 'mode')
   =/  base-url=@t  (gs inf 'base_url')
   =/  key=@t  (gs inf 'key')
-  =/  free=?  (gb inf 'free')
+  =/  free=?  (fall live-free (gb inf 'free'))
   =/  closed=?  |((gb view 'closed') ?~(acct | (gb u.acct 'closed')))
   =/  vendor=@t
     (first-non-empty ~[(gs vendor-doc 'ship') (gs view 'vendor')])
