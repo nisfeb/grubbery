@@ -78,23 +78,40 @@
     overflow-x: hidden;
   }
 
+  /* An app shell, not a document: the chrome holds still and only the
+     tiles scroll. Four bands stay put -- the header, Today, the picker
+     and the utilities dock -- so the ship's identity, the jump bar and
+     the sections are reachable from anywhere in a long grid.
+     100dvh, not vh: a mobile browser's toolbars change the usable
+     height, and vh would put the dock under them. */
   #app {
     width: 100%;
     max-width: 1220px;
-    min-height: 100vh;
+    height: 100dvh;
     margin: 0 auto;
-    padding: 20px 28px 36px;
+    padding: 20px 28px 20px;
     display: flex;
     flex-direction: column;
-    gap: 22px;
+    gap: 18px;
+    overflow: hidden;
   }
 
   /* ── Top Chrome Bar ── */
+  /* the header follows the page down: who the ship is, the jump bar and
+     the inbox are wanted from anywhere in a long grid, not only from the
+     top of it. It spans the container's padding so the backdrop reaches
+     the window edge, and sits under the menus and modals (z-index 90 and
+     up) so it never covers one. */
   #header {
+    flex: none;
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(240px, 440px) auto;
     align-items: center;
     gap: 14px;
+    margin: -20px -28px 0;
+    padding: 20px 28px 14px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
   }
 
   .ship-id {
@@ -284,10 +301,16 @@
   #home-main {
     display: flex;
     flex-direction: column;
-    gap: 22px;
+    gap: 18px;
     flex: 1;
     min-width: 0;
+    /* min-height:0 on every flex parent down to the scroller, or the
+       grid's own height wins and the page scrolls instead */
+    min-height: 0;
   }
+  /* Today holds its size, and gives way first on a short window */
+  #bento-section { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+  .bento-section-head { flex: none; }
 
   /* ── Live Bento Today Section ── */
   #bento-section:empty, #bento-section.is-hidden { display: none; }
@@ -296,7 +319,36 @@
     align-items: center;
     gap: 10px;
     margin-bottom: 10px;
+    flex: none;
   }
+  /* the chevron sits at the far end of the head, so the head reads as a
+     band you can shut rather than a label with a button stuck to it */
+  .bento-toggle {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+  .bento-toggle:hover {
+    background: var(--surface);
+    border-color: var(--border);
+    color: var(--text);
+  }
+  .bento-toggle .chev { transition: transform 0.18s ease; }
+  /* shut: the head stays, the cards go, and the grid takes the room */
+  #bento-section.is-collapsed > .bento-grid { display: none; }
+  #bento-section.is-collapsed { overflow: visible; }
+  #bento-section.is-collapsed .bento-section-head { margin-bottom: 0; }
+  #bento-section.is-collapsed .bento-toggle .chev { transform: rotate(-90deg); }
   .eyebrow {
     font-size: 11.5px;
     font-weight: 650;
@@ -563,8 +615,11 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
+    flex: 1;
+    min-height: 0;
   }
   .picker-bar {
+    flex: none;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -635,7 +690,15 @@
     gap: 12px;
     align-content: start;
     padding: 2px 0 6px;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    /* room for the shadow a tile casts, which a clipped box would cut */
+    margin: 0 -4px;
+    padding-left: 4px;
+    padding-right: 4px;
   }
+  #tiles-top { flex: none; }
   .tile {
     position: relative;
     display: flex;
@@ -945,6 +1008,7 @@
 
   /* ── Compact Utilities Grid (single Utilities view, wraps naturally) ── */
   .utilities-dock {
+    flex: none;
     background: var(--util-bg);
     border: 1px solid var(--util-border);
     border-radius: var(--radius-lg);
@@ -1402,6 +1466,16 @@
     .tile-menu-btn, .util-pill-menu { opacity: 1; }
     .tile:not(.is-pinned) .tile-pin-btn { display: none; }
     .tile.is-pinned .tile-pin-btn { opacity: 1; }
+  }
+
+  /* The shell wants height to divide. On a short or narrow window the
+     four bands leave the grid a sliver, so the page goes back to being
+     a document: everything scrolls together and nothing is pinned. */
+  @media (max-width: 640px), (max-height: 600px) {
+    #app { height: auto; min-height: 100dvh; overflow: visible; }
+    #home-main, #apps-section { min-height: 0; flex: none; }
+    #bento-section { overflow-y: visible; }
+    #tiles { overflow-y: visible; flex: none; }
   }
 
   @media (max-width: 640px) {

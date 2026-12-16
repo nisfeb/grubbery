@@ -967,6 +967,17 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     applyTheme(next);
     savePrefs({ theme: next });
   }
+  // Today can be shut, which hands its height to the tile grid -- the
+  // only thing that scrolls. The head stays either way, carrying a count
+  // of what is waiting, so shutting it hides the cards and not the news.
+  function bentoCollapsed() {
+    return !!(prefs && prefs['bento-collapsed']);
+  }
+  function toggleBento() {
+    var next = !bentoCollapsed();
+    savePrefs({ 'bento-collapsed': next });
+    renderBento();
+  }
   function clearCmdSearch() {
     cmdQuery = '';
     var inp = document.getElementById('cmd-input');
@@ -1665,11 +1676,30 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       } catch (e) {}
     });
 
+    var collapsed = bentoCollapsed();
+    sec.classList.toggle('is-collapsed', collapsed);
+    var tog = document.getElementById('bento-toggle');
+    if (tog) {
+      tog.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      tog.title = collapsed
+        ? 'Show Today'
+        : 'Collapse Today (gives the room to your apps)';
+    }
+
     var sub = document.getElementById('bento-subtitle');
     if (sub) {
-      sub.textContent = appWidgets.length
-        ? ('Live summary from ' + appWidgets.map(function(t) { return t.title || t.name; }).join(', ') + ' and inbox')
-        : 'Live notifications and permissions';
+      if (collapsed) {
+        // shut, the head is all there is: say what is waiting, or that
+        // nothing is. A bare "Today" with no cards says neither.
+        var bits = [];
+        if (asks.length) bits.push(asks.length + ' permission' + (asks.length === 1 ? '' : 's') + ' to review');
+        if (unread.length) bits.push(unread.length + ' unread');
+        sub.textContent = bits.length ? bits.join(' \u00b7 ') : 'Nothing waiting';
+      } else {
+        sub.textContent = appWidgets.length
+          ? ('Live summary from ' + appWidgets.map(function(t) { return t.title || t.name; }).join(', ') + ' and inbox')
+          : 'Live notifications and permissions';
+      }
     }
   }
 
@@ -2426,6 +2456,30 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       dialog((nextHidden ? 'hide' : 'unhide') + ' failed: ' + String((e && e.message) || e), { notice: true });
     });
   }
+  // which section a tile sits in, and the label for moving it to the
+  // other one. A docket app declares no kind of its own, so this is the
+  // only way its tile reaches Utilities.
+  function moveActionLabel(t) {
+    return (t && t.kind === 'utility') ? 'Move to Apps' : 'Move to Utilities';
+  }
+  function moveTileKind(t) {
+    if (!t || !t.name) return Promise.resolve();
+    var nextKind = (t.kind === 'utility') ? 'app' : 'utility';
+    return fetch('/grubbery/tiles/kind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: t.name, kind: nextKind })
+    }).then(function(r) {
+      if (!r.ok) {
+        return r.text().then(function(err) {
+          dialog('move failed (' + r.status + '): ' + (err || 'no reason given'), { notice: true });
+        });
+      }
+      loadTiles();
+    }).catch(function(e) {
+      dialog('move failed: ' + String((e && e.message) || e), { notice: true });
+    });
+  }
   function uninstallTile(t) {
     if (!canUninstallTile(t)) return Promise.resolve();
     var info = uninstallConfirmInfo(t, allTiles);
@@ -2478,6 +2532,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (isPinnedLink(t)) {
       items.push({ action: 'edit', label: 'Edit' });
     }
+    items.push({ action: 'move', label: moveActionLabel(t) });
     items.push({ action: 'hide', label: hideActionLabel(t) });
     if (canUninstallTile(t)) {
       items.push({ sep: true });
@@ -2510,6 +2565,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (!t) return;
     if (action === 'details') viewTile(tileEl, name);
     else if (action === 'edit') editTile(name);
+    else if (action === 'move') moveTileKind(t);
     else if (action === 'hide') toggleHideTile(t);
     else if (action === 'uninstall') uninstallTile(t);
     else if (action === 'delete') deleteTile(name);
@@ -2886,6 +2942,15 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     hb.onclick = function() {
       editBack.classList.remove('open');
       toggleHideTile(t);
+    };
+    // move this tile between Apps and Utilities (the same preference the
+    // tile menu sets, stored ship-side in tile-kinds.json)
+    var mb = document.getElementById('edit-move');
+    show('edit-move', true);
+    mb.textContent = moveActionLabel(t);
+    mb.onclick = function() {
+      editBack.classList.remove('open');
+      moveTileKind(t);
     };
     editBack.classList.add('open');
   }

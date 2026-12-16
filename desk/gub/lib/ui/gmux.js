@@ -750,8 +750,7 @@ class Gmux extends HTMLElement {
     const t = p.tabs[p.activeTab]; if (!t) return false;
     if (i < 0 || i >= t.entries.length) return false;
     const e = t.entries[i];
-    if (e && e.div) { this.#forgetPane(e.div.a); this.#forgetPane(e.div.b); }
-    else if (e && e.pane) this.#forgetPane(e.pane);
+    this.#forgetEntry(e);
     t.entries.splice(i, 1);
     if (!t.entries.length) {
       this.#dropStash(p, t);
@@ -1202,6 +1201,34 @@ class Gmux extends HTMLElement {
     this.focusPane(leaf.id);
     this.focusContent(leaf.id);
   }
+  // reveal(path): the pane ALREADY showing this moment, brought into view --
+  // its tab selected, its slot unfolded, the keyboard handed to it. Answers
+  // whether one was found, so a caller can open the moment if none was.
+  //
+  //   if (!ps.reveal(path)) ps.newTab(somewhere, path);
+  //
+  // newTab asks one pane whether it already holds a moment. That is right
+  // for "open this here", and wrong for "go and look at this": a workspace
+  // is a tree, the thing you are being sent to may be in any of it, and
+  // opening a second copy of what is already on screen is not going to it.
+  //
+  // Every pane, not a walk of the tree: a pane in a tab that is not selected
+  // is still a pane, and is exactly the one a tree walk from the visible
+  // leaves would miss. The map has them all.
+  reveal(path) {
+    if (path == null) return false;
+    const at = (e) => !!e && ((e.div || e.pane) ? this.#entrySrc(e) === path : e.path === path);
+    for (const p of this.#panes.values()) {
+      const i = p.tabs.findIndex((t) => at(t.entries[t.cursor]));
+      if (i < 0) continue;
+      this.selectTab(p.id, i);
+      this.#unfold(p);
+      this.focusPane(p.id);
+      this.focusContent(p.id);
+      return true;
+    }
+    return false;
+  }
   // closeFrom(id, path): a view in pane `id` says `path` is gone. Routed the
   // same way; every tab in the target CURRENTLY on that exact moment steps
   // off it (to the entry before, else after); a tab left with nothing closes.
@@ -1219,7 +1246,7 @@ class Gmux extends HTMLElement {
       const t = p.tabs[i], e = t.entries[t.cursor];
       if (!at(e)) continue;
       changed = true;
-      if (e.div) { this.#forgetPane(e.div.a); this.#forgetPane(e.div.b); } else if (e.pane) this.#forgetPane(e.pane);
+      this.#forgetEntry(e);
       t.entries.splice(t.cursor, 1);
       if (!t.entries.length) {
         this.#dropStash(p, t); p.tabs.splice(i, 1);
@@ -1359,7 +1386,14 @@ class Gmux extends HTMLElement {
     const pane = this.#panes.get(id);
     if (!pane) return;
     const tab = pane.tabs[pane.activeTab];
-    if (tab.cursor < tab.entries.length - 1) tab.entries.splice(tab.cursor + 1);
+    // going back past a layout and then navigating drops the tail: the
+    // entries go, and so must what they held. +dropEntry and +closeMoment
+    // have always paid this; this one did not, and leaked a live pane per
+    // layout stepped back over.
+    if (tab.cursor < tab.entries.length - 1) {
+      tab.entries.slice(tab.cursor + 1).forEach((e) => this.#forgetEntry(e));
+      tab.entries.splice(tab.cursor + 1);
+    }
     tab.entries.push(entry);
     tab.cursor = tab.entries.length - 1;
     this.#renderPane(pane); this.#afterStructure(); this.#persist();
@@ -1955,6 +1989,16 @@ class Gmux extends HTMLElement {
     this.focusContent();
     const b = document.activeElement;
     if (!b || b === document.body || !this.contains(b)) this.focus({ preventScroll: true });
+  }
+  // +forgetEntry: let go of whatever an entry held. A leaf entry holds a
+  // path and costs nothing; a division or a nested pane is a LIVE object,
+  // and dropping the entry without this leaves it in #panes with nothing
+  // pointing at it -- an orphan the walks over #panes can still find and
+  // place, which is a tab turning up where it does not belong.
+  #forgetEntry(e) {
+    if (!e) return;
+    if (e.div) { this.#forgetPane(e.div.a); this.#forgetPane(e.div.b); }
+    else if (e.pane) this.#forgetPane(e.pane);
   }
   #forgetPane(pane) { if (!pane) return; pane.tabs.forEach(t => this.#dropStash(pane, t)); try { if (this.onDestroy) this.onDestroy(pane.id, pane.body); } catch (_) {} this.#panes.delete(pane.id); this.#refIndex = null; pane.dom.remove(); }
   // after moving an entry into a new owner, fix the division's owner backref.
