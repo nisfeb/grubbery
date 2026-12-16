@@ -1105,11 +1105,21 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   cmdInput.dispatch('keydown', { key: 'ArrowDown', preventDefault: () => {} });
   assert.equal(opts[0].classList.contains('is-active'), true);
 
-  // IME composing events are ignored
+  // IME composing events (including Safari keyCode 229) are ignored
   cmdInput.dispatch('keydown', { key: 'ArrowDown', isComposing: true, preventDefault: () => {} });
   cmdInput.dispatch('keydown', { key: 'Enter', isComposing: true, preventDefault: () => {} });
+  cmdInput.dispatch('keydown', { key: 'Enter', keyCode: 229, preventDefault: () => {} });
   assert.equal(opts[0].classList.contains('is-active'), true);
   assert.equal(opened.length, 0);
+
+  // mousemove updates active highlight and mousedown on #cmd-results prevents input blur
+  opts[1].dispatch('mousemove', {});
+  assert.equal(opts[1].classList.contains('is-active'), true);
+  let mdPrevented = false;
+  cmdResults.dispatch('mousedown', { preventDefault: () => { mdPrevented = true; } });
+  assert.equal(mdPrevented, true, 'mousedown inside #cmd-results must preventDefault to keep input focus');
+  opts[0].dispatch('mousemove', {});
+  assert.equal(opts[0].classList.contains('is-active'), true);
 
   // Highlight Local Notes, reload tiles with a new prefix match ahead of it -> Local Notes stays active by key
   cmdInput.dispatch('keydown', { key: 'ArrowDown', preventDefault: () => {} });
@@ -1180,9 +1190,28 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   cmdInput.dispatch('focus');
   assert.equal(cmdResults.style.display, '');
   assert.equal(cmdResults.querySelectorAll('[data-cmd-idx]')[0].classList.contains('is-active'), true, 'dismiss resets active highlight to 0');
+  // focusout to an element inside #cmd-bar keeps dropdown open; focusout outside dismisses
+  cmdBar.dispatch('focusout', { relatedTarget: byId.get('cmd-clear') });
+  assert.equal(cmdResults.style.display, '', 'focusout inside #cmd-bar must keep dropdown open');
   cmdBar.dispatch('focusout', { relatedTarget: root });
   assert.equal(cmdResults.style.display, 'none');
   cmdInput.dispatch('focus');
+
+  // Searching in Hidden view finds both hidden tiles and visible apps
+  vm.runInContext(`
+    renderTiles([
+      { name: 'secret-app', title: 'Secret App', kind: 'app', hidden: true, href: '/apps/secret' },
+      { name: 'calendar', title: 'Calendar', kind: 'app', hidden: false, href: '/apps/calendar' }
+    ]);
+    showingHidden = true;
+  `, sb);
+  cmdInput.value = 'secret';
+  cmdInput.dispatch('input');
+  assert.equal(cmdResults.querySelectorAll('[data-cmd-idx]')[0].dataset.tile, 'secret-app');
+  cmdInput.value = 'cal';
+  cmdInput.dispatch('input');
+  assert.equal(cmdResults.querySelectorAll('[data-cmd-idx]')[0].dataset.tile, 'calendar');
+  vm.runInContext('showingHidden = false;', sb);
 
   // Empty Armillary balance: Enter on Top-Up row opens Top-Up drawer
   vm.runInContext(`

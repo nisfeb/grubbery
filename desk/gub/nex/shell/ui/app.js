@@ -1042,7 +1042,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var pinSet = {};
     for (var i = 0; i < pinned.length; i++) pinSet[pinned[i]] = true;
     var list = allTiles.filter(function(t) {
-      if (showingHidden ? !t.hidden : t.hidden) return false;
+      if (t.hidden && !showingHidden) return false;
       return ((t.title || '') + ' ' + (t.info || '') + ' ' + (t.name || '')).toLowerCase().indexOf(ql) >= 0;
     });
     list.sort(function(a, b) {
@@ -1081,7 +1081,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
   }
   function buildCmdResultsSig(q, items) {
-    var parts = [q, showingHidden ? '1' : '0', helperStatus ? helperStatus.balance_text : ''];
+    var parts = [
+      q,
+      showingHidden ? '1' : '0',
+      (helperStatus && helperStatus.ready) ? '1' : '0',
+      helperNeedsTopup() ? '1' : '0',
+      helperStatus ? helperStatus.balance_text : ''
+    ];
     for (var i = 0; i < items.length; i++) {
       var it = items[i];
       if (it.kind === 'tile') {
@@ -4209,7 +4215,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var inp = document.getElementById('cmd-input');
     var clr = document.getElementById('cmd-clear');
     var bar = document.getElementById('cmd-bar');
+    var resBox = document.getElementById('cmd-results');
     if (!inp) return;
+    if (resBox) {
+      resBox.addEventListener('mousedown', function(e) {
+        e.preventDefault();
+      });
+    }
     inp.addEventListener('input', function() {
       cmdQuery = inp.value.trim();
       cmdDropdownDismissed = false;
@@ -4226,7 +4238,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
     });
     inp.addEventListener('keydown', function(e) {
-      if (e.isComposing || helperModalOpen()) return;
+      if (e.isComposing || e.keyCode === 229 || helperModalOpen()) return;
       if (e.key === 'Escape') {
         if (cmdQuery) { clearCmdSearch(); } else { inp.blur(); }
       } else if (e.key === 'ArrowDown' && cmdQuery) {
