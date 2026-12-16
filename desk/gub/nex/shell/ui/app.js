@@ -984,12 +984,802 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (inp) { inp.value = ''; inp.focus(); }
     var clr = document.getElementById('cmd-clear');
     if (clr) clr.style.display = 'none';
+    syncCmdBarHelperUI();
     paintTiles();
   }
   function matchesCmd(t) {
     if (!cmdQuery) return true;
     var q = cmdQuery.toLowerCase();
     return ((t.title || '') + ' ' + (t.info || '') + ' ' + (t.name || '')).toLowerCase().indexOf(q) >= 0;
+  }
+
+  // -- Ship Helper (Armillary-backed system guide in the command bar) --
+  var helperUtil = (function() {
+    function stripQuestionPrefix(raw) {
+      var s = String(raw || '').trim();
+      if (s.charAt(0) === '?') s = s.slice(1).trim();
+      return s;
+    }
+    function isExplicitQuestion(raw) {
+      var s = String(raw || '').trim();
+      return s.charAt(0) === '?' && stripQuestionPrefix(s).length > 0;
+    }
+    function formatMicroUsd(micro, free) {
+      if (free) return 'Free (self-hosted)';
+      var n = Number(micro);
+      if (!isFinite(n) || n === 0) return '$0.00';
+      var neg = n < 0;
+      var mag = Math.abs(n);
+      if (mag < 10000) return neg ? '-<$0.01' : '<$0.01';
+      var cents = Math.floor((mag + 5000) / 10000);
+      var dollars = Math.floor(cents / 100);
+      var rem = cents % 100;
+      var body = '$' + dollars + '.' + (rem < 10 ? '0' : '') + rem;
+      return neg ? ('-' + body) : body;
+    }
+    function balanceTone(st) {
+      if (!st) return 'empty';
+      if (st.free) return 'free';
+      var n = Number(st.balance_micro);
+      if (!isFinite(n) || n <= 0) return 'empty';
+      if (n < 250000) return 'low';
+      return 'ok';
+    }
+    function escHtml(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+    function safeLinkUrl(u) {
+      var s = String(u || '').replace(/[\u0000-\u0020]/g, '');
+      if (!s || s.slice(0, 2) === '//') return false;
+      return safeUrl(s);
+    }
+    function renderInline(raw) {
+      var codeSlots = [];
+      var withCodes = String(raw || '').replace(/`([^`\n]+)`/g, function(_, code) {
+        var idx = codeSlots.length;
+        codeSlots.push('<code>' + escHtml(code) + '</code>');
+        return '\u0000C' + idx + '\u0000';
+      });
+      var linkSlots = [];
+      var withLinks = withCodes.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function(_, label, href) {
+        var idx = linkSlots.length;
+        if (safeLinkUrl(href)) {
+          var isExt = /^https?:/i.test(href);
+          var attrs = isExt ? ' target="_blank" rel="noopener"' : '';
+          linkSlots.push('<a href="' + escHtml(href) + '"' + attrs + '>' + escHtml(label) + '</a>');
+        } else {
+          linkSlots.push(escHtml(label));
+        }
+        return '\u0000L' + idx + '\u0000';
+      });
+      var out = escHtml(withLinks);
+      out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      out = out.replace(/(^|[^\*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+      out = out.replace(/\u0000L(\d+)\u0000/g, function(_, i) { return linkSlots[+i] || ''; });
+      out = out.replace(/\u0000C(\d+)\u0000/g, function(_, i) { return codeSlots[+i] || ''; });
+      return out;
+    }
+    function renderBlocks(chunk) {
+      var lines = String(chunk || '').replace(/\r\n/g, '\n').split('\n');
+      var html = [];
+      var i = 0;
+      while (i < lines.length) {
+        var line = lines[i];
+        if (!line.trim()) { i++; continue; }
+        var hm = /^(#{1,4})\s+(.+)$/.exec(line);
+        if (hm) {
+          var tag = hm[1].length <= 2 ? 'h3' : 'h4';
+          html.push('<' + tag + '>' + renderInline(hm[2].trim()) + '</' + tag + '>');
+          i++;
+          continue;
+        }
+        if (/^\s*[-*]\s+/.test(line)) {
+          var ul = [];
+          while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+            ul.push('<li>' + renderInline(lines[i].replace(/^\s*[-*]\s+/, '')) + '</li>');
+            i++;
+          }
+          html.push('<ul>' + ul.join('') + '</ul>');
+          continue;
+        }
+        if (/^\s*\d+\.\s+/.test(line)) {
+          var ol = [];
+          while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+            ol.push('<li>' + renderInline(lines[i].replace(/^\s*\d+\.\s+/, '')) + '</li>');
+            i++;
+          }
+          html.push('<ol>' + ol.join('') + '</ol>');
+          continue;
+        }
+        var para = [];
+        while (i < lines.length && lines[i].trim() &&
+               !/^#{1,4}\s+/.test(lines[i]) &&
+               !/^\s*[-*]\s+/.test(lines[i]) &&
+               !/^\s*\d+\.\s+/.test(lines[i])) {
+          para.push(renderInline(lines[i].trim()));
+          i++;
+        }
+        html.push('<p>' + para.join('<br>') + '</p>');
+      }
+      return html.join('');
+    }
+    function renderMarkdown(md) {
+      var text = String(md || '').replace(/\r\n/g, '\n');
+      var parts = text.split(/```/);
+      var out = [];
+      for (var i = 0; i < parts.length; i++) {
+        if (i % 2 === 1) {
+          var code = parts[i].replace(/^[a-z0-9_+-]*\n/i, '');
+          out.push('<pre><code>' + escHtml(code.replace(/\n$/, '')) + '</code></pre>');
+        } else if (parts[i].trim()) {
+          out.push(renderBlocks(parts[i]));
+        }
+      }
+      return out.join('');
+    }
+    function parseDollarsToMicro(text) {
+      var n = parseFloat(String(text == null ? '' : text).replace(/[$,\s]/g, ''));
+      if (!isFinite(n) || n <= 0) return null;
+      var m = Math.round(n * 1000000);
+      return m > 0 ? m : null;
+    }
+    function webUrl(u) {
+      return /^https?:\/\//i.test(String(u || '')) ? String(u) : '';
+    }
+    function extractTopupPlans(plans) {
+      if (!Array.isArray(plans)) return [];
+      return plans.filter(function(p) {
+        return p && typeof p === 'object' && p.id && p.kind !== 'subscription' && Number(p.price) > 0;
+      });
+    }
+    function buildPriorHistory(turns) {
+      var out = [];
+      var list = Array.isArray(turns) ? turns : [];
+      for (var i = 0; i < list.length; i++) {
+        var t = list[i];
+        if (!t || t.error || t.failed) continue;
+        if (t.role !== 'user' && t.role !== 'assistant') continue;
+        if (!t.content) continue;
+        if (out.length && out[out.length - 1].role === t.role) continue;
+        if (!out.length && t.role !== 'user') continue;
+        out.push({ role: t.role, content: t.content });
+      }
+      if (out.length && out[out.length - 1].role === 'user') out.pop();
+      return out.slice(-8);
+    }
+    return {
+      stripQuestionPrefix: stripQuestionPrefix,
+      isExplicitQuestion: isExplicitQuestion,
+      formatMicroUsd: formatMicroUsd,
+      balanceTone: balanceTone,
+      safeLinkUrl: safeLinkUrl,
+      renderMarkdown: renderMarkdown,
+      parseDollarsToMicro: parseDollarsToMicro,
+      webUrl: webUrl,
+      extractTopupPlans: extractTopupPlans,
+      buildPriorHistory: buildPriorHistory
+    };
+  })();
+
+  var helperStatus = {
+    ready: false, configured: false, funded: false, free: false,
+    balance_micro: 0, balance_text: '', mode: 'none', vendor: '', model: ''
+  };
+  var helperTurns = [];
+  var helperBusy = false;
+  var helperReqSeq = 0;
+  var helperLastModel = '';
+  var helperTopupOpen = false;
+  var helperTopupRail = 'stripe';
+  var helperTopupBusy = false;
+  var helperTopupPlans = null;
+  var helperTopupSeq = 0;
+  var helperTopupTick = null;
+  var helperTopupPoll = null;
+  var helperPayWatchTimer = null;
+  var HELPER_TOPUP_PRESETS = [5000000, 10000000, 25000000];
+  function helperTabStyle() {
+    var dark = typeof document !== 'undefined' && document.documentElement &&
+      document.documentElement.getAttribute('data-theme') === 'dark';
+    var fg = dark ? '#f0f2f7' : '#14161c';
+    var bg = dark ? '#0f1116' : '#f5f4f0';
+    var bad = dark ? '#f87171' : '#c23b2b';
+    return '<style>body{margin:0;font:17px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:' +
+      fg + ';background:' + bg + '}div{max-width:32rem;margin:18vh auto;padding:0 1rem;text-align:center}.bad{color:' +
+      bad + '}</style>';
+  }
+
+  function stopHelperTopupTimers() {
+    helperTopupSeq++;
+    helperTopupBusy = false;
+    if (helperTopupTick) { clearInterval(helperTopupTick); helperTopupTick = null; }
+    if (helperTopupPoll) { clearTimeout(helperTopupPoll); helperTopupPoll = null; }
+    if (helperPayWatchTimer) { clearTimeout(helperPayWatchTimer); helperPayWatchTimer = null; }
+  }
+
+  function setHelperTopupStatus(text, tone, html) {
+    var el = document.getElementById('helper-topup-status');
+    if (!el) return;
+    if (!text && !html) {
+      el.style.display = 'none';
+      el.textContent = '';
+      el.className = 'helper-topup-status';
+      return;
+    }
+    el.style.display = '';
+    el.className = 'helper-topup-status' + (tone ? (' ' + tone) : '');
+    if (html) el.innerHTML = html;
+    else el.textContent = text;
+  }
+
+  function syncHelperTopupControls() {
+    var box = document.getElementById('helper-topup');
+    var btn = document.getElementById('helper-topup-btn');
+    var canTopup = !!(helperStatus && helperStatus.configured && !helperStatus.free);
+    if (!canTopup) helperTopupOpen = false;
+    if (btn) {
+      btn.style.display = canTopup ? '' : 'none';
+      btn.classList.toggle('active', helperTopupOpen);
+      btn.setAttribute('aria-expanded', helperTopupOpen ? 'true' : 'false');
+    }
+    if (box) box.style.display = (canTopup && helperTopupOpen) ? '' : 'none';
+    var go = document.getElementById('helper-topup-go');
+    var inp = document.getElementById('helper-topup-input');
+    if (go) go.disabled = helperTopupBusy;
+    if (inp) inp.disabled = helperTopupBusy;
+    var presets = document.querySelectorAll('#helper-topup-presets .helper-preset');
+    for (var i = 0; i < presets.length; i++) presets[i].disabled = helperTopupBusy;
+  }
+
+  function setHelperTopupRail(rail) {
+    helperTopupRail = (rail === 'btcpay') ? 'btcpay' : 'stripe';
+    var tabs = document.querySelectorAll('.helper-rail-tabs .helper-rail');
+    for (var i = 0; i < tabs.length; i++) {
+      tabs[i].classList.toggle('active', tabs[i].getAttribute('data-rail') === helperTopupRail);
+    }
+  }
+
+  function renderHelperTopupPresets() {
+    var box = document.getElementById('helper-topup-presets');
+    if (!box) return;
+    box.innerHTML = '';
+    var plans = helperUtil.extractTopupPlans(helperTopupPlans);
+    plans.forEach(function(p) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'helper-preset';
+      b.disabled = helperTopupBusy;
+      var priceTxt = helperUtil.formatMicroUsd(p.price, false);
+      var credTxt = (p.credit && Number(p.credit) !== Number(p.price))
+        ? ('<span class="helper-preset-sub">' + esc(helperUtil.formatMicroUsd(p.credit, false)) + ' credit</span>')
+        : '';
+      b.innerHTML = esc(p.name || priceTxt) + ' \u00b7 ' + esc(priceTxt) + credTxt;
+      b.onclick = function() {
+        startHelperTopup({ rail: helperTopupRail, plan: p.id }, priceTxt);
+      };
+      box.appendChild(b);
+    });
+    HELPER_TOPUP_PRESETS.forEach(function(micro) {
+      var lbl = helperUtil.formatMicroUsd(micro, false);
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'helper-preset';
+      b.disabled = helperTopupBusy;
+      b.textContent = lbl;
+      b.onclick = function() {
+        startHelperTopup({ rail: helperTopupRail, amount: micro }, lbl);
+      };
+      box.appendChild(b);
+    });
+  }
+
+  function toggleHelperTopup(forceOpen) {
+    if (!helperStatus || !helperStatus.configured || helperStatus.free) return;
+    helperTopupOpen = (forceOpen === true) ? true : !helperTopupOpen;
+    syncHelperTopupControls();
+    if (!helperTopupOpen) return;
+    renderHelperTopupPresets();
+    if (helperTopupPlans === null) {
+      helperTopupPlans = [];
+      fetch('/apps/armillary/api/plans')
+        .then(function(r) { return r.ok ? r.json() : []; })
+        .then(function(list) {
+          helperTopupPlans = Array.isArray(list) ? list : [];
+          if (helperTopupOpen) renderHelperTopupPresets();
+        })
+        .catch(function() {});
+    }
+  }
+
+  function submitHelperTopupCustom(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    if (helperTopupBusy) return;
+    var inp = document.getElementById('helper-topup-input');
+    if (!inp) return;
+    var micro = helperUtil.parseDollarsToMicro(inp.value);
+    if (!micro) {
+      setHelperTopupStatus('Enter a dollar amount above zero.', 'bad');
+      inp.focus();
+      return;
+    }
+    var lbl = helperUtil.formatMicroUsd(micro, false);
+    inp.value = '';
+    startHelperTopup({ rail: helperTopupRail, amount: micro }, lbl);
+  }
+
+  function watchHelperPayment(nonce, amountLabel, seq) {
+    var started = Date.now();
+    var who = (helperStatus && helperStatus.vendor) || 'your vendor';
+    function round() {
+      if (seq !== helperTopupSeq) return;
+      fetch('/apps/armillary/api/account?fresh=1')
+        .then(function(r) { return r.ok ? r.json() : null; })
+        .then(function(acct) {
+          if (seq !== helperTopupSeq) return;
+          if (acct && typeof acct === 'object' && typeof acct.balance === 'number') {
+            helperStatus.balance_micro = acct.balance;
+            helperStatus.balance_text = helperUtil.formatMicroUsd(acct.balance, !!acct.free);
+            helperStatus.free = !!acct.free;
+            helperStatus.funded = !acct.closed && (helperStatus.free || acct.balance > 0);
+            helperStatus.ready = helperStatus.configured && helperStatus.funded;
+            syncCmdBarHelperUI();
+            updateHelperBalanceUI();
+            if (helperModalOpen()) renderHelperBody();
+          }
+          var row = (acct && acct.checkouts && acct.checkouts[nonce]) || {};
+          var age = Date.now() - started;
+          var amt = row.amount ? helperUtil.formatMicroUsd(row.amount, false) : amountLabel;
+          if (row.status === 'paid') {
+            setHelperTopupStatus('Payment received: ' + amt + ' added to your Armillary balance.', 'ok');
+            return;
+          }
+          if (row.status === 'failed') {
+            setHelperTopupStatus('The ' + amt + ' payment did not go through.', 'bad');
+            return;
+          }
+          if (row.status === 'expired') {
+            setHelperTopupStatus('The ' + amt + ' checkout expired before payment.', 'bad');
+            return;
+          }
+          if (row.status === 'cancelled' || row.status === 'refused') {
+            setHelperTopupStatus('Checkout was ' + row.status + '.', 'bad');
+            return;
+          }
+          if (row.status === 'processing') {
+            if (age > 2 * 3600000) return;
+            setHelperTopupStatus('Bitcoin payment of ' + amt + ' seen; waiting for confirmations.');
+          } else if (age > 15 * 60000) {
+            setHelperTopupStatus('Stopped checking after 15 minutes. Open Armillary to see checkout status.');
+            return;
+          } else {
+            setHelperTopupStatus('Waiting for your ' + amt + ' payment from ' + who + '. Balance updates automatically.');
+          }
+          helperPayWatchTimer = setTimeout(round, 10000);
+        })
+        .catch(function() {
+          if (seq !== helperTopupSeq) return;
+          if (Date.now() - started < 15 * 60000) {
+            helperPayWatchTimer = setTimeout(round, 10000);
+          }
+        });
+    }
+    helperPayWatchTimer = setTimeout(round, 4000);
+  }
+
+  function startHelperTopup(body, amountLabel) {
+    if (helperTopupBusy) return;
+    stopHelperTopupTimers();
+    var seq = helperTopupSeq;
+    helperTopupBusy = true;
+    syncHelperTopupControls();
+    // Open the checkout tab inside the user's click so popup blockers allow it.
+    var tab = null;
+    try {
+      tab = window.open('', '_blank');
+      if (tab) { tab.opener = null; tab.document.title = 'Armillary Checkout'; }
+    } catch (e) { tab = null; }
+    var who = (helperStatus && helperStatus.vendor) || 'your vendor';
+    var t0 = Date.now();
+    var polls = 0;
+    var curMsg = '';
+    function paintTab(msg, bad, extraHtml) {
+      if (!tab) return;
+      try {
+        tab.document.body.innerHTML = helperTabStyle() +
+          '<div class="' + (bad ? 'bad' : '') + '">' + esc(msg) + (extraHtml || '') + '</div>';
+      } catch (e) {}
+    }
+    function tell(msg, bad) {
+      curMsg = bad ? '' : msg;
+      var line = msg + (bad ? '' : (' (' + Math.round((Date.now() - t0) / 1000) + ' s)'));
+      setHelperTopupStatus(line, bad ? 'bad' : '');
+      paintTab(line, bad, bad ? '<p>You can close this tab.</p>' : '');
+    }
+    function finish() {
+      if (helperTopupTick) { clearInterval(helperTopupTick); helperTopupTick = null; }
+      helperTopupBusy = false;
+      syncHelperTopupControls();
+    }
+    function fail(msg) {
+      if (seq !== helperTopupSeq) return;
+      tell(msg || 'Could not start checkout.', true);
+      finish();
+    }
+    helperTopupTick = setInterval(function() {
+      if (seq !== helperTopupSeq) { clearInterval(helperTopupTick); helperTopupTick = null; return; }
+      if (curMsg) tell(curMsg, false);
+    }, 1000);
+    tell('Placing top-up order on your ship', false);
+    var reqBody = Object.assign({}, body, { wait: false });
+    fetch('/apps/armillary/api/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(reqBody)
+    })
+      .then(function(r) {
+        return r.json().catch(function() { return {}; }).then(function(d) {
+          if (!r.ok) throw new Error((d && d.error && d.error.message) || ('Checkout failed (' + r.status + ')'));
+          return d;
+        });
+      })
+      .then(function(started) {
+        if (seq !== helperTopupSeq) return;
+        var nonce = started && started.nonce;
+        if (!nonce) throw new Error('Armillary did not return a checkout order.');
+        function poll() {
+          if (seq !== helperTopupSeq) return;
+          polls++;
+          var url = '/apps/armillary/api/checkout/' + encodeURIComponent(nonce) + (polls % 2 ? '' : '?nudge=1');
+          fetch(url)
+            .then(function(r) {
+              return r.json().catch(function() { return {}; }).then(function(d) {
+                if (!r.ok) throw new Error((d && d.error && d.error.message) || ('Checkout check failed (' + r.status + ')'));
+                return d;
+              });
+            })
+            .then(function(p) {
+              if (seq !== helperTopupSeq) return;
+              if (p.phase === 'answered') {
+                var payUrl = helperUtil.webUrl(p.url);
+                if (!payUrl || p.status === 'refused' || p.status === 'unavailable') {
+                  fail(who + ' refused the checkout: ' + (p.note || p.status || 'unavailable'));
+                  return;
+                }
+                if (tab) {
+                  paintTab('Checkout ready, opening it…', false, '');
+                  tab.location.replace(payUrl);
+                  setHelperTopupStatus('Checkout opened in a new tab. Waiting for payment confirmation.');
+                } else {
+                  setHelperTopupStatus('', '', 'Checkout ready: <a href="' + esc(payUrl) + '" target="_blank" rel="noopener">open checkout</a>');
+                }
+                finish();
+                watchHelperPayment(nonce, amountLabel, seq);
+                return;
+              }
+              if (Date.now() - t0 > 90000) {
+                fail('No answer from ' + who + ' in 90 s. Check Armillary under Checkouts for the link.');
+                return;
+              }
+              tell(p.phase === 'sent'
+                ? ('Sent to ' + who + '; waiting for the checkout')
+                : (p.phase === 'queued' ? ('Sending the order to ' + who) : 'Placing top-up order on your ship'), false);
+              helperTopupPoll = setTimeout(poll, 1500);
+            })
+            .catch(function(err) { fail(err && err.message); });
+        }
+        poll();
+      })
+      .catch(function(err) { fail(err && err.message); });
+  }
+
+  function helperNeedsTopup() {
+    return !!(helperStatus && helperStatus.configured && !helperStatus.funded && !helperStatus.free);
+  }
+
+  function helperModalOpen() {
+    var hb = document.getElementById('helper-backdrop');
+    return !!(hb && hb.classList.contains('open'));
+  }
+
+  function syncCmdBarHelperUI() {
+    var inp = document.getElementById('cmd-input');
+    var bar = document.getElementById('cmd-bar');
+    var askBtn = document.getElementById('cmd-ask');
+    var ready = !!(helperStatus && helperStatus.ready);
+    var needsTopup = helperNeedsTopup();
+    if (bar) bar.classList.toggle('helper-ready', ready);
+    if (inp) {
+      inp.placeholder = ready
+        ? 'Jump to app, utility, or ask for help\u2026'
+        : 'Jump to app or utility\u2026';
+      inp.setAttribute('aria-label', ready
+        ? 'Filter apps and utilities, or ask for help'
+        : 'Filter apps and utilities');
+    }
+    if (askBtn) {
+      var q = helperUtil.stripQuestionPrefix(cmdQuery);
+      if (ready && q) {
+        askBtn.textContent = 'Ask';
+        askBtn.title = 'Ask Ship Helper (Shift+Enter)';
+        askBtn.style.display = '';
+      } else if (needsTopup && q) {
+        askBtn.textContent = 'Top up';
+        askBtn.title = 'Armillary balance is empty. Click to top up.';
+        askBtn.style.display = '';
+      } else {
+        askBtn.style.display = 'none';
+      }
+    }
+  }
+
+  function updateHelperBalanceUI() {
+    var pill = document.getElementById('helper-balance');
+    var meta = document.getElementById('helper-meta');
+    if (pill) {
+      var hasInfo = !!(helperStatus && (helperStatus.configured || helperStatus.balance_text || helperStatus.free));
+      if (hasInfo) {
+        var tone = helperUtil.balanceTone(helperStatus);
+        var label = helperStatus.free
+          ? 'Armillary \u00b7 Free'
+          : ('Armillary \u00b7 ' + (helperStatus.balance_text || helperUtil.formatMicroUsd(helperStatus.balance_micro, false)));
+        pill.textContent = label;
+        pill.className = 'helper-balance' +
+          (tone === 'free' ? ' is-free' : (tone === 'low' ? ' is-low' : (tone === 'empty' ? ' is-empty' : '')));
+        var detail = helperStatus.free
+          ? 'Self-hosted Armillary inference (no charge)'
+          : ('Armillary balance' + (helperStatus.vendor ? (' via ' + helperStatus.vendor) : '') + (helperStatus.mode && helperStatus.mode !== 'none' ? (' (' + helperStatus.mode + ')') : ''));
+        pill.title = detail + ' (open Armillary)';
+        pill.style.display = '';
+      } else {
+        pill.style.display = 'none';
+      }
+    }
+    if (meta) {
+      var mod = helperLastModel || (helperStatus && helperStatus.model) || '';
+      var left = mod ? ('Model: ' + esc(mod)) : 'Powered by Armillary';
+      meta.innerHTML = '<span>' + left + '</span><a href="/apps/armillary" target="_blank" rel="noopener">Manage in Armillary</a>';
+    }
+    syncHelperTopupControls();
+  }
+
+  function applyHelperStatus(st) {
+    if (!st || typeof st !== 'object') return;
+    var wasReady = !!helperStatus.ready;
+    helperStatus = {
+      ready: !!st.ready,
+      configured: !!st.configured,
+      funded: !!st.funded,
+      free: !!st.free,
+      balance_micro: typeof st.balance_micro === 'number' ? st.balance_micro : 0,
+      balance_text: typeof st.balance_text === 'string' ? st.balance_text : '',
+      mode: typeof st.mode === 'string' ? st.mode : 'none',
+      vendor: typeof st.vendor === 'string' ? st.vendor : '',
+      model: typeof st.model === 'string' ? st.model : ''
+    };
+    syncCmdBarHelperUI();
+    updateHelperBalanceUI();
+    if (wasReady !== helperStatus.ready && cmdQuery) paintTiles();
+  }
+
+  function loadHelperStatus() {
+    return fetch('/apps/grubbery/helper/status')
+      .then(function(r) { return r.ok ? r.json() : null; })
+      .then(function(st) { if (st) applyHelperStatus(st); })
+      .catch(function() {});
+  }
+
+  function refreshArmillaryBalanceLive() {
+    if (!helperStatus || helperStatus.free || !helperStatus.configured) return;
+    fetch('/apps/armillary/api/account?fresh=1')
+      .then(function(r) { return r.ok ? r.json() : null; })
+      .then(function(acct) {
+        if (!acct || typeof acct !== 'object') return;
+        if (typeof acct.balance === 'number') {
+          helperStatus.balance_micro = acct.balance;
+          helperStatus.balance_text = helperUtil.formatMicroUsd(acct.balance, !!acct.free);
+          helperStatus.free = !!acct.free;
+          helperStatus.funded = !acct.closed && (helperStatus.free || acct.balance > 0);
+          helperStatus.ready = helperStatus.configured && helperStatus.funded;
+          syncCmdBarHelperUI();
+          updateHelperBalanceUI();
+        }
+      })
+      .catch(function() {});
+  }
+
+  function renderHelperBody() {
+    var body = document.getElementById('helper-body');
+    if (!body) return;
+    body.innerHTML = '';
+    helperTurns.forEach(function(t) {
+      if (t.role === 'user') {
+        var q = document.createElement('div');
+        q.className = 'helper-turn-q';
+        q.textContent = t.content;
+        body.appendChild(q);
+      } else if (t.error) {
+        var err = document.createElement('div');
+        err.className = 'helper-error';
+        err.innerHTML = '<div>' + esc(t.content) + '</div>' +
+          (t.emptyBalance
+            ? '<div class="helper-error-actions"><button type="button" class="hdr-btn primary" onclick="toggleHelperTopup(true)">Top up now</button><a class="hdr-btn" href="/apps/armillary" target="_blank" rel="noopener">Open Armillary</a></div>'
+            : '');
+        body.appendChild(err);
+      } else {
+        var ans = document.createElement('div');
+        ans.className = 'helper-turn-a';
+        ans.innerHTML = helperUtil.renderMarkdown(t.content) +
+          (t.truncated ? '<div class="helper-trunc-note">Response reached the length limit. Ask a follow-up to continue.</div>' : '');
+        body.appendChild(ans);
+      }
+    });
+    if (!helperTurns.length && !helperBusy && helperNeedsTopup()) {
+      var note = document.createElement('div');
+      note.className = 'helper-empty-note';
+      note.textContent = 'Your Armillary balance is ' + (helperStatus.balance_text || '$0.00') +
+        '. Top up above to ask Ship Helper questions.';
+      body.appendChild(note);
+    }
+    if (helperBusy) {
+      var ld = document.createElement('div');
+      ld.className = 'helper-loading';
+      var mod = (helperStatus && helperStatus.model) ? ('Asking ' + helperStatus.model + '\u2026') : 'Thinking\u2026';
+      ld.innerHTML = '<div class="spinner"></div><span>' + esc(mod) + '</span>';
+      body.appendChild(ld);
+    }
+    var fInp = document.getElementById('helper-followup');
+    var fBtn = document.getElementById('helper-send');
+    var disableAsk = helperBusy || !helperStatus.ready;
+    if (fInp) fInp.disabled = disableAsk;
+    if (fBtn) fBtn.disabled = disableAsk;
+    body.scrollTop = body.scrollHeight;
+  }
+
+  function focusHelperModal(preferTopup) {
+    var cmdInp = document.getElementById('cmd-input');
+    if (cmdInp && document.activeElement === cmdInp) cmdInp.blur();
+    if (preferTopup) {
+      var tInp = document.getElementById('helper-topup-input');
+      if (tInp && !tInp.disabled) { tInp.focus(); return; }
+    }
+    var panel = document.getElementById('helper-panel');
+    if (panel) panel.focus();
+  }
+
+  function openHelper(question) {
+    if (helperBusy) return;
+    var q = helperUtil.stripQuestionPrefix(question);
+    if (!q) return;
+    if (helperNeedsTopup()) { openHelperTopup(q); return; }
+    helperTurns = [];
+    helperLastModel = '';
+    var back = document.getElementById('helper-backdrop');
+    if (back) back.classList.add('open');
+    updateHelperBalanceUI();
+    focusHelperModal(false);
+    askHelper(q);
+  }
+
+  function openHelperTopup(pendingQuestion) {
+    if (helperBusy) return;
+    helperTurns = [];
+    helperLastModel = '';
+    var back = document.getElementById('helper-backdrop');
+    if (back) back.classList.add('open');
+    updateHelperBalanceUI();
+    toggleHelperTopup(true);
+    var fInp = document.getElementById('helper-followup');
+    if (fInp && pendingQuestion) fInp.value = pendingQuestion;
+    renderHelperBody();
+    focusHelperModal(true);
+  }
+
+  function askFromCmdBar() {
+    if (helperBusy) return;
+    var q = helperUtil.stripQuestionPrefix(cmdQuery);
+    if (!q) return;
+    var ready = !!(helperStatus && helperStatus.ready);
+    var needsTopup = helperNeedsTopup();
+    if (!ready && !needsTopup) return;
+    cmdQuery = '';
+    var inp = document.getElementById('cmd-input');
+    if (inp) inp.value = '';
+    var clr = document.getElementById('cmd-clear');
+    if (clr) clr.style.display = 'none';
+    syncCmdBarHelperUI();
+    paintTiles();
+    if (ready) openHelper(q);
+    else openHelperTopup(q);
+  }
+
+  function submitHelperFollowup(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    var fInp = document.getElementById('helper-followup');
+    if (!fInp || helperBusy || !helperStatus.ready) return;
+    var q = helperUtil.stripQuestionPrefix(fInp.value);
+    if (!q) return;
+    fInp.value = '';
+    askHelper(q);
+  }
+
+  function askHelper(question) {
+    if (helperBusy) return;
+    var prior = helperUtil.buildPriorHistory(helperTurns);
+    var userTurn = { role: 'user', content: question };
+    helperTurns.push(userTurn);
+    helperBusy = true;
+    var seq = ++helperReqSeq;
+    renderHelperBody();
+    fetch('/apps/grubbery/helper/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: question, history: prior })
+    })
+      .then(function(r) {
+        return r.json().catch(function() { return {}; }).then(function(data) {
+          return { ok: r.ok, statusCode: r.status, data: data || {} };
+        });
+      })
+      .then(function(res) {
+        if (seq !== helperReqSeq) return;
+        helperBusy = false;
+        if (res.data.status) applyHelperStatus(res.data.status);
+        if (res.ok && res.data.answer) {
+          if (res.data.model) helperLastModel = res.data.model;
+          helperTurns.push({
+            role: 'assistant',
+            content: res.data.answer,
+            truncated: !!res.data.truncated
+          });
+          updateHelperBalanceUI();
+          refreshArmillaryBalanceLive();
+        } else {
+          userTurn.failed = true;
+          helperTurns.push({
+            role: 'assistant',
+            content: res.data.error || ('Helper request failed (' + res.statusCode + ').'),
+            error: true,
+            emptyBalance: res.statusCode === 402
+          });
+        }
+        renderHelperBody();
+        var fInp = document.getElementById('helper-followup');
+        if (fInp && !fInp.disabled) fInp.focus();
+      })
+      .catch(function() {
+        if (seq !== helperReqSeq) return;
+        helperBusy = false;
+        userTurn.failed = true;
+        helperTurns.push({
+          role: 'assistant',
+          content: 'Could not reach your ship to answer that question.',
+          error: true
+        });
+        renderHelperBody();
+      });
+  }
+
+  function closeHelper(e) {
+    if (e.target === document.getElementById('helper-backdrop')) closeHelperNow();
+  }
+
+  function closeHelperNow() {
+    helperReqSeq++;
+    helperBusy = false;
+    helperTurns = [];
+    // Keep any active checkout poll or payment watch alive so closing the
+    // dialog while paying in another tab still opens checkout and updates balance.
+    helperTopupOpen = false;
+    syncHelperTopupControls();
+    var back = document.getElementById('helper-backdrop');
+    if (back) back.classList.remove('open');
+    var fInp = document.getElementById('helper-followup');
+    if (fInp) fInp.value = '';
   }
   function paintUtilitiesDock() {
     var dock = document.getElementById('utilities-dock');
@@ -2119,10 +2909,35 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     // '' would delete them and force an image reload next time).
     while (tilesDiv.firstChild) tilesDiv.removeChild(tilesDiv.firstChild);
     if (!list.length) {
-      var msg = cmdQuery
-        ? ('No matches for "' + cmdQuery + '"')
-        : (showingHidden ? 'No hidden tiles' : 'No apps yet');
-      tilesDiv.appendChild(emptyNote(msg));
+      if (cmdQuery && helperStatus && helperStatus.ready && helperUtil.stripQuestionPrefix(cmdQuery)) {
+        var qText = helperUtil.stripQuestionPrefix(cmdQuery);
+        var card = document.createElement('div');
+        card.className = 'helper-prompt-card';
+        card.innerHTML =
+          '<div class="helper-prompt-copy">' +
+            '<span class="helper-prompt-eyebrow">Ship Helper</span>' +
+            '<span class="helper-prompt-text">Ask about \u201c' + esc(qText) + '\u201d</span>' +
+            '<span class="helper-prompt-sub">Press Enter to ask your ship\u2019s system guide via Armillary</span>' +
+          '</div>' +
+          '<button type="button" class="hdr-btn primary" onclick="askFromCmdBar()">Ask</button>';
+        tilesDiv.appendChild(card);
+      } else if (cmdQuery && helperNeedsTopup() && helperUtil.stripQuestionPrefix(cmdQuery)) {
+        var cardEmpty = document.createElement('div');
+        cardEmpty.className = 'helper-prompt-card';
+        cardEmpty.innerHTML =
+          '<div class="helper-prompt-copy">' +
+            '<span class="helper-prompt-eyebrow">Ship Helper \u00b7 Armillary ' + esc(helperStatus.balance_text || '$0.00') + '</span>' +
+            '<span class="helper-prompt-text">Top up Armillary to ask Ship Helper</span>' +
+            '<span class="helper-prompt-sub">Your Armillary balance is empty. Add credit to unlock system help.</span>' +
+          '</div>' +
+          '<button type="button" class="hdr-btn primary" onclick="askFromCmdBar()">Top up</button>';
+        tilesDiv.appendChild(cardEmpty);
+      } else {
+        var msg = cmdQuery
+          ? ('No matches for "' + cmdQuery + '"')
+          : (showingHidden ? 'No hidden tiles' : 'No apps yet');
+        tilesDiv.appendChild(emptyNote(msg));
+      }
     } else {
       paintTileGroup(list, tabSectionLabel(tileTab), !showingHidden && !cmdQuery);
       if (loadingTile && !showingHidden) tilesDiv.appendChild(loadingTile);
@@ -3062,16 +3877,22 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   loadTiles();
   loadHeaderMeta();
+  loadHelperStatus();
   setInterval(function() {
     if (typeof document !== 'undefined' && document.hidden) return;
     loadWidgets();
   }, 300000);
   document.addEventListener('visibilitychange', function() {
-    if (!document.hidden) loadWidgets();
+    if (!document.hidden) {
+      loadWidgets();
+      loadHelperStatus();
+    }
   });
 
   // Quick-jump command bar: Cmd/Ctrl+K or '/' focuses, live filters tiles
-  // and utilities, Enter launches the first visible match.
+  // and utilities, Enter launches the first visible match, or triggers Ship
+  // Helper when Armillary is configured and funded and either no tile matches
+  // or the user explicitly prompts (prefix '?' or Shift/Cmd/Ctrl+Enter).
   (function wireCommandBar() {
     var inp = document.getElementById('cmd-input');
     var clr = document.getElementById('cmd-clear');
@@ -3079,19 +3900,38 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     inp.addEventListener('input', function() {
       cmdQuery = inp.value.trim();
       if (clr) clr.style.display = cmdQuery ? '' : 'none';
+      syncCmdBarHelperUI();
       paintTiles();
     });
     inp.addEventListener('keydown', function(e) {
+      if (helperModalOpen()) return;
       if (e.key === 'Escape') {
         if (cmdQuery) { clearCmdSearch(); } else { inp.blur(); }
       } else if (e.key === 'Enter' && cmdQuery) {
+        var canPrompt = (helperStatus && helperStatus.ready) || helperNeedsTopup();
+        var forceAsk = (e.shiftKey || e.metaKey || e.ctrlKey) || helperUtil.isExplicitQuestion(cmdQuery);
+        if (forceAsk && canPrompt && helperUtil.stripQuestionPrefix(cmdQuery)) {
+          e.preventDefault();
+          askFromCmdBar();
+          return;
+        }
         var first = tilesDiv.querySelector('.tile .tile-link');
         if (first && first.href && safeUrl(first.href)) {
           window.open(first.href, '_blank', 'noopener');
+        } else if (canPrompt && helperUtil.stripQuestionPrefix(cmdQuery)) {
+          e.preventDefault();
+          askFromCmdBar();
         }
       }
     });
     document.addEventListener('keydown', function(e) {
+      if (helperModalOpen()) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeHelperNow();
+        }
+        return;
+      }
       var tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
       var inField = tag === 'input' || tag === 'textarea' || tag === 'select';
       if (((e.metaKey || e.ctrlKey) && e.key && e.key.toLowerCase() === 'k') || (e.key === '/' && !inField)) {
