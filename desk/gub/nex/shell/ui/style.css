@@ -78,23 +78,41 @@
     overflow-x: hidden;
   }
 
+  /* An app shell, not a document: the header holds still and the rest
+     scrolls under it, so the ship's identity and the jump bar are
+     reachable from anywhere in a long grid. Today and the utilities
+     scroll with the tiles: the utilities are a grid of several rows
+     here, and pinning them leaves the tiles two rows on a laptop.
+     100dvh, not vh: a mobile browser's toolbars change the usable
+     height, and vh would put the dock under them. */
   #app {
     width: 100%;
     max-width: 1220px;
-    min-height: 100vh;
+    height: 100dvh;
     margin: 0 auto;
-    padding: 20px 28px 36px;
+    padding: 20px 28px 20px;
     display: flex;
     flex-direction: column;
-    gap: 22px;
+    gap: 18px;
+    overflow: hidden;
   }
 
   /* ── Top Chrome Bar ── */
+  /* the header follows the page down: who the ship is, the jump bar and
+     the inbox are wanted from anywhere in a long grid, not only from the
+     top of it. It spans the container's padding so the backdrop reaches
+     the window edge, and sits under the menus and modals (z-index 90 and
+     up) so it never covers one. */
   #header {
+    flex: none;
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(240px, 440px) auto;
     align-items: center;
     gap: 14px;
+    margin: -20px -28px 0;
+    padding: 20px 28px 14px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
   }
 
   .ship-id {
@@ -284,10 +302,19 @@
   #home-main {
     display: flex;
     flex-direction: column;
-    gap: 22px;
+    gap: 18px;
     flex: 1;
     min-width: 0;
+    /* min-height:0 on the scroller, or the content's own height wins and
+       the page scrolls instead */
+    min-height: 0;
+    overflow-y: auto;
+    /* out to #app's edges, so no card's shadow is clipped */
+    margin: -18px -28px -20px;
+    padding: 18px 28px 20px;
   }
+  #bento-section { flex: none; }
+  .bento-section-head { flex: none; }
 
   /* ── Live Bento Today Section ── */
   #bento-section:empty, #bento-section.is-hidden { display: none; }
@@ -296,7 +323,36 @@
     align-items: center;
     gap: 10px;
     margin-bottom: 10px;
+    flex: none;
   }
+  /* the chevron sits at the far end of the head, so the head reads as a
+     band you can shut rather than a label with a button stuck to it */
+  .bento-toggle {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+  .bento-toggle:hover {
+    background: var(--surface);
+    border-color: var(--border);
+    color: var(--text);
+  }
+  .bento-toggle .chev { transition: transform 0.18s ease; }
+  /* shut: the head stays, the cards go, and the grid takes the room */
+  #bento-section.is-collapsed > .bento-grid { display: none; }
+  #bento-section.is-collapsed { overflow: visible; }
+  #bento-section.is-collapsed .bento-section-head { margin-bottom: 0; }
+  #bento-section.is-collapsed .bento-toggle .chev { transform: rotate(-90deg); }
   .eyebrow {
     font-size: 11.5px;
     font-weight: 650;
@@ -563,8 +619,10 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
+    flex: 1 0 auto;
   }
   .picker-bar {
+    flex: none;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -636,6 +694,7 @@
     align-content: start;
     padding: 2px 0 6px;
   }
+  #tiles-top { flex: none; }
   .tile {
     position: relative;
     display: flex;
@@ -945,6 +1004,7 @@
 
   /* ── Compact Utilities Grid (single Utilities view, wraps naturally) ── */
   .utilities-dock {
+    flex: none;
     background: var(--util-bg);
     border: 1px solid var(--util-border);
     border-radius: var(--radius-lg);
@@ -1404,8 +1464,16 @@
     .tile.is-pinned .tile-pin-btn { opacity: 1; }
   }
 
+  /* On a short or narrow window the header costs too much height to pin,
+     so the page goes back to being a document. */
+  @media (max-width: 640px), (max-height: 600px) {
+    #app { height: auto; min-height: 100dvh; overflow: visible; }
+    #home-main { flex: none; overflow-y: visible; margin: 0; padding: 0; }
+  }
+
   @media (max-width: 640px) {
     #app { padding: 14px 14px 28px; gap: 16px; }
+    #header { margin: -14px -14px 0; padding: 14px 14px 12px; }
     #home-main { gap: 16px; }
     .bento-grid { gap: 10px; }
     .bento-card.col-4, .bento-card.col-5, .bento-card.col-6, .bento-card.col-7 { grid-column: span 12; }

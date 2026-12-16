@@ -123,6 +123,12 @@
 ::  a single take too big for the loom is not helped by any budget.
 ::
 ++  take-budget  ^-(@ud 50)
+::  +build-budget: how much source, in bytes, a live build compiles in one
+::  event before it holds the rest for the next (see +build-code-with).
+::  Compiling runs near 20 us a byte, so this is about two seconds; a
+::  single bigger file still compiles whole, in an event of its own.
+::
+++  build-budget  ^-(@ud 100.000)
 ::  +tally-cap: how many takes /grubbery/api/queue will group by grub
 ::  before answering with counts alone. The grouping is a roll into a map
 ::  and a sort, both of which run inside the request's event.
@@ -179,7 +185,7 @@
 ::  reference, and it only changes with the agent itself.
 ::
 =/  sut-hash=@uv  (sham q:sut)
-=|  state-18:migrations
+=|  state-live:migrations
 =*  state  -
 ::
 =<
@@ -206,14 +212,18 @@
   ::
   ::  Emptying it would truncate a cascade the take budget had split
   ::  across events, and nack nobody: the caller would never hear.
-  !>(state)
+  ::
+  ::  A held build does NOT cross an upgrade: its chunks were compiled
+  ::  by the compiler and the source as they were. +live-to-stored
+  ::  drops them, for the same reason the pool is banged above.
+  !>((live-to-stored:migrations state))
 ::
 ++  on-load
   |=  old-state=vase
   ^-  (quip card _this)
   =/  old  !<(versioned-state old-state)
   ?:  ?=(%18 -.old)
-    =.  state  old
+    =.  state  (stored-to-live:migrations old)
     =^  start-cards  state
       abet:cold-start:hc
     [start-cards this]
@@ -221,33 +231,33 @@
   ::  a watcher was told about is pinned until it reads. One queued before
   ::  keeps the versions alone.
   ?:  ?=(%17 -.old)
-    =.  state  (state-17-to-18:migrations old)
+    =.  state  (stored-to-live:migrations (state-17-to-18:migrations old))
     =^  start-cards  state
       abet:cold-start:hc
     [start-cards this]
   ::  %16 -> %17: ckey and namespace leave the ject; every stored ject is
   ::  rewritten to the new shape in place.
   ?:  ?=(%16 -.old)
-    =.  state  (state-17-to-18:migrations (state-16-to-17:migrations old))
+    =.  state  (stored-to-live:migrations (state-17-to-18:migrations (state-16-to-17:migrations old)))
     =^  start-cards  state
       abet:cold-start:hc
     [start-cards this]
   ::  %15 -> %17: the kernel gained a halt flag, and parked takes stopped
   ::  being discarded at save -- see +on-save.
   ?:  ?=(%15 -.old)
-    =.  state  (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations old)))
+    =.  state  (stored-to-live:migrations (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations old))))
     =^  start-cards  state
       abet:cold-start:hc
     [start-cards this]
   ::  %14 -> %15: no tomb pace; a dropped version is absent.
   ?:  ?=(%14 -.old)
-    =.  state  (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations (state-14-to-15:migrations old))))
+    =.  state  (stored-to-live:migrations (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations (state-14-to-15:migrations old)))))
     =^  start-cards  state
       abet:cold-start:hc
     [start-cards this]
   ::  %13 -> %14: the take queue gets a place to wait between events.
   ?:  ?=(%13 -.old)
-    =.  state  (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations (state-14-to-15:migrations (state-13-to-14:migrations old)))))
+    =.  state  (stored-to-live:migrations (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations (state-14-to-15:migrations (state-13-to-14:migrations old))))))
     =^  start-cards  state
       abet:cold-start:hc
     [start-cards this]
@@ -255,21 +265,21 @@
   ::  reference goes, and a rail left with no versions goes with them --
   ::  peak still holds its number.
   ?:  ?=(%12 -.old)
-    =.  state  (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations (state-14-to-15:migrations (state-13-to-14:migrations (state-12-to-13:migrations old))))))
+    =.  state  (stored-to-live:migrations (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations (state-14-to-15:migrations (state-13-to-14:migrations (state-12-to-13:migrations old)))))))
     =^  start-cards  state
       abet:cold-start:hc
     [start-cards this]
   ::  %11 -> %12: the %firm load carries the labels to set on the
   ::  version it promotes. A queued %firm carried none, so it gets none.
   ?:  ?=(%11 -.old)
-    =.  state  (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations (state-14-to-15:migrations (state-13-to-14:migrations (state-12-to-13:migrations (state-11-to-12:migrations old)))))))
+    =.  state  (stored-to-live:migrations (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations (state-14-to-15:migrations (state-13-to-14:migrations (state-12-to-13:migrations (state-11-to-12:migrations old))))))))
     =^  start-cards  state
       abet:cold-start:hc
     [start-cards this]
   ::  %10 -> %11: a %file cite carries the grub's position. A queued
   ::  peek is given its reader's, where its mark resolved from before.
   ?:  ?=(%10 -.old)
-    =.  state  (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations (state-14-to-15:migrations (state-13-to-14:migrations (state-12-to-13:migrations (state-11-to-12:migrations (state-10-to-11:migrations old))))))))
+    =.  state  (stored-to-live:migrations (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations (state-14-to-15:migrations (state-13-to-14:migrations (state-12-to-13:migrations (state-11-to-12:migrations (state-10-to-11:migrations old)))))))))
     =^  start-cards  state
       abet:cold-start:hc
     [start-cards this]
@@ -277,7 +287,7 @@
   ::  but a suspended process is typed by it, so +proc-9-to-proc-10 replaces
   ::  live continuations with a crash tang and the reload rebuilds them.
   ?:  ?=(%9 -.old)
-    =.  state  (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations (state-14-to-15:migrations (state-13-to-14:migrations (state-12-to-13:migrations (state-11-to-12:migrations (state-10-to-11:migrations (state-9-to-10:migrations old)))))))))
+    =.  state  (stored-to-live:migrations (state-17-to-18:migrations (state-16-to-17:migrations (state-15-to-16:migrations (state-14-to-15:migrations (state-13-to-14:migrations (state-12-to-13:migrations (state-11-to-12:migrations (state-10-to-11:migrations (state-9-to-10:migrations old))))))))))
     =^  start-cards  state
       abet:cold-start:hc
     [start-cards this]
@@ -310,6 +320,7 @@
       (state-6-to-7:migrations as-6)
     (state-7-to-8:migrations as-7)
   =.  state
+    %-  stored-to-live:migrations
     %-  state-17-to-18:migrations
     %-  state-16-to-17:migrations
     %-  state-15-to-16:migrations
@@ -732,6 +743,13 @@
     =^  cards  state
       ?:  halt  abet:hc
       abet:resume-owed:hc
+    [cards this]
+    ::
+      [%behn %build ~]
+    ?>  ?=([%behn %wake *] sign)
+    ::  the next chunk of a build too big for one event
+    =^  cards  state
+      abet:build-held:hc
     [cards this]
     ::
       [%behn %timer @ *]
@@ -3184,10 +3202,29 @@
   ::  thousand lines
   =/  files=(list [=rail:tarball *])  ~(tap ba:tarball sub)
   ~&  >>>  "BANG nexus {(spud dest)}: {<(lent files)>} files marked"
+  =/  marked=(list rail:tarball)
+    %+  turn  files
+    |=([=rail:tarball *] `rail:tarball`[(weld dest path.rail) name.rail])
+  ::  the sweep knows its change set, so it marks everything first and
+  ::  tells the ship once, the way a single write does through
+  ::  +propagate. Per file it was a tree walk to the root AND a whole
+  ::  namespace +diff-born-state apiece; at eight thousand files that is
+  ::  what made a bang take minutes.
+  ::
+  ::  taken before any of it, so the one diff holds every banged file
+  =/  old-born=born:nexus  born
   =.  this
-    %+  roll  files
-    |=  [[=rail:tarball *] acc=_this]
-    (mark-bang:acc [(weld dest path.rail) name.rail] err %.n)
+    %+  roll  marked
+    |=  [=rail:tarball acc=_this]
+    (set-bang-at:acc rail err %.n)
+  ::  one walk per directory that held a file, not one per file: the walk
+  ::  goes from a directory up to the root, so distinct directories are
+  ::  what it can be given -- it cannot be told a subtree.
+  =.  this
+    %+  roll  ~(tap in (silt (turn marked |=(=rail:tarball path.rail))))
+    |=  [dir=path acc=_this]
+    (record-trees:acc dir)
+  =.  this  (notify old-born)
   ::  Replace all processes under dest with +stay
   (stay-all-procs dest)
 ::  Bang a file — store tang on its process and persist to ject.
@@ -3199,6 +3236,25 @@
   ^+  this
   (mark-bang here err %.y)
 ++  mark-bang
+  |=  [here=rail:tarball err=tang loud=?]
+  ^+  this
+  ::  taken before the write, so the diff holds the banged file itself
+  ::  and its own watchers hear of the bang, not just its parent's
+  =/  old-born=born:nexus  born
+  =.  this  (set-bang-at here err loud)
+  =.  this  (record-trees path.here)
+  (notify old-born)
+::  +set-bang-at: the bang itself, telling nobody.
+::
+::    One file banging on its own propagates for itself (+mark-bang).
+::    A whole nexus banging does not: +bang-nexus marks every file
+::    under it and then walks and notifies ONCE for the lot, because
+::    the change set is the most obvious thing there is -- everything
+::    under dest. Per file it was a tree walk to the root and a whole
+::    namespace +diff-born-state apiece, which at eight thousand files
+::    is the reason a bang took minutes.
+::
+++  set-bang-at
   |=  [here=rail:tarball err=tang loud=?]
   ^+  this
   ~?  >>>  loud  "BANG file {(spud (snoc path.here name.here))}"
@@ -3228,10 +3284,7 @@
     [+.res -.res]
   =/  new-sok=hist:nexus
     (put-pace:hist:nexus dropped new-cass [%temp new-jobe])
-  =.  this  (put-born here new-sok)
-  =/  old-born=born:nexus  born
-  =.  this  (record-trees path.here)
-  (notify old-born)
+  (put-born here new-sok)
 ::  Bang a fold (directory) ject — persist tang to tree ject in silo.
 ::  Records trees and notifies subscribers.
 ::
@@ -3254,8 +3307,9 @@
     [+.res -.res]
   =/  new-fold=hist:nexus
     (put-pace:hist:nexus dropped new-cass [%temp new-jobe])
-  =.  born  (~(put of born) dest u.node(fold new-fold))
+  ::  taken before the write, as in +mark-bang
   =/  old-born=born:nexus  born
+  =.  born  (~(put of born) dest u.node(fold new-fold))
   =.  this  (record-trees dest)
   (notify old-born)
 ::  Replace all processes under a directory with +stay
@@ -4921,30 +4975,23 @@
 ::
 ::    The cold half of a read -- the lobe the content lives under -- so a
 ::    queued take carries the content it names and cannot have it
-::    collected out from under it. ~ when there is nothing there to cite.
+::    collected out from under it. ~ when there is nothing there to cite,
+::    and always for a directory: hydrating one reads every grub under it,
+::    and a write of n grubs queues n waves, so the watcher would pay for
+::    the whole tree n times. It peeks for what it wants.
 ::
 ++  cite-at
   |=  [=lane:tarball conv=(unit blot:tarball)]
   ^-  (unit cite:nexus)
-  ?-    -.lane
-      %|
-    =/  dest=path  p.lane
-    =/  node  (~(get of born) dest)
-    ?~  node  ~
-    =/  got  (ram:hon:hist:nexus fold.u.node)
-    ?~  got  ~
-    :^  ~  %ball  (wave-from-born:nexus (~(dip of born) dest))
-    [lobe.pace.val.u.got %.y dest]
-      %&
-    =/  dest=rail:tarball  p.lane
-    =/  node  (~(get of born) path.dest)
-    ?~  node  ~
-    =/  sk=hist:nexus  (fall (~(get by file.u.node) name.dest) *hist:nexus)
-    =/  got  (ram:hon:hist:nexus sk)
-    ?~  got  ~
-    :^  ~  %file  (fall (top:hist:nexus sk) *cass:clay)
-    [lobe.pace.val.u.got conv path.dest]
-  ==
+  ?:  ?=(%| -.lane)  ~
+  =/  dest=rail:tarball  p.lane
+  =/  node  (~(get of born) path.dest)
+  ?~  node  ~
+  =/  sk=hist:nexus  (fall (~(get by file.u.node) name.dest) *hist:nexus)
+  =/  got  (ram:hon:hist:nexus sk)
+  ?~  got  ~
+  :^  ~  %file  (fall (top:hist:nexus sk) *cass:clay)
+  [lobe.pace.val.u.got conv path.dest]
 ::  +cite-to-view: the content a cite stands for, resolved from the silo.
 ::
 ::    A cite is the cold form of a read: a lobe and where it was read,
@@ -5996,7 +6043,7 @@
   ~?  dbg  "deregister-code-namespace: {(spud i.cods)}"
   =/  =lode:nexus  (~(got by code) i.cods)
   =.  bins  (refs-dec (artifacts:nexus keys.lode))
-  $(cods t.cods, code (~(del by code) i.cods))
+  $(cods t.cods, code (~(del by code) i.cods), held (~(del by held) i.cods))
 ::  +rebuild-changed: the rails that differ between the ball before and
 ::  after a write, grouped by the code namespace each is inside; each
 ::  namespace built once with just those rails.
@@ -6406,6 +6453,19 @@
   |=  [cod=path changed=(unit (set rail:tarball))]
   ^+  this
   (build-code-with cod changed %.y)
+::  +build-held: the next chunk of the first held build, and another wake
+::  while any is held. Halted, nothing runs; resume asks for the wake.
+::
+++  build-held
+  ^+  this
+  ?:  |(halt =(~ held))  this
+  ::  nothing new changed: the hold already knows what did
+  =.  this  (build-code-with -:(snag 0 ~(tap by held)) `~ %.y)
+  ?:  =(~ held)  this
+  =.  cards
+    :_  cards
+    [%pass /behn/build %arvo %b %wait (add now.bowl take-pause)]
+  this
 ::  +build-code-with: build-code, choosing whether to cascade reloads.
 ::
 ::  reload=%.n when the caller is itself a reload walk (cold-start's
@@ -6414,6 +6474,15 @@
 ::  would reload directories whose nexuses resolve into namespaces the
 ::  walk hasn't reached yet — stale artifacts, failed extracts, bangs.
 ::  %.y for a live source change, where the build is the only trigger.
+::
+::  A live build is also the one that may take more than one event. It
+::  compiles +build-budget of source and, with work left, holds the
+::  rest in `held` and asks behn for a wake; +build-held runs the next
+::  chunk. Until the last chunk lands the namespace keeps its old lode,
+::  so its nexuses run the code they had, and a request waits at most
+::  one chunk rather than the whole build. A held namespace written to
+::  again adds the rails to its hold. A reload walk cannot wait: it
+::  builds whatever is held to the end, at once.
 ::
 ++  build-code-with
   |=  [cod=path changed=(unit (set rail:tarball)) reload=?]
@@ -6427,13 +6496,36 @@
   ::
   ::  changed is the set of ball-absolute rails known to have changed;
   ::  ~ means unknown and forces a full sweep. skip-set turns it into
-  ::  the rails provably safe to reuse.
+  ::  the rails provably safe to reuse. A hold adds what changed since
+  ::  the lode, and what its earlier chunks compiled.
   ::
   =/  =lode:nexus   (fall (~(get by code) cod) *lode:nexus)
   =/  old-keys       keys.lode
-  =/  old-cache      (took %bins-to-cache |.((bins-to-cache:build keys.lode bins)))
+  =/  hol=(unit hold:nexus)  (~(get by held) cod)
+  =?  changed  ?=(^ hol)
+    ?:  |(?=(~ changed) ?=(~ changed.u.hol))  ~
+    `(~(uni in u.changed) u.changed.u.hol)
+  =/  old-cache=build-cache:build
+    %-  ~(uni by (took %bins-to-cache |.((bins-to-cache:build bins))))
+    ?~(hol ~ made.u.hol)
   =/  skp            (took %build-skip-set |.((skip-set cod lode changed)))
-  =/  res            (took %build-all |.((build-inc:build sut src-ball old-cache skp)))
+  =/  budget=@ud     ?:(reload build-budget 0)
+  =/  res
+    %+  took  %build-all
+    |.
+    %-  build-inc:build
+    :*  sut  src-ball  old-cache  skip.skp  skip-deps.skp
+        budget  ?~(hol ~ fails.u.hol)
+    ==
+  ?.  done.res
+    ~?  dbg  "build-code: holding {(spud cod)} for the next event"
+    ::  the wake goes out when the first hold does; +build-held asks
+    ::  for each one after
+    =?  cards  =(~ held)
+      :_  cards
+      [%pass /behn/build %arvo %b %wait (add now.bowl take-pause)]
+    this(held (~(put by held) cod [changed cache.res fails.res]))
+  =.  held  (~(del by held) cod)
   ~?  dbg  "build-code: compiled {<~(wyt by results.res)>} results"
   ::  3. Index: the built artifact for each result, by key
   ::
@@ -8207,6 +8299,10 @@
         [[403 ~] `(as-octs:mimes:html 'Forbidden')]
       =/  want=?  =(%halt i.t.t.site)
       =.  halt  want
+      ::  a halted wake dropped its held build; resume picks it up again
+      =?  cards  &(!want !=(~ held))
+        :_  cards
+        [%pass /behn/build %arvo %b %wait (add now.bowl take-pause)]
       ::  counted without a ?=(^ owed) test: narrowing a qeu, a recursive
       ::  type, stops it nesting under the `to` door's sample.
       =/  owing=@ud  (lent ~(tap to owed))

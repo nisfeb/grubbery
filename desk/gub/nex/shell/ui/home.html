@@ -203,6 +203,7 @@
         </div>
         <div id="card-actions">
           <button id="edit-pin" class="hdr-btn">pin</button>
+          <button id="edit-move" class="hdr-btn">move</button>
           <button id="edit-hide" class="hdr-btn">hide</button>
           <button id="edit-uninstall" class="hdr-btn danger">delete tile</button>
           <button id="edit-edit" class="hdr-btn">edit</button>
@@ -214,6 +215,11 @@
         <div class="bento-section-head">
           <span class="eyebrow">Today</span>
           <span id="bento-subtitle" class="bento-hint">Today on your ship</span>
+          <button id="bento-toggle" class="bento-toggle" type="button"
+                  onclick="toggleBento()" aria-expanded="true"
+                  aria-controls="bento-grid" title="Collapse Today (gives the room to your apps)">
+            <svg class="chev" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
         </div>
         <div id="bento-grid" class="bento-grid"></div>
       </section>
