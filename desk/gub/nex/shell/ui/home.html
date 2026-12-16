@@ -21,7 +21,7 @@
       </div>
       <div class="cmd-bar" id="cmd-bar">
         <svg class="cmd-icon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-        <input id="cmd-input" type="text" placeholder="Jump to app or utility…" autocomplete="off" spellcheck="false" aria-label="Filter apps and utilities">
+        <input id="cmd-input" type="text" placeholder="Jump to app or utility…" autocomplete="off" spellcheck="false" maxlength="2000" aria-label="Filter apps and utilities">
         <button id="cmd-ask" class="cmd-ask" type="button" onclick="askFromCmdBar()" style="display:none" title="Ask Ship Helper (Shift+Enter)">Ask</button>
         <button id="cmd-clear" class="cmd-clear" type="button" onclick="clearCmdSearch()" style="display:none" aria-label="Clear filter">&times;</button>
         <span class="kbd" aria-hidden="true">&#8984;K</span>
@@ -193,7 +193,7 @@
       </div>
     </div>
     <div id="helper-backdrop" onclick="closeHelper(event)">
-      <div id="helper-panel" role="dialog" aria-modal="true" aria-labelledby="helper-title">
+      <div id="helper-panel" role="dialog" aria-modal="true" aria-labelledby="helper-title" tabindex="-1">
         <div id="helper-head">
           <div class="helper-head-left">
             <span class="helper-mark" aria-hidden="true">
@@ -228,7 +228,7 @@
         <div id="helper-body"></div>
         <div id="helper-foot">
           <form id="helper-form" onsubmit="submitHelperFollowup(event)">
-            <input id="helper-followup" type="text" placeholder="Ask a follow-up question…" autocomplete="off" spellcheck="true" aria-label="Ask a follow-up question">
+            <input id="helper-followup" type="text" placeholder="Ask a follow-up question…" autocomplete="off" spellcheck="true" maxlength="2000" aria-label="Ask a follow-up question">
             <button id="helper-send" class="hdr-btn primary" type="submit">Ask</button>
           </form>
           <div id="helper-meta" class="helper-meta"></div>

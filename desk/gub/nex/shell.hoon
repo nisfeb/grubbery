@@ -5214,28 +5214,12 @@
   (pure:m (tile-picks:tile-cat u.kv))
 ::  === Ship Helper (Armillary-backed command bar guide) ===
 ::
-::  +find-armillary-base: locate this ship's Armillary instance root via
-::  /sys/link/armillary, falling back to the standard desk path.
+::  +find-armillary-base: fixed canonical path to this ship's Armillary
+::  instance (matches Armillary and Orrery; never trusts /sys/link).
 ::
 ++  find-armillary-base
   =/  m  (fiber:fiber:nexus ,(unit path))
   ^-  form:m
-  ;<  vw=(unit view:nexus)  bind:m
-    (peek-soft:io [%& %& /sys/link/armillary %'dest.lanes'] ~)
-  =/  from-link=(unit path)
-    ?.  ?=([~ %file *] vw)  ~
-    ?:  (is-boom:tarball sang.u.vw)  ~
-    =/  vas=(unit vase)  (mole |.((need-vase:tarball sang.u.vw)))
-    ?~  vas  ~
-    =/  lanes=(list lane:tarball)
-      =/  as-list=(unit (list lane:tarball))  (mole |.(!<((list lane:tarball) u.vas)))
-      ?^  as-list  u.as-list
-      =/  as-one=(unit lane:tarball)  (mole |.(!<(lane:tarball u.vas)))
-      ?~(as-one ~ ~[u.as-one])
-    |-  ?~  lanes  ~
-    ?:  ?=(%| -.i.lanes)  `p.i.lanes
-    $(lanes t.lanes)
-  ?^  from-link  (pure:m from-link)
   =/  dflt=path  /apps/shell/desks/'armillary.desk'/desk/data/'armillary.armillary_app'
   ;<  has=?  bind:m  (peek-exists:io [%& %| dflt])
   (pure:m ?:(has `dflt ~))
@@ -5325,18 +5309,19 @@
   ;<  asks-j=(unit json)  bind:m
     (peek-as:io (nex-road:io rail [%& /cache %'asks.json']) ,json)
   ;<  approved=(map @t json)  bind:m  (read-approved rail)
+  =/  ask-list=(list json)
+    ?.  ?=([~ %a *] asks-j)  ~
+    p.u.asks-j
   =/  pending-set=(set @t)
     %-  silt
-    %+  murn  (ga:helper (pairs:enjs:format ~[['a' (fall asks-j a+~)]]) 'a')
+    %+  murn  ask-list
     |=  a=json
     ^-  (unit @t)
     ?:  (is-settled a approved)  ~
     =/  ap=@t  (gs:helper a 'app')
     ?:(=('' ap) ~ `ap)
   =/  pending-apps=(list @t)
-    %+  turn  (sort ~(tap in pending-set) aor)
-    |=  ap=@t
-    (crip (trip ap))
+    (sort ~(tap in pending-set) aor)
   =/  tiles=(list ship-tile:helper)
     %+  turn  raw-tiles
     |=  [t=tile root=(unit path) docket=?]
@@ -5392,8 +5377,8 @@
 ::  bounded outbound JSON POST through /sys/iris with nonce-keyed timer
 ::
 +$  helper-fetch-in
-  $%  [%veto ~]
-      [%none ~]
+  $%  [%cancel ~]
+      [%timeout ~]
       [%resp resp=client-response:iris]
   ==
 ::
@@ -5405,18 +5390,17 @@
   :+  ~  q.state
   ?+  in  [%skip ~]
       ~  [%wait ~]
-      [~ %veto *]  [%done [%veto ~]]
       [~ %poke * *]
     ?:  =([/ %timer-wake] p.sage.u.in)
-      ?.(=(wir !<(path q.sage.u.in)) [%skip ~] [%done [%none ~]])
+      ?.(=(wir !<(path q.sage.u.in)) [%skip ~] [%done [%timeout ~]])
     ?.  =([/ %http-response] p.sage.u.in)  [%skip ~]
     =/  resp=client-response:iris  !<(client-response:iris q.sage.u.in)
-    ?:(?=(%cancel -.resp) [%done [%none ~]] [%done [%resp resp]])
+    ?:(?=(%cancel -.resp) [%done [%cancel ~]] [%done [%resp resp]])
   ==
 ::
 ++  helper-fetch-post
   |=  [url=@t api-key=@t body=json span=@dr]
-  =/  m  (fiber:fiber:nexus ,[status=@ud body=@t])
+  =/  m  (fiber:fiber:nexus ,[kind=?(%ok %cancel %timeout) status=@ud body=@t])
   ^-  form:m
   =/  heads=(list [@t @t])
     :~  ['content-type' 'application/json']
@@ -5430,12 +5414,12 @@
   ;<  ~  bind:m  (set-timer:io wir (add now span))
   ;<  got=helper-fetch-in  bind:m  (take-helper-fetch wir)
   ;<  ~  bind:m  (cancel-timer:io wir)
-  ?:  ?=(%veto -.got)  (pure:m [0 'outbound HTTP access (/sys/iris) is unavailable'])
-  ?:  ?=(%none -.got)  (pure:m [0 ''])
+  ?:  ?=(%cancel -.got)   (pure:m [%cancel 0 ''])
+  ?:  ?=(%timeout -.got)  (pure:m [%timeout 0 ''])
   =/  r=client-response:iris  resp.got
-  ?.  ?=(%finished -.r)  (pure:m [0 ''])
+  ?.  ?=(%finished -.r)  (pure:m [%cancel 0 ''])
   =/  txt=@t  ?~(full-file.r '' q.data.u.full-file.r)
-  (pure:m [status-code.response-header.r txt])
+  (pure:m [%ok status-code.response-header.r txt])
 ::  +send-helper-json: send a JSON HTTP response from the helper routes
 ::
 ++  send-helper-json
@@ -5482,31 +5466,40 @@
   ;<  ctx=ship-context:helper  bind:m  (gather-ship-context rail arm)
   =/  sys=@t  (build-system-prompt:helper q.q.helper-prompt ctx)
   =/  body=json  (build-chat-body:helper model.arm sys hist prompt)
-  ;<  res=[status=@ud body=@t]  bind:m
+  ;<  res=[kind=?(%ok %cancel %timeout) status=@ud body=@t]  bind:m
     (helper-fetch-post (chat-url:helper base-url.arm) key.arm body ~m2)
   ::  re-read status after the call so self-vendor balance updates immediately
   ;<  after=armillary-state:helper  bind:m  read-armillary-state
-  ?:  =(0 status.res)
-    =/  msg=@t
-      ?:  =('' body.res)  'No answer from the inference provider within two minutes.'
-      body.res
+  ?:  ?=(%timeout kind.res)
     %^  send-helper-json  eyre-id  504
     %-  pairs:enjs:format
-    :~  ['error' s+msg]
+    :~  ['error' s+'No answer from the inference provider within two minutes.']
         ['status' (status-json:helper after)]
     ==
-  =/  reply=(each [answer=@t model=@t] @t)  (parse-chat-reply:helper body.res)
+  ?:  ?=(%cancel kind.res)
+    %^  send-helper-json  eyre-id  502
+    %-  pairs:enjs:format
+    :~  ['error' s+'Could not reach the inference provider. Check Armillary\'s connection and public URL.']
+        ['status' (status-json:helper after)]
+    ==
   ?.  &((gte status.res 200) (lth status.res 300))
     =/  code=@ud  ?:(=(402 status.res) 402 502)
+    =/  parsed=(unit json)  (de:json:html body.res)
+    =/  err-obj=json  ?~(parsed ~ (gj:helper u.parsed 'error'))
+    =/  err-msg=@t
+      ?:  ?=([%s *] err-obj)  p.err-obj
+      (gs:helper err-obj 'message')
     =/  msg=@t
-      ?:  ?=(%| -.reply)  p.reply
+      ?.  =('' err-msg)  err-msg
       ?:  =(402 status.res)  'Your Armillary balance is empty. Top up in Armillary to continue.'
+      ?:  =('' body.res)  'Could not reach the inference provider. Check Armillary\'s connection and public URL.'
       (rap 3 'Inference provider returned HTTP ' (crip (a-co:co status.res)) '.' ~)
     %^  send-helper-json  eyre-id  code
     %-  pairs:enjs:format
     :~  ['error' s+msg]
         ['status' (status-json:helper after)]
     ==
+  =/  reply=(each [answer=@t model=@t truncated=?] @t)  (parse-chat-reply:helper body.res)
   ?:  ?=(%| -.reply)
     %^  send-helper-json  eyre-id  502
     %-  pairs:enjs:format
@@ -5519,6 +5512,7 @@
   %-  pairs:enjs:format
   :~  ['answer' s+answer.p.reply]
       ['model' s+used-model]
+      ['truncated' b+truncated.p.reply]
       ['status' (status-json:helper after)]
   ==
 --
