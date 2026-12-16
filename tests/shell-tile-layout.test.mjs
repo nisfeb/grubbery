@@ -102,6 +102,9 @@ class FakeElement {
     }
     return this.attributes.has(k) ? this.attributes.get(k) : null;
   }
+  removeAttribute(k) {
+    this.attributes.delete(k);
+  }
   appendChild(child) {
     if (child.parentNode) child.parentNode.removeChild(child);
     child.parentNode = this;

@@ -978,14 +978,41 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     savePrefs({ 'bento-collapsed': next });
     renderBento();
   }
+  var CMD_RESULT_LIMIT = 50;
   var cmdDropdownDismissed = false;
   var cmdResultItems = [];
   var cmdActiveIdx = 0;
+  var cmdActiveKey = null;
+  var cmdResultsSig = '';
 
+  function cmdItemKey(item) {
+    if (!item) return null;
+    return item.kind === 'tile' ? ('tile:' + item.tile.name) : 'helper';
+  }
+  function hideCmdResults() {
+    var box = document.getElementById('cmd-results');
+    var inp = document.getElementById('cmd-input');
+    cmdResultsSig = '';
+    if (box) {
+      box.style.display = 'none';
+      box.innerHTML = '';
+    }
+    if (inp) {
+      inp.setAttribute('aria-expanded', 'false');
+      inp.removeAttribute('aria-activedescendant');
+    }
+  }
+  function dismissCmdDropdown() {
+    cmdDropdownDismissed = true;
+    cmdActiveIdx = 0;
+    cmdActiveKey = null;
+    hideCmdResults();
+  }
   function resetCmdSearch(refocus) {
     cmdQuery = '';
     cmdDropdownDismissed = false;
     cmdActiveIdx = 0;
+    cmdActiveKey = null;
     var inp = document.getElementById('cmd-input');
     if (inp) {
       inp.value = '';
@@ -998,11 +1025,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
   function clearCmdSearch() {
     resetCmdSearch(true);
-  }
-  function matchesCmd(t) {
-    if (!cmdQuery) return true;
-    var q = cmdQuery.toLowerCase();
-    return ((t.title || '') + ' ' + (t.info || '') + ' ' + (t.name || '')).toLowerCase().indexOf(q) >= 0;
   }
   function rankCmdMatch(t, ql) {
     var title = String(t.title || '').toLowerCase();
@@ -1020,7 +1042,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var pinSet = {};
     for (var i = 0; i < pinned.length; i++) pinSet[pinned[i]] = true;
     var list = allTiles.filter(function(t) {
-      if (t.hidden) return false;
+      if (showingHidden ? !t.hidden : t.hidden) return false;
       return ((t.title || '') + ' ' + (t.info || '') + ' ' + (t.name || '')).toLowerCase().indexOf(ql) >= 0;
     });
     list.sort(function(a, b) {
@@ -1034,11 +1056,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (pa !== pb) return pa - pb;
       return String(a.title || a.name || '').localeCompare(String(b.title || b.name || ''));
     });
-    return list;
+    return list.slice(0, CMD_RESULT_LIMIT);
   }
   function syncCmdResultsActive(scroll) {
     var box = document.getElementById('cmd-results');
     var inp = document.getElementById('cmd-input');
+    cmdActiveKey = cmdItemKey(cmdResultItems[cmdActiveIdx]);
     if (!box) return;
     var opts = box.querySelectorAll('[data-cmd-idx]');
     for (var i = 0; i < opts.length; i++) {
@@ -1052,12 +1075,26 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (inp) {
       if (cmdResultItems.length && !cmdDropdownDismissed && cmdQuery && !helperModalOpen()) {
         inp.setAttribute('aria-activedescendant', 'cmd-opt-' + cmdActiveIdx);
-      } else if (inp.removeAttribute) {
-        inp.removeAttribute('aria-activedescendant');
       } else {
-        inp.setAttribute('aria-activedescendant', '');
+        inp.removeAttribute('aria-activedescendant');
       }
     }
+  }
+  function buildCmdResultsSig(q, items) {
+    var parts = [q, showingHidden ? '1' : '0', helperStatus ? helperStatus.balance_text : ''];
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it.kind === 'tile') {
+        var t = it.tile;
+        parts.push('t:' + t.name + '\u0001' + (t.title || '') + '\u0001' + (t.info || '') +
+          '\u0001' + (t.color || '') + '\u0001' + (t.image || '') + '\u0001' + it.href +
+          '\u0001' + tabOf(t) + '\u0001' + (t.suspended ? '1' : '0') +
+          '\u0001' + ((t.root && needsGrant[t.root]) ? '1' : '0'));
+      } else {
+        parts.push('h:' + it.mode + '\u0001' + it.query);
+      }
+    }
+    return parts.join('\u0000');
   }
   function renderCmdResults() {
     var box = document.getElementById('cmd-results');
@@ -1066,15 +1103,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (!q) {
       cmdResultItems = [];
       cmdActiveIdx = 0;
-      if (box) {
-        box.style.display = 'none';
-        box.innerHTML = '';
-      }
-      if (inp) {
-        inp.setAttribute('aria-expanded', 'false');
-        if (inp.removeAttribute) inp.removeAttribute('aria-activedescendant');
-        else inp.setAttribute('aria-activedescendant', '');
-      }
+      cmdActiveKey = null;
+      hideCmdResults();
       return;
     }
     var qText = helperUtil.stripQuestionPrefix(q);
@@ -1099,20 +1129,28 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
     }
     cmdResultItems = items;
-    if (cmdActiveIdx < 0 || cmdActiveIdx >= items.length) cmdActiveIdx = 0;
+    var nextIdx = -1;
+    if (cmdActiveKey) {
+      for (var k = 0; k < items.length; k++) {
+        if (cmdItemKey(items[k]) === cmdActiveKey) { nextIdx = k; break; }
+      }
+    }
+    cmdActiveIdx = nextIdx >= 0 ? nextIdx : 0;
+    cmdActiveKey = cmdItemKey(items[cmdActiveIdx]);
 
     var show = !cmdDropdownDismissed && !helperModalOpen();
     if (!box) return;
     if (!show) {
-      box.style.display = 'none';
-      box.innerHTML = '';
-      if (inp) {
-        inp.setAttribute('aria-expanded', 'false');
-        if (inp.removeAttribute) inp.removeAttribute('aria-activedescendant');
-        else inp.setAttribute('aria-activedescendant', '');
-      }
+      hideCmdResults();
       return;
     }
+    var nextSig = buildCmdResultsSig(q, items);
+    if (nextSig === cmdResultsSig && box.style.display === '') {
+      syncCmdResultsActive(false);
+      return;
+    }
+    cmdResultsSig = nextSig;
+
     box.innerHTML = '';
     box.style.display = '';
     if (inp) inp.setAttribute('aria-expanded', 'true');
@@ -1120,14 +1158,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (!items.length) {
       var empty = document.createElement('div');
       empty.className = 'cmd-res-empty';
+      empty.setAttribute('role', 'status');
       empty.textContent = (q === '?' && (ready || needsTopup))
         ? 'Type a question to ask Ship Helper\u2026'
         : ('No matching apps or utilities for \u201c' + q + '\u201d');
       box.appendChild(empty);
-      if (inp) {
-        if (inp.removeAttribute) inp.removeAttribute('aria-activedescendant');
-        else inp.setAttribute('aria-activedescendant', '');
-      }
+      if (inp) inp.removeAttribute('aria-activedescendant');
       return;
     }
 
@@ -1148,17 +1184,23 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         var row = document.createElement(item.href ? 'a' : 'div');
         row.id = 'cmd-opt-' + idx;
         row.className = 'cmd-res-item' + (active ? ' is-active' : '') + (item.href ? '' : ' is-disabled');
+        row.tabIndex = -1;
         row.setAttribute('role', 'option');
         row.setAttribute('aria-selected', active ? 'true' : 'false');
+        if (!item.href) row.setAttribute('aria-disabled', 'true');
         row.dataset.cmdIdx = String(idx);
         row.dataset.tile = t.name;
         if (item.href) {
           row.href = item.href;
           row.target = '_blank';
           row.rel = 'noopener';
-          row.addEventListener('click', function() { resetCmdSearch(false); });
+          row.addEventListener('click', function(e) {
+            if (e && (e.ctrlKey || e.metaKey || e.shiftKey)) return;
+            setTimeout(function() { resetCmdSearch(false); }, 0);
+          });
         }
-        row.addEventListener('mouseenter', function() {
+        row.addEventListener('mousemove', function() {
+          if (cmdActiveIdx === idx) return;
           cmdActiveIdx = idx;
           syncCmdResultsActive(false);
         });
@@ -1230,11 +1272,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       btn.type = 'button';
       btn.id = 'cmd-opt-' + hIdx;
       btn.className = 'cmd-res-item cmd-res-helper' + (hActive ? ' is-active' : '');
+      btn.tabIndex = -1;
       btn.setAttribute('role', 'option');
       btn.setAttribute('aria-selected', hActive ? 'true' : 'false');
       btn.dataset.cmdIdx = String(hIdx);
       btn.addEventListener('click', function() { askFromCmdBar(); });
-      btn.addEventListener('mouseenter', function() {
+      btn.addEventListener('mousemove', function() {
+        if (cmdActiveIdx === hIdx) return;
         cmdActiveIdx = hIdx;
         syncCmdResultsActive(false);
       });
@@ -4157,18 +4201,20 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
   });
 
-  // Quick-jump command bar: Cmd/Ctrl+K or '/' focuses, live filters tiles
-  // and utilities, Enter launches the first visible match, or triggers Ship
-  // Helper when Armillary is configured and funded and either no tile matches
-  // or the user explicitly prompts (prefix '?' or Shift/Cmd/Ctrl+Enter).
+  // Quick-jump command bar: Cmd/Ctrl+K or '/' focuses, shows ranked apps,
+  // utilities, and Ship Helper in #cmd-results directly beneath #cmd-bar.
+  // Arrow keys move selection, Enter activates the highlighted item, and
+  // prefix '?' or Shift/Cmd/Ctrl+Enter triggers Ship Helper directly.
   (function wireCommandBar() {
     var inp = document.getElementById('cmd-input');
     var clr = document.getElementById('cmd-clear');
+    var bar = document.getElementById('cmd-bar');
     if (!inp) return;
     inp.addEventListener('input', function() {
       cmdQuery = inp.value.trim();
       cmdDropdownDismissed = false;
       cmdActiveIdx = 0;
+      cmdActiveKey = null;
       if (clr) clr.style.display = cmdQuery ? '' : 'none';
       syncCmdBarHelperUI();
       renderCmdResults();
@@ -4180,11 +4226,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
     });
     inp.addEventListener('keydown', function(e) {
-      if (helperModalOpen()) return;
+      if (e.isComposing || helperModalOpen()) return;
       if (e.key === 'Escape') {
         if (cmdQuery) { clearCmdSearch(); } else { inp.blur(); }
       } else if (e.key === 'ArrowDown' && cmdQuery) {
-        if (e.preventDefault) e.preventDefault();
+        e.preventDefault();
         if (cmdDropdownDismissed) {
           cmdDropdownDismissed = false;
           renderCmdResults();
@@ -4193,7 +4239,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           syncCmdResultsActive(true);
         }
       } else if (e.key === 'ArrowUp' && cmdQuery) {
-        if (e.preventDefault) e.preventDefault();
+        e.preventDefault();
         if (cmdDropdownDismissed) {
           cmdDropdownDismissed = false;
           renderCmdResults();
@@ -4205,36 +4251,39 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         var canPrompt = (helperStatus && helperStatus.ready) || helperNeedsTopup();
         var forceAsk = (e.shiftKey || e.metaKey || e.ctrlKey) || helperUtil.isExplicitQuestion(cmdQuery);
         if (forceAsk && canPrompt && helperUtil.stripQuestionPrefix(cmdQuery)) {
-          if (e.preventDefault) e.preventDefault();
+          e.preventDefault();
           askFromCmdBar();
           return;
         }
         var active = cmdResultItems[cmdActiveIdx] || cmdResultItems[0] || null;
-        if (active && active.kind === 'tile') {
-          if (active.href && safeUrl(active.href)) {
-            if (e.preventDefault) e.preventDefault();
-            window.open(active.href, '_blank', 'noopener');
-            resetCmdSearch(false);
-          }
+        if (active && active.kind === 'tile' && active.href && safeUrl(active.href)) {
+          e.preventDefault();
+          window.open(active.href, '_blank', 'noopener');
+          resetCmdSearch(false);
           return;
         }
         if (active && active.kind === 'helper') {
-          if (e.preventDefault) e.preventDefault();
+          e.preventDefault();
           askFromCmdBar();
           return;
         }
         if (canPrompt && helperUtil.stripQuestionPrefix(cmdQuery)) {
-          if (e.preventDefault) e.preventDefault();
+          e.preventDefault();
           askFromCmdBar();
         }
       }
     });
-    document.addEventListener('mousedown', function(e) {
+    if (bar) {
+      bar.addEventListener('focusout', function(e) {
+        if (!cmdQuery || cmdDropdownDismissed) return;
+        if (e.relatedTarget && bar.contains(e.relatedTarget)) return;
+        dismissCmdDropdown();
+      });
+    }
+    document.addEventListener('pointerdown', function(e) {
       if (!cmdQuery || cmdDropdownDismissed) return;
-      var bar = document.getElementById('cmd-bar');
-      if (bar && e.target && bar.contains && bar.contains(e.target)) return;
-      cmdDropdownDismissed = true;
-      renderCmdResults();
+      if (bar && e.target && bar.contains(e.target)) return;
+      dismissCmdDropdown();
     });
     document.addEventListener('keydown', function(e) {
       if (helperModalOpen()) {

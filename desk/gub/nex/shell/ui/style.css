@@ -282,6 +282,7 @@
     border: 1px solid var(--border-strong);
     border-radius: 14px;
     box-shadow: 0 14px 36px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);
+    max-height: 440px;
     max-height: min(440px, calc(100dvh - 110px));
     overflow: hidden;
     padding: 6px;
@@ -1663,44 +1664,7 @@
   .stock-badge.no { background: var(--surface-muted); color: var(--text-muted); }
   .stock-foot { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; }
 
-  /* ── Ship Helper Prompt Card & Response Modal ── */
-  .helper-prompt-card {
-    grid-column: 1 / -1;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 14px;
-    padding: 16px 18px;
-    border-radius: var(--radius-lg);
-    background: var(--surface);
-    border: 1px solid var(--accent-border);
-    box-shadow: var(--shadow-card);
-    flex-wrap: wrap;
-  }
-  .helper-prompt-copy {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    min-width: 0;
-    flex: 1;
-  }
-  .helper-prompt-eyebrow {
-    font-size: 11px;
-    font-weight: 650;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--accent);
-  }
-  .helper-prompt-text {
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--text);
-    overflow-wrap: anywhere;
-  }
-  .helper-prompt-sub {
-    font-size: 12px;
-    color: var(--text-muted);
-  }
+  /* ── Ship Helper Response Modal ── */
   #helper-panel {
     width: min(680px, calc(100vw - 28px));
     max-height: 84vh;
@@ -2117,7 +2081,10 @@
       gap: 10px 12px;
     }
     .cmd-bar { grid-column: 1 / -1; order: 3; }
-    .cmd-results { max-height: min(400px, calc(100dvh - 160px)); }
+    .cmd-results {
+      max-height: 400px;
+      max-height: min(400px, calc(100dvh - 160px));
+    }
     .act-label { display: none; }
     #bell, #add-btn { width: 36px; padding: 0; }
     #bell-count {
@@ -2135,6 +2102,9 @@
     .tile-menu-btn, .util-pill-menu { opacity: 1; }
     .tile:not(.is-pinned) .tile-pin-btn { display: none; }
     .tile.is-pinned .tile-pin-btn { opacity: 1; }
+  }
+  @media (hover: none) {
+    .cmd-res-kbd { display: none; }
   }
 
   /* On a short or narrow window the header costs too much height to pin,

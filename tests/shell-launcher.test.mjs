@@ -82,7 +82,23 @@ function makeDom() {
     remove() { if (this.parentNode) this.parentNode.removeChild(this); }
     setAttribute(k, v) { this.attributes[k] = String(v); }
     getAttribute(k) { return this.attributes[k] ?? null; }
-    addEventListener() {}
+    removeAttribute(k) { delete this.attributes[k]; }
+    contains(target) {
+      let cur = target;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    addEventListener(ev, fn) {
+      this._listeners = this._listeners || {};
+      (this._listeners[ev] = this._listeners[ev] || []).push(fn);
+    }
+    dispatch(ev, evt) {
+      const list = (this._listeners && this._listeners[ev]) || [];
+      for (const fn of list) fn.call(this, evt || {});
+    }
     focus() {}
     blur() {}
     closest(sel) {
@@ -659,13 +675,13 @@ test('command bar Enter on zero-match query never opens stale utilities (N2)', (
   // Type a zero-match query and press Enter
   cmdInput.value = 'zzzz-no-match';
   listeners.input();
-  listeners.keydown({ key: 'Enter' });
+  listeners.keydown({ key: 'Enter', preventDefault: () => {} });
   assert.equal(opened.length, 0, 'Enter on empty search must not launch stale hidden utility');
 
   // Type a matching utility query and press Enter — launches it with noopener
   cmdInput.value = 'forge';
   listeners.input();
-  listeners.keydown({ key: 'Enter' });
+  listeners.keydown({ key: 'Enter', preventDefault: () => {} });
   assert.deepEqual(opened, [{ u: '/grubbery/forge', t: '_blank', f: 'noopener' }]);
 });
 
@@ -937,15 +953,6 @@ test('Today Calendar card loads live events from both nisfeb/calendar (/apps/cal
 test('command bar renders matching apps, utilities, and Ship Helper directly under the search bar', async () => {
   const { byId } = makeDom();
   const NodeCtor = byId.get('tiles').constructor;
-  NodeCtor.prototype.contains = function(target) {
-    let cur = target;
-    while (cur) {
-      if (cur === this) return true;
-      cur = cur.parentNode;
-    }
-    return false;
-  };
-  NodeCtor.prototype.removeAttribute = function(k) { delete this.attributes[k]; };
 
   const root = byId.get('tiles').parentNode;
   const reg = (id, tag = 'div', parent = root) => {
@@ -955,11 +962,9 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
     parent.appendChild(el);
     return el;
   };
-  const cmdListeners = {};
   const docListeners = {};
   const cmdBar = reg('cmd-bar', 'div');
   const cmdInput = reg('cmd-input', 'input', cmdBar);
-  cmdInput.addEventListener = (ev, fn) => { cmdListeners[ev] = fn; };
   reg('cmd-ask', 'button', cmdBar);
   reg('cmd-clear', 'button', cmdBar);
   const cmdResults = reg('cmd-results', 'div', cmdBar);
@@ -997,6 +1002,7 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
 
   const opened = [];
   const asked = [];
+  const timers = [];
   const doc = {
     body: root,
     documentElement: new NodeCtor('html'),
@@ -1019,7 +1025,7 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
       return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
     },
     setInterval: () => 0,
-    setTimeout: () => 0,
+    setTimeout: (fn) => { timers.push(fn); return timers.length; },
     clearInterval: () => {},
     clearTimeout: () => {},
     Promise, Date, Object, Array, String, Number, Math, JSON, encodeURIComponent, parseInt, parseFloat, isFinite
@@ -1030,8 +1036,10 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
 
   // HTML & CSS anchor #cmd-results directly inside .cmd-bar above #home-main
   assert.match(homeHtml, /class="cmd-bar" id="cmd-bar"[\s\S]*?id="cmd-results" class="cmd-results"/);
+  assert.match(homeHtml, /interactive-widget=resizes-content/);
   assert.match(styleCss, /#header\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*50;/);
   assert.match(styleCss, /\.cmd-results\s*\{[^}]*position:\s*absolute;[^}]*top:\s*calc\(100%\s*\+\s*6px\);/);
+  assert.doesNotMatch(styleCss, /\.helper-prompt-card/);
 
   vm.runInContext(`
     renderTiles([
@@ -1051,9 +1059,9 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   assert.equal(cmdResults.style.display, 'none');
   assert.equal(cmdInput.getAttribute('aria-expanded'), 'false');
 
-  // Prefix match ranks Calendar ahead of substring match Local Notes, plus Ship Helper below separator
+  // Prefix match ranks Calendar ahead of substring match Local Notes, plus Ship Helper in pinned footer
   cmdInput.value = 'cal';
-  cmdListeners.input();
+  cmdInput.dispatch('input');
   assert.equal(cmdResults.style.display, '');
   assert.equal(cmdInput.getAttribute('aria-expanded'), 'true');
   const opts = cmdResults.querySelectorAll('[data-cmd-idx]');
@@ -1063,9 +1071,22 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   assert.equal(opts[1].dataset.tile, 'local-notes');
   assert.equal(opts[2].dataset.tile, 'bad');
   assert.equal(opts[2].tagName, 'div', 'unsafe href must not render as an anchor');
+  assert.equal(opts[2].getAttribute('aria-disabled'), 'true');
   assert.equal(opts[3].classList.contains('cmd-res-helper'), true);
   assert.match(opts[3].textContent, /Ask about .cal./);
-  assert.ok(cmdResults.children.some((c) => c.classList.contains('cmd-res-footer') && c.classList.contains('has-list')), 'pinned footer separator before Ship Helper');
+  assert.ok(opts.every((o) => o.tabIndex === -1), 'all combobox options stay out of Tab order');
+  assert.ok(cmdResults.children.some((c) => c.classList.contains('cmd-res-footer') && c.classList.contains('has-list')));
+
+  // Unchanged status poll does NOT rebuild DOM nodes
+  const firstChildBefore = cmdResults.children[0];
+  vm.runInContext(`
+    applyHelperStatus({
+      ready: true, configured: true, funded: true, free: false,
+      balance_micro: 5000000, balance_text: '$5.00', mode: 'proxy',
+      vendor: '~nisfeb', model: 'anthropic/claude-sonnet-4'
+    });
+  `, sb);
+  assert.equal(cmdResults.children[0], firstChildBefore, 'identical status must not tear down dropdown DOM');
 
   // Image onload marks icon loaded and broken tile icon keeps initial visible
   const calImg = opts[0].querySelector('img');
@@ -1077,47 +1098,93 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   assert.equal(calImg.parentNode.classList.contains('loaded'), false);
   assert.match(opts[0].textContent, /^C/);
 
-  // ArrowDown moves highlight to Local Notes, Enter launches it and clears dropdown
-  cmdListeners.keydown({ key: 'ArrowDown', preventDefault: () => {} });
-  assert.equal(opts[0].classList.contains('is-active'), false);
+  // ArrowUp from 0 wraps to last item (Ship Helper); ArrowDown wraps back to 0
+  cmdInput.dispatch('keydown', { key: 'ArrowUp', preventDefault: () => {} });
+  assert.equal(opts[3].classList.contains('is-active'), true);
+  assert.equal(cmdInput.getAttribute('aria-activedescendant'), 'cmd-opt-3');
+  cmdInput.dispatch('keydown', { key: 'ArrowDown', preventDefault: () => {} });
+  assert.equal(opts[0].classList.contains('is-active'), true);
+
+  // IME composing events are ignored
+  cmdInput.dispatch('keydown', { key: 'ArrowDown', isComposing: true, preventDefault: () => {} });
+  cmdInput.dispatch('keydown', { key: 'Enter', isComposing: true, preventDefault: () => {} });
+  assert.equal(opts[0].classList.contains('is-active'), true);
+  assert.equal(opened.length, 0);
+
+  // Highlight Local Notes, reload tiles with a new prefix match ahead of it -> Local Notes stays active by key
+  cmdInput.dispatch('keydown', { key: 'ArrowDown', preventDefault: () => {} });
   assert.equal(opts[1].classList.contains('is-active'), true);
-  assert.equal(cmdInput.getAttribute('aria-activedescendant'), 'cmd-opt-1');
-  cmdListeners.keydown({ key: 'Enter', preventDefault: () => {} });
-  assert.deepEqual(opened, [{ u: '/apps/notes', t: '_blank', f: 'noopener' }]);
+  vm.runInContext(`
+    renderTiles([
+      { name: 'cal-new', title: 'Cal New', info: 'New', kind: 'app', href: '/apps/cal-new' },
+      { name: 'local-notes', title: 'Local Notes', info: 'Quick local notes', kind: 'app', color: '#2b6cb0', href: '/apps/notes' },
+      { name: 'calendar', title: 'Calendar', info: 'Events and schedules', kind: 'app', color: '#2f855a', href: '/apps/calendar' },
+      { name: 'bad', title: 'Bad Link', info: 'Cal bad', kind: 'app', href: 'javascript:alert(1)' }
+    ]);
+  `, sb);
+  const reloadedOpts = cmdResults.querySelectorAll('[data-cmd-idx]');
+  const activeAfterReload = reloadedOpts.find((o) => o.classList.contains('is-active'));
+  assert.equal(activeAfterReload.dataset.tile, 'local-notes', 'active tile survives tile reload by key');
+
+  // Modifier click on tile link keeps dropdown open; normal click defers reset via setTimeout
+  timers.length = 0;
+  activeAfterReload.dispatch('click', { metaKey: true });
+  assert.equal(timers.length, 0, 'Cmd+click keeps search dropdown open');
+  assert.equal(cmdResults.style.display, '');
+  activeAfterReload.dispatch('click', {});
+  assert.equal(timers.length, 1, 'normal click defers reset until after link activation');
+  assert.equal(cmdResults.style.display, '', 'dropdown stays mounted during click dispatch');
+  timers.shift()();
   assert.equal(cmdResults.style.display, 'none');
   assert.equal(cmdInput.value, '');
 
-  // Natural-language question with zero tile matches puts Ship Helper at index 0 in dropdown
+  // Unsafe-link row on Enter never calls window.open, falls through to Ship Helper when ready
+  cmdInput.value = 'cal bad';
+  cmdInput.dispatch('input');
+  const badOpts = cmdResults.querySelectorAll('[data-cmd-idx]');
+  assert.equal(badOpts[0].dataset.tile, 'bad');
+  cmdInput.dispatch('keydown', { key: 'Enter', preventDefault: () => {} });
+  assert.equal(opened.length, 0, 'Enter on unsafe href must never call window.open');
+  assert.equal(byId.get('helper-backdrop').classList.contains('open'), true);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].prompt, 'cal bad');
+  vm.runInContext('closeHelperNow();', sb);
+
+  // Shift+Enter while tile matches are showing asks Ship Helper directly
+  cmdInput.value = 'calendar';
+  cmdInput.dispatch('input');
+  cmdInput.dispatch('keydown', { key: 'Enter', shiftKey: true, preventDefault: () => {} });
+  assert.equal(opened.length, 0);
+  assert.equal(asked.length, 2);
+  assert.equal(asked[1].prompt, 'calendar');
+  vm.runInContext('closeHelperNow();', sb);
+
+  // Clicking the Ship Helper row triggers askFromCmdBar
   cmdInput.value = 'how do permissions work';
-  cmdListeners.input();
+  cmdInput.dispatch('input');
   const qOpts = cmdResults.querySelectorAll('[data-cmd-idx]');
   assert.equal(qOpts.length, 1);
   assert.equal(qOpts[0].classList.contains('cmd-res-helper'), true);
-  assert.equal(qOpts[0].classList.contains('is-active'), true);
-  assert.match(qOpts[0].textContent, /Press Enter to ask/);
-
-  // Clicking outside #cmd-bar dismisses dropdown; refocusing reopens it
-  for (const fn of docListeners.mousedown || []) fn({ target: root });
-  assert.equal(cmdResults.style.display, 'none');
-  cmdListeners.focus();
-  assert.equal(cmdResults.style.display, '');
-
-  // Pressing Enter opens Ship Helper and submits the question
-  cmdListeners.keydown({ key: 'Enter', preventDefault: () => {} });
+  qOpts[0].dispatch('click', {});
   assert.equal(byId.get('helper-backdrop').classList.contains('open'), true);
-  assert.equal(cmdResults.style.display, 'none');
-  assert.equal(asked.length, 1);
-  assert.equal(asked[0].prompt, 'how do permissions work');
+  assert.equal(asked.length, 3);
+  assert.equal(asked[2].prompt, 'how do permissions work');
   vm.runInContext('closeHelperNow();', sb);
 
-  // Explicit '?' query puts Ship Helper first even when text matches a tile name
-  cmdInput.value = '?forge';
-  cmdListeners.input();
-  const expOpts = cmdResults.querySelectorAll('[data-cmd-idx]');
-  assert.equal(expOpts.length, 1);
-  assert.equal(expOpts[0].classList.contains('cmd-res-helper'), true);
+  // pointerdown outside #cmd-bar dismisses and resets active index; focus reopens; focusout outside dismisses
+  cmdInput.value = 'cal';
+  cmdInput.dispatch('input');
+  cmdInput.dispatch('keydown', { key: 'ArrowDown', preventDefault: () => {} });
+  for (const fn of docListeners.pointerdown || []) fn({ target: root });
+  assert.equal(cmdResults.style.display, 'none');
+  cmdInput.dispatch('focus');
+  assert.equal(cmdResults.style.display, '');
+  assert.equal(cmdResults.querySelectorAll('[data-cmd-idx]')[0].classList.contains('is-active'), true, 'dismiss resets active highlight to 0');
+  cmdBar.dispatch('focusout', { relatedTarget: root });
+  assert.equal(cmdResults.style.display, 'none');
+  cmdInput.dispatch('focus');
 
-  // Empty Armillary balance shows Top up option directly in dropdown
+  // Empty Armillary balance: Enter on Top-Up row opens Top-Up drawer
   vm.runInContext(`
     applyHelperStatus({
       ready: false, configured: true, funded: false, free: false,
@@ -1125,11 +1192,17 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
       vendor: '~nisfeb', model: ''
     });
   `, sb);
+  cmdInput.value = '?forge';
+  cmdInput.dispatch('input');
   const topupOpts = cmdResults.querySelectorAll('[data-cmd-idx]');
   assert.equal(topupOpts.length, 1);
   assert.match(topupOpts[0].textContent, /Top up Armillary/);
+  cmdInput.dispatch('keydown', { key: 'Enter', preventDefault: () => {} });
+  assert.equal(byId.get('helper-backdrop').classList.contains('open'), true);
+  assert.equal(byId.get('helper-topup').style.display, '');
+  vm.runInContext('closeHelperNow();', sb);
 
-  // Unconfigured Armillary with zero tile matches shows clean empty note in dropdown
+  // Unconfigured Armillary with zero tile matches shows role="status" empty note
   vm.runInContext(`
     applyHelperStatus({
       ready: false, configured: false, funded: false, free: false,
@@ -1137,12 +1210,23 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
     });
   `, sb);
   cmdInput.value = 'zzzz-none';
-  cmdListeners.input();
+  cmdInput.dispatch('input');
   assert.equal(cmdResults.querySelectorAll('[data-cmd-idx]').length, 0);
+  assert.equal(cmdResults.children[0].getAttribute('role'), 'status');
   assert.match(cmdResults.textContent, /No matching apps or utilities/);
 
+  // Result list caps at 50 tiles on broad queries
+  vm.runInContext(`
+    var many = [];
+    for (var i = 0; i < 65; i++) many.push({ name: 'app-' + i, title: 'App ' + i, kind: 'app', href: '/apps/a' + i });
+    renderTiles(many);
+  `, sb);
+  cmdInput.value = 'app';
+  cmdInput.dispatch('input');
+  assert.equal(cmdResults.querySelectorAll('[data-cmd-idx]').length, 50);
+
   // Escape clears search and hides dropdown
-  cmdListeners.keydown({ key: 'Escape' });
+  cmdInput.dispatch('keydown', { key: 'Escape' });
   assert.equal(cmdInput.value, '');
   assert.equal(cmdResults.style.display, 'none');
 });
