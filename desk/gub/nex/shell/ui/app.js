@@ -978,19 +978,368 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     savePrefs({ 'bento-collapsed': next });
     renderBento();
   }
-  function clearCmdSearch() {
-    cmdQuery = '';
+  var CMD_RESULT_LIMIT = 50;
+  var cmdDropdownDismissed = false;
+  var cmdResultItems = [];
+  var cmdActiveIdx = 0;
+  var cmdActiveKey = null;
+  var cmdResultsSig = '';
+
+  function cmdItemKey(item) {
+    if (!item) return null;
+    return item.kind === 'tile' ? ('tile:' + item.tile.name) : 'helper';
+  }
+  function hideCmdResults() {
+    var box = document.getElementById('cmd-results');
     var inp = document.getElementById('cmd-input');
-    if (inp) { inp.value = ''; inp.focus(); }
+    cmdResultsSig = '';
+    if (box) {
+      box.style.display = 'none';
+      box.innerHTML = '';
+    }
+    if (inp) {
+      inp.setAttribute('aria-expanded', 'false');
+      inp.removeAttribute('aria-activedescendant');
+    }
+  }
+  function dismissCmdDropdown() {
+    cmdDropdownDismissed = true;
+    cmdActiveIdx = 0;
+    cmdActiveKey = null;
+    hideCmdResults();
+  }
+  function resetCmdSearch(refocus) {
+    cmdQuery = '';
+    cmdDropdownDismissed = false;
+    cmdActiveIdx = 0;
+    cmdActiveKey = null;
+    var inp = document.getElementById('cmd-input');
+    if (inp) {
+      inp.value = '';
+      if (refocus) inp.focus();
+    }
     var clr = document.getElementById('cmd-clear');
     if (clr) clr.style.display = 'none';
     syncCmdBarHelperUI();
-    paintTiles();
+    renderCmdResults();
   }
-  function matchesCmd(t) {
-    if (!cmdQuery) return true;
-    var q = cmdQuery.toLowerCase();
-    return ((t.title || '') + ' ' + (t.info || '') + ' ' + (t.name || '')).toLowerCase().indexOf(q) >= 0;
+  function clearCmdSearch() {
+    resetCmdSearch(true);
+  }
+  function rankCmdMatch(t, ql) {
+    var title = String(t.title || '').toLowerCase();
+    if (title === ql) return 0;
+    if (title.indexOf(ql) === 0) return 1;
+    if (title.indexOf(' ' + ql) >= 0 || title.indexOf('-' + ql) >= 0) return 2;
+    if (title.indexOf(ql) >= 0) return 3;
+    return 4;
+  }
+  function getCmdMatches(query) {
+    var q = String(query || '').trim();
+    if (!q) return [];
+    var ql = q.toLowerCase();
+    var pinned = getPinned();
+    var pinSet = {};
+    for (var i = 0; i < pinned.length; i++) pinSet[pinned[i]] = true;
+    var list = allTiles.filter(function(t) {
+      if (t.hidden && !showingHidden) return false;
+      return ((t.title || '') + ' ' + (t.info || '') + ' ' + (t.name || '')).toLowerCase().indexOf(ql) >= 0;
+    });
+    list.sort(function(a, b) {
+      var ra = rankCmdMatch(a, ql), rb = rankCmdMatch(b, ql);
+      if (ra !== rb) return ra - rb;
+      var ua = tabOf(a) === 'utility' ? 1 : 0;
+      var ub = tabOf(b) === 'utility' ? 1 : 0;
+      if (ua !== ub) return ua - ub;
+      var pa = pinSet[a.name] ? 0 : 1;
+      var pb = pinSet[b.name] ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      return String(a.title || a.name || '').localeCompare(String(b.title || b.name || ''));
+    });
+    return list.slice(0, CMD_RESULT_LIMIT);
+  }
+  function syncCmdResultsActive(scroll) {
+    var box = document.getElementById('cmd-results');
+    var inp = document.getElementById('cmd-input');
+    cmdActiveKey = cmdItemKey(cmdResultItems[cmdActiveIdx]);
+    if (!box) return;
+    var opts = box.querySelectorAll('[data-cmd-idx]');
+    for (var i = 0; i < opts.length; i++) {
+      var on = Number(opts[i].dataset.cmdIdx) === cmdActiveIdx;
+      opts[i].classList.toggle('is-active', on);
+      opts[i].setAttribute('aria-selected', on ? 'true' : 'false');
+      if (on && scroll && opts[i].scrollIntoView) {
+        opts[i].scrollIntoView({ block: 'nearest' });
+      }
+    }
+    if (inp) {
+      if (cmdResultItems.length && !cmdDropdownDismissed && cmdQuery && !helperModalOpen()) {
+        inp.setAttribute('aria-activedescendant', 'cmd-opt-' + cmdActiveIdx);
+      } else {
+        inp.removeAttribute('aria-activedescendant');
+      }
+    }
+  }
+  function buildCmdResultsSig(q, items) {
+    var parts = [
+      q,
+      showingHidden ? '1' : '0',
+      (helperStatus && helperStatus.ready) ? '1' : '0',
+      helperNeedsTopup() ? '1' : '0',
+      helperStatus ? helperStatus.balance_text : ''
+    ];
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it.kind === 'tile') {
+        var t = it.tile;
+        parts.push('t:' + t.name + '\u0001' + (t.title || '') + '\u0001' + (t.info || '') +
+          '\u0001' + (t.color || '') + '\u0001' + (t.image || '') + '\u0001' + it.href +
+          '\u0001' + tabOf(t) + '\u0001' + (t.suspended ? '1' : '0') +
+          '\u0001' + ((t.root && needsGrant[t.root]) ? '1' : '0'));
+      } else {
+        parts.push('h:' + it.mode + '\u0001' + it.query);
+      }
+    }
+    return parts.join('\u0000');
+  }
+  function renderCmdResults() {
+    var box = document.getElementById('cmd-results');
+    var inp = document.getElementById('cmd-input');
+    var q = String(cmdQuery || '').trim();
+    if (!q) {
+      cmdResultItems = [];
+      cmdActiveIdx = 0;
+      cmdActiveKey = null;
+      hideCmdResults();
+      return;
+    }
+    var qText = helperUtil.stripQuestionPrefix(q);
+    var ready = !!(helperStatus && helperStatus.ready);
+    var needsTopup = helperNeedsTopup();
+    var canPrompt = (ready || needsTopup) && !!qText;
+    var explicit = helperUtil.isExplicitQuestion(q);
+    var tileMatches = explicit ? [] : getCmdMatches(q);
+    var items = [];
+    if (explicit && canPrompt) {
+      items.push({ kind: 'helper', mode: ready ? 'ask' : 'topup', query: qText });
+    } else {
+      tileMatches.forEach(function(t) {
+        items.push({
+          kind: 'tile',
+          tile: t,
+          href: (t.href && safeUrl(t.href)) ? t.href : ''
+        });
+      });
+      if (canPrompt) {
+        items.push({ kind: 'helper', mode: ready ? 'ask' : 'topup', query: qText });
+      }
+    }
+    cmdResultItems = items;
+    var nextIdx = -1;
+    if (cmdActiveKey) {
+      for (var k = 0; k < items.length; k++) {
+        if (cmdItemKey(items[k]) === cmdActiveKey) { nextIdx = k; break; }
+      }
+    }
+    cmdActiveIdx = nextIdx >= 0 ? nextIdx : 0;
+    cmdActiveKey = cmdItemKey(items[cmdActiveIdx]);
+
+    var show = !cmdDropdownDismissed && !helperModalOpen();
+    if (!box) return;
+    if (!show) {
+      hideCmdResults();
+      return;
+    }
+    var nextSig = buildCmdResultsSig(q, items);
+    if (nextSig === cmdResultsSig && box.style.display === '') {
+      syncCmdResultsActive(false);
+      return;
+    }
+    cmdResultsSig = nextSig;
+
+    box.innerHTML = '';
+    box.style.display = '';
+    if (inp) inp.setAttribute('aria-expanded', 'true');
+
+    if (!items.length) {
+      var empty = document.createElement('div');
+      empty.className = 'cmd-res-empty';
+      empty.setAttribute('role', 'status');
+      empty.textContent = (q === '?' && (ready || needsTopup))
+        ? 'Type a question to ask Ship Helper\u2026'
+        : ('No matching apps or utilities for \u201c' + q + '\u201d');
+      box.appendChild(empty);
+      if (inp) inp.removeAttribute('aria-activedescendant');
+      return;
+    }
+
+    var tileItems = [];
+    var helperItem = null;
+    items.forEach(function(item, idx) {
+      if (item.kind === 'tile') tileItems.push({ item: item, idx: idx });
+      else helperItem = { item: item, idx: idx };
+    });
+
+    if (tileItems.length) {
+      var listEl = document.createElement('div');
+      listEl.className = 'cmd-res-list';
+      tileItems.forEach(function(entry) {
+        var item = entry.item, idx = entry.idx;
+        var active = idx === cmdActiveIdx;
+        var t = item.tile;
+        var row = document.createElement(item.href ? 'a' : 'div');
+        row.id = 'cmd-opt-' + idx;
+        row.className = 'cmd-res-item' + (active ? ' is-active' : '') + (item.href ? '' : ' is-disabled');
+        row.tabIndex = -1;
+        row.setAttribute('role', 'option');
+        row.setAttribute('aria-selected', active ? 'true' : 'false');
+        if (!item.href) row.setAttribute('aria-disabled', 'true');
+        row.dataset.cmdIdx = String(idx);
+        row.dataset.tile = t.name;
+        if (item.href) {
+          row.href = item.href;
+          row.target = '_blank';
+          row.rel = 'noopener';
+          row.addEventListener('click', function(e) {
+            if (e && (e.ctrlKey || e.metaKey || e.shiftKey)) return;
+            setTimeout(function() { resetCmdSearch(false); }, 0);
+          });
+        }
+        row.addEventListener('mousemove', function() {
+          if (cmdActiveIdx === idx) return;
+          cmdActiveIdx = idx;
+          syncCmdResultsActive(false);
+        });
+        var ico = document.createElement('span');
+        ico.className = 'cmd-res-ico' + (isLightColor(t.color) ? ' light-bg' : '');
+        ico.style.backgroundColor = t.color || '#333';
+        var initSpan = document.createElement('span');
+        initSpan.className = 'cmd-res-init';
+        initSpan.setAttribute('aria-hidden', 'true');
+        initSpan.textContent = ((t.title || t.name || '?').trim().charAt(0) || '?').toUpperCase();
+        ico.appendChild(initSpan);
+        if (t.image) {
+          var img = document.createElement('img');
+          img.src = t.image;
+          img.alt = '';
+          img.onload = function() { ico.classList.add('loaded'); };
+          img.onerror = function() {
+            this.style.display = 'none';
+            ico.classList.remove('loaded');
+          };
+          ico.appendChild(img);
+          if (img.complete && img.naturalWidth > 0) ico.classList.add('loaded');
+        }
+        row.appendChild(ico);
+
+        var body = document.createElement('span');
+        body.className = 'cmd-res-body';
+        var ttl = document.createElement('span');
+        ttl.className = 'cmd-res-title';
+        ttl.textContent = t.title || t.name || '';
+        body.appendChild(ttl);
+        if (t.info) {
+          var sub = document.createElement('span');
+          sub.className = 'cmd-res-sub';
+          sub.textContent = t.info;
+          body.appendChild(sub);
+        }
+        row.appendChild(body);
+
+        var meta = document.createElement('span');
+        meta.className = 'cmd-res-meta';
+        if (t.suspended) {
+          var stag = document.createElement('span');
+          stag.className = 'cmd-res-tag warn';
+          stag.textContent = 'Suspended';
+          meta.appendChild(stag);
+        } else if (t.root && needsGrant[t.root]) {
+          var wtag = document.createElement('span');
+          wtag.className = 'cmd-res-tag warn';
+          wtag.textContent = 'Permissions';
+          meta.appendChild(wtag);
+        }
+        var ktag = document.createElement('span');
+        ktag.className = 'cmd-res-tag';
+        ktag.textContent = tabOf(t) === 'utility' ? 'Utility' : 'App';
+        meta.appendChild(ktag);
+        row.appendChild(meta);
+        listEl.appendChild(row);
+      });
+      box.appendChild(listEl);
+    }
+
+    if (helperItem) {
+      var hItem = helperItem.item, hIdx = helperItem.idx;
+      var hActive = hIdx === cmdActiveIdx;
+      var footEl = document.createElement('div');
+      footEl.className = 'cmd-res-footer' + (tileItems.length ? ' has-list' : '');
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'cmd-opt-' + hIdx;
+      btn.className = 'cmd-res-item cmd-res-helper' + (hActive ? ' is-active' : '');
+      btn.tabIndex = -1;
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('aria-selected', hActive ? 'true' : 'false');
+      btn.dataset.cmdIdx = String(hIdx);
+      btn.addEventListener('click', function() { askFromCmdBar(); });
+      btn.addEventListener('mousemove', function() {
+        if (cmdActiveIdx === hIdx) return;
+        cmdActiveIdx = hIdx;
+        syncCmdResultsActive(false);
+      });
+
+      var hIco = document.createElement('span');
+      hIco.className = 'cmd-res-ico is-helper';
+      hIco.setAttribute('aria-hidden', 'true');
+      hIco.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon></svg>';
+      btn.appendChild(hIco);
+
+      var hBody = document.createElement('span');
+      hBody.className = 'cmd-res-body';
+      var eye = document.createElement('span');
+      eye.className = 'cmd-res-eyebrow';
+      eye.textContent = hItem.mode === 'ask'
+        ? 'Ship Helper'
+        : ('Ship Helper \u00b7 Armillary ' + (helperStatus.balance_text || '$0.00'));
+      hBody.appendChild(eye);
+
+      var hTtl = document.createElement('span');
+      hTtl.className = 'cmd-res-title';
+      hTtl.textContent = hItem.mode === 'ask'
+        ? ('Ask about \u201c' + hItem.query + '\u201d')
+        : 'Top up Armillary to ask Ship Helper';
+      hBody.appendChild(hTtl);
+
+      var hSub = document.createElement('span');
+      hSub.className = 'cmd-res-sub';
+      hSub.textContent = hItem.mode === 'ask'
+        ? (hIdx === 0
+            ? 'Press Enter to ask your ship\u2019s system guide via Armillary'
+            : 'Ask your ship\u2019s system guide via Armillary')
+        : 'Your Armillary balance is empty. Add credit to unlock system help.';
+      hBody.appendChild(hSub);
+      btn.appendChild(hBody);
+
+      var hMeta = document.createElement('span');
+      hMeta.className = 'cmd-res-meta';
+      var hTag = document.createElement('span');
+      hTag.className = 'cmd-res-tag accent';
+      hTag.textContent = hItem.mode === 'ask' ? 'Ask' : 'Top up';
+      hMeta.appendChild(hTag);
+      if (hItem.mode === 'ask' && hIdx > 0) {
+        var hk = document.createElement('span');
+        hk.className = 'cmd-res-kbd';
+        hk.setAttribute('aria-hidden', 'true');
+        hk.textContent = 'Shift+\u21b5';
+        hMeta.appendChild(hk);
+      }
+      btn.appendChild(hMeta);
+      footEl.appendChild(btn);
+      box.appendChild(footEl);
+    }
+
+    if (inp) inp.setAttribute('aria-activedescendant', 'cmd-opt-' + cmdActiveIdx);
   }
 
   // -- Ship Helper (Armillary-backed system guide in the command bar) --
@@ -1329,6 +1678,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             helperStatus.ready = helperStatus.configured && helperStatus.funded;
             syncCmdBarHelperUI();
             updateHelperBalanceUI();
+            if (cmdQuery) renderCmdResults();
             if (helperModalOpen()) renderHelperBody();
           }
           var row = (acct && acct.checkouts && acct.checkouts[nonce]) || {};
@@ -1549,8 +1899,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   function applyHelperStatus(st) {
     if (!st || typeof st !== 'object') return;
-    var wasReady = !!helperStatus.ready;
-    var wasNeedsTopup = helperNeedsTopup();
     helperStatus = {
       ready: !!st.ready,
       configured: !!st.configured,
@@ -1564,7 +1912,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     };
     syncCmdBarHelperUI();
     updateHelperBalanceUI();
-    if ((wasReady !== helperStatus.ready || wasNeedsTopup !== helperNeedsTopup()) && cmdQuery) paintTiles();
+    if (cmdQuery) renderCmdResults();
   }
 
   function loadHelperStatus() {
@@ -1588,6 +1936,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           helperStatus.ready = helperStatus.configured && helperStatus.funded;
           syncCmdBarHelperUI();
           updateHelperBalanceUI();
+          if (cmdQuery) renderCmdResults();
         }
       })
       .catch(function() {});
@@ -1687,13 +2036,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var ready = !!(helperStatus && helperStatus.ready);
     var needsTopup = helperNeedsTopup();
     if (!ready && !needsTopup) return;
-    cmdQuery = '';
-    var inp = document.getElementById('cmd-input');
-    if (inp) inp.value = '';
-    var clr = document.getElementById('cmd-clear');
-    if (clr) clr.style.display = 'none';
-    syncCmdBarHelperUI();
-    paintTiles();
+    resetCmdSearch(false);
     if (ready) openHelper(q);
     else openHelperTopup(q);
   }
@@ -1786,7 +2129,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var dock = document.getElementById('utilities-dock');
     var strip = document.getElementById('utilities-strip');
     if (!dock || !strip) return;
-    if (showingHidden || cmdQuery) {
+    if (showingHidden) {
       dock.style.display = 'none';
       return;
     }
@@ -2885,67 +3228,41 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     updateSuiteTab();
     tilesDiv.classList.toggle('hidden-view', showingHidden);
     var tabsEl = document.getElementById('tile-tabs');
-    if (tileTab === 'suite' && !showingHidden && !cmdQuery) {
+    if (tileTab === 'suite' && !showingHidden) {
       if (tabsEl) tabsEl.style.display = '';
       paintSuites();
       updateHiddenBtn(allTiles.filter(function(t) { return t.hidden; }).length);
       paintUtilitiesDock();
       renderBento();
+      renderCmdResults();
       return;
     }
     var visible = allTiles.filter(function(t) { return !t.hidden; });
     var hidden = allTiles.filter(function(t) { return t.hidden; });
     if (showingHidden && !hidden.length) showingHidden = false;
     tilesDiv.classList.toggle('hidden-view', showingHidden);
-    // the hidden view shows every hidden tile regardless of section; active
-    // search filters across all visible apps and utilities; normal view splits
-    // into Apps and Utilities.
+    // the hidden view shows every hidden tile regardless of section; normal
+    // view splits into Apps and Utilities while command bar results render
+    // directly under #cmd-bar in #cmd-results.
     var list = showingHidden
       ? hidden
-      : (cmdQuery ? visible : visible.filter(function(t) { return tabOf(t) === tileTab; }));
-    if (cmdQuery) list = list.filter(matchesCmd);
+      : visible.filter(function(t) { return tabOf(t) === tileTab; });
     // the tab bar is only meaningful in the normal view.
     if (tabsEl) tabsEl.style.display = showingHidden ? 'none' : '';
     // detach current children WITHOUT destroying the cached nodes (innerHTML
     // '' would delete them and force an image reload next time).
     while (tilesDiv.firstChild) tilesDiv.removeChild(tilesDiv.firstChild);
     if (!list.length) {
-      if (cmdQuery && helperStatus && helperStatus.ready && helperUtil.stripQuestionPrefix(cmdQuery)) {
-        var qText = helperUtil.stripQuestionPrefix(cmdQuery);
-        var card = document.createElement('div');
-        card.className = 'helper-prompt-card';
-        card.innerHTML =
-          '<div class="helper-prompt-copy">' +
-            '<span class="helper-prompt-eyebrow">Ship Helper</span>' +
-            '<span class="helper-prompt-text">Ask about \u201c' + esc(qText) + '\u201d</span>' +
-            '<span class="helper-prompt-sub">Press Enter to ask your ship\u2019s system guide via Armillary</span>' +
-          '</div>' +
-          '<button type="button" class="hdr-btn primary" onclick="askFromCmdBar()">Ask</button>';
-        tilesDiv.appendChild(card);
-      } else if (cmdQuery && helperNeedsTopup() && helperUtil.stripQuestionPrefix(cmdQuery)) {
-        var cardEmpty = document.createElement('div');
-        cardEmpty.className = 'helper-prompt-card';
-        cardEmpty.innerHTML =
-          '<div class="helper-prompt-copy">' +
-            '<span class="helper-prompt-eyebrow">Ship Helper \u00b7 Armillary ' + esc(helperStatus.balance_text || '$0.00') + '</span>' +
-            '<span class="helper-prompt-text">Top up Armillary to ask Ship Helper</span>' +
-            '<span class="helper-prompt-sub">Your Armillary balance is empty. Add credit to unlock system help.</span>' +
-          '</div>' +
-          '<button type="button" class="hdr-btn primary" onclick="askFromCmdBar()">Top up</button>';
-        tilesDiv.appendChild(cardEmpty);
-      } else {
-        var msg = cmdQuery
-          ? ('No matches for "' + cmdQuery + '"')
-          : (showingHidden ? 'No hidden tiles' : 'No apps yet');
-        tilesDiv.appendChild(emptyNote(msg));
-      }
+      var msg = showingHidden ? 'No hidden tiles' : 'No apps yet';
+      tilesDiv.appendChild(emptyNote(msg));
     } else {
-      paintTileGroup(list, tabSectionLabel(tileTab), !showingHidden && !cmdQuery);
+      paintTileGroup(list, tabSectionLabel(tileTab), !showingHidden);
       if (loadingTile && !showingHidden) tilesDiv.appendChild(loadingTile);
     }
     updateHiddenBtn(hidden.length);
     paintUtilitiesDock();
     renderBento();
+    renderCmdResults();
   }
 
   // drag-and-drop reordering on the tile grid: desktop HTML5 drag events,
@@ -3890,24 +4207,58 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
   });
 
-  // Quick-jump command bar: Cmd/Ctrl+K or '/' focuses, live filters tiles
-  // and utilities, Enter launches the first visible match, or triggers Ship
-  // Helper when Armillary is configured and funded and either no tile matches
-  // or the user explicitly prompts (prefix '?' or Shift/Cmd/Ctrl+Enter).
+  // Quick-jump command bar: Cmd/Ctrl+K or '/' focuses, shows ranked apps,
+  // utilities, and Ship Helper in #cmd-results directly beneath #cmd-bar.
+  // Arrow keys move selection, Enter activates the highlighted item, and
+  // prefix '?' or Shift/Cmd/Ctrl+Enter triggers Ship Helper directly.
   (function wireCommandBar() {
     var inp = document.getElementById('cmd-input');
     var clr = document.getElementById('cmd-clear');
+    var bar = document.getElementById('cmd-bar');
+    var resBox = document.getElementById('cmd-results');
     if (!inp) return;
+    if (resBox) {
+      resBox.addEventListener('mousedown', function(e) {
+        e.preventDefault();
+      });
+    }
     inp.addEventListener('input', function() {
       cmdQuery = inp.value.trim();
+      cmdDropdownDismissed = false;
+      cmdActiveIdx = 0;
+      cmdActiveKey = null;
       if (clr) clr.style.display = cmdQuery ? '' : 'none';
       syncCmdBarHelperUI();
-      paintTiles();
+      renderCmdResults();
+    });
+    inp.addEventListener('focus', function() {
+      if (cmdQuery && cmdDropdownDismissed) {
+        cmdDropdownDismissed = false;
+        renderCmdResults();
+      }
     });
     inp.addEventListener('keydown', function(e) {
-      if (helperModalOpen()) return;
+      if (e.isComposing || e.keyCode === 229 || helperModalOpen()) return;
       if (e.key === 'Escape') {
         if (cmdQuery) { clearCmdSearch(); } else { inp.blur(); }
+      } else if (e.key === 'ArrowDown' && cmdQuery) {
+        e.preventDefault();
+        if (cmdDropdownDismissed) {
+          cmdDropdownDismissed = false;
+          renderCmdResults();
+        } else if (cmdResultItems.length) {
+          cmdActiveIdx = (cmdActiveIdx + 1) % cmdResultItems.length;
+          syncCmdResultsActive(true);
+        }
+      } else if (e.key === 'ArrowUp' && cmdQuery) {
+        e.preventDefault();
+        if (cmdDropdownDismissed) {
+          cmdDropdownDismissed = false;
+          renderCmdResults();
+        } else if (cmdResultItems.length) {
+          cmdActiveIdx = (cmdActiveIdx - 1 + cmdResultItems.length) % cmdResultItems.length;
+          syncCmdResultsActive(true);
+        }
       } else if (e.key === 'Enter' && cmdQuery) {
         var canPrompt = (helperStatus && helperStatus.ready) || helperNeedsTopup();
         var forceAsk = (e.shiftKey || e.metaKey || e.ctrlKey) || helperUtil.isExplicitQuestion(cmdQuery);
@@ -3916,14 +4267,35 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           askFromCmdBar();
           return;
         }
-        var first = tilesDiv.querySelector('.tile .tile-link');
-        if (first && first.href && safeUrl(first.href)) {
-          window.open(first.href, '_blank', 'noopener');
-        } else if (canPrompt && helperUtil.stripQuestionPrefix(cmdQuery)) {
+        var active = cmdResultItems[cmdActiveIdx] || cmdResultItems[0] || null;
+        if (active && active.kind === 'tile' && active.href && safeUrl(active.href)) {
+          e.preventDefault();
+          window.open(active.href, '_blank', 'noopener');
+          resetCmdSearch(false);
+          return;
+        }
+        if (active && active.kind === 'helper') {
+          e.preventDefault();
+          askFromCmdBar();
+          return;
+        }
+        if (canPrompt && helperUtil.stripQuestionPrefix(cmdQuery)) {
           e.preventDefault();
           askFromCmdBar();
         }
       }
+    });
+    if (bar) {
+      bar.addEventListener('focusout', function(e) {
+        if (!cmdQuery || cmdDropdownDismissed) return;
+        if (e.relatedTarget && bar.contains(e.relatedTarget)) return;
+        dismissCmdDropdown();
+      });
+    }
+    document.addEventListener('pointerdown', function(e) {
+      if (!cmdQuery || cmdDropdownDismissed) return;
+      if (bar && e.target && bar.contains(e.target)) return;
+      dismissCmdDropdown();
     });
     document.addEventListener('keydown', function(e) {
       if (helperModalOpen()) {
@@ -3939,6 +4311,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         e.preventDefault();
         inp.focus();
         inp.select();
+        if (cmdQuery && cmdDropdownDismissed) {
+          cmdDropdownDismissed = false;
+          renderCmdResults();
+        }
       }
     });
   })();

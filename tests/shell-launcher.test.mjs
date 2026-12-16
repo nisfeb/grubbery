@@ -82,7 +82,23 @@ function makeDom() {
     remove() { if (this.parentNode) this.parentNode.removeChild(this); }
     setAttribute(k, v) { this.attributes[k] = String(v); }
     getAttribute(k) { return this.attributes[k] ?? null; }
-    addEventListener() {}
+    removeAttribute(k) { delete this.attributes[k]; }
+    contains(target) {
+      let cur = target;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    addEventListener(ev, fn) {
+      this._listeners = this._listeners || {};
+      (this._listeners[ev] = this._listeners[ev] || []).push(fn);
+    }
+    dispatch(ev, evt) {
+      const list = (this._listeners && this._listeners[ev]) || [];
+      for (const fn of list) fn.call(this, evt || {});
+    }
     focus() {}
     blur() {}
     closest(sel) {
@@ -422,15 +438,13 @@ test('Bento Today surface, Utilities dock, command filter, and mobile breakpoint
   assert.equal(byId.get('utilities-dock').style.display, '');
   assert.match(byId.get('utilities-strip').textContent, /Forge/);
 
-  // Command search filters apps live
-  vm.runInContext(`cmdQuery = 'cal'; paintTiles();`, sandbox);
-  const filteredApps = byId.get('tiles').children.filter((c) => c.classList.contains('tile')).map((c) => c.dataset.tile);
-  assert.deepEqual(filteredApps, ['calendar']);
-
-  // Active command search hides Utilities grid to avoid duplicating matches shown in #tiles
-  assert.equal(byId.get('utilities-dock').style.display, 'none');
-  // Clearing search restores Utilities grid
-  vm.runInContext(`cmdQuery = ''; paintTiles();`, sandbox);
+  // Command search renders matches directly in cmdResultItems while leaving #tiles and Utilities dock undisturbed
+  vm.runInContext(`cmdQuery = 'cal'; renderCmdResults();`, sandbox);
+  const filteredApps = vm.runInContext(`cmdResultItems.filter(function(x){ return x.kind === 'tile'; }).map(function(x){ return x.tile.name; })`, sandbox);
+  assert.deepEqual(Array.from(filteredApps), ['calendar']);
+  assert.equal(byId.get('utilities-dock').style.display, '');
+  vm.runInContext(`cmdQuery = ''; renderCmdResults();`, sandbox);
+  assert.equal(vm.runInContext(`cmdResultItems.length`, sandbox), 0);
   assert.equal(byId.get('utilities-dock').style.display, '');
 });
 
@@ -566,16 +580,16 @@ test('search spans apps and utilities across tabs, Ship Pulse avoids stale defau
   assert.equal(inboxButtons.length, 1);
   assert.equal(inboxButtons[0].type, 'button');
 
-  // M7: Searching from Suites tab still finds both apps and utilities and hides duplicate dock
-  vm.runInContext(`setTileTab('suite'); cmdQuery = 'forge'; paintTiles();`, sandbox);
-  const suiteSearch = byId.get('tiles').children.filter((c) => c.dataset.tile).map((c) => c.dataset.tile);
-  assert.deepEqual(suiteSearch, ['forge']);
-  assert.equal(byId.get('utilities-dock').style.display, 'none');
+  // M7: Searching from Suites tab still finds both apps and utilities in dropdown without disturbing dock
+  vm.runInContext(`setTileTab('suite'); cmdQuery = 'forge'; renderCmdResults();`, sandbox);
+  const suiteSearch = vm.runInContext(`cmdResultItems.filter(function(x){ return x.kind === 'tile'; }).map(function(x){ return x.tile.name; })`, sandbox);
+  assert.deepEqual(Array.from(suiteSearch), ['forge']);
+  assert.equal(byId.get('utilities-dock').style.display, '');
 
   // M7: Searching from Apps finds both apps and utilities
-  vm.runInContext(`setTileTab('app'); cmdQuery = 'alpha'; paintTiles();`, sandbox);
-  const appSearch = byId.get('tiles').children.filter((c) => c.dataset.tile).map((c) => c.dataset.tile);
-  assert.deepEqual(appSearch, ['pack/a.json']);
+  vm.runInContext(`setTileTab('app'); cmdQuery = 'alpha'; renderCmdResults();`, sandbox);
+  const appSearch = vm.runInContext(`cmdResultItems.filter(function(x){ return x.kind === 'tile'; }).map(function(x){ return x.tile.name; })`, sandbox);
+  assert.deepEqual(Array.from(appSearch), ['pack/a.json']);
 
   // M3: Broken tile image removes has-img so fallback initial remains visible
   const brokenTile = vm.runInContext(`buildTile({ name: 'broken', title: 'Broken', color: '#333', image: '/missing.png' })`, sandbox);
@@ -661,13 +675,13 @@ test('command bar Enter on zero-match query never opens stale utilities (N2)', (
   // Type a zero-match query and press Enter
   cmdInput.value = 'zzzz-no-match';
   listeners.input();
-  listeners.keydown({ key: 'Enter' });
+  listeners.keydown({ key: 'Enter', preventDefault: () => {} });
   assert.equal(opened.length, 0, 'Enter on empty search must not launch stale hidden utility');
 
   // Type a matching utility query and press Enter — launches it with noopener
   cmdInput.value = 'forge';
   listeners.input();
-  listeners.keydown({ key: 'Enter' });
+  listeners.keydown({ key: 'Enter', preventDefault: () => {} });
   assert.deepEqual(opened, [{ u: '/grubbery/forge', t: '_blank', f: 'noopener' }]);
 });
 
@@ -934,4 +948,314 @@ test('Today Calendar card loads live events from both nisfeb/calendar (/apps/cal
   assert.match(homeHtml, /id="ship-avatar"[^>]*onclick="openMe\(event\)"[^>]*aria-label="Your profile"/);
   assert.doesNotMatch(homeHtml, /id="profile-btn"/);
   assert.doesNotMatch(homeHtml, /Live ship pulse/);
+});
+
+test('command bar renders matching apps, utilities, and Ship Helper directly under the search bar', async () => {
+  const { byId } = makeDom();
+  const NodeCtor = byId.get('tiles').constructor;
+
+  const root = byId.get('tiles').parentNode;
+  const reg = (id, tag = 'div', parent = root) => {
+    const el = new NodeCtor(tag);
+    el.id = id;
+    byId.set(id, el);
+    parent.appendChild(el);
+    return el;
+  };
+  const docListeners = {};
+  const cmdBar = reg('cmd-bar', 'div');
+  const cmdInput = reg('cmd-input', 'input', cmdBar);
+  reg('cmd-ask', 'button', cmdBar);
+  reg('cmd-clear', 'button', cmdBar);
+  const cmdResults = reg('cmd-results', 'div', cmdBar);
+  cmdResults.style.display = 'none';
+  const origQueryAll = NodeCtor.prototype.querySelectorAll;
+  NodeCtor.prototype.querySelectorAll = function(sel) {
+    if (sel === '[data-cmd-idx]') {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children) {
+          if (c.dataset && c.dataset.cmdIdx != null) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    return origQueryAll.call(this, sel);
+  };
+  reg('helper-backdrop', 'div');
+  reg('helper-panel', 'div');
+  reg('helper-body', 'div');
+  reg('helper-balance', 'a');
+  reg('helper-meta', 'div');
+  reg('helper-topup', 'div');
+  reg('helper-topup-btn', 'button');
+  reg('helper-topup-presets', 'div');
+  reg('helper-topup-input', 'input');
+  reg('helper-topup-go', 'button');
+  reg('helper-topup-status', 'div');
+  reg('helper-followup', 'input');
+  reg('helper-send', 'button');
+  reg('utilities-dock', 'div');
+  reg('utilities-strip', 'div');
+
+  const opened = [];
+  const asked = [];
+  const timers = [];
+  const doc = {
+    body: root,
+    documentElement: new NodeCtor('html'),
+    getElementById: (id) => byId.get(id) || null,
+    createElement: (tag) => new NodeCtor(tag),
+    createTextNode: (t) => { const n = new NodeCtor('#text'); n._text = String(t); return n; },
+    querySelector: (sel) => root.querySelector(sel),
+    querySelectorAll: (sel) => root.querySelectorAll(sel),
+    addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); }
+  };
+  const sb = {
+    document: doc,
+    window: { requestIdleCallback: () => {}, open: (u, t, f) => opened.push({ u, t, f }) },
+    console,
+    fetch: (url, opts) => {
+      if (url === '/apps/grubbery/helper/ask') {
+        asked.push(JSON.parse(opts.body));
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ answer: 'Use [Permissions](/apps/grubbery/permits).' }) });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
+    },
+    setInterval: () => 0,
+    setTimeout: (fn) => { timers.push(fn); return timers.length; },
+    clearInterval: () => {},
+    clearTimeout: () => {},
+    Promise, Date, Object, Array, String, Number, Math, JSON, encodeURIComponent, parseInt, parseFloat, isFinite
+  };
+  sb.window.document = doc;
+  vm.createContext(sb);
+  vm.runInContext(appJs, sb, { filename: 'app.js' });
+
+  // HTML & CSS anchor #cmd-results directly inside .cmd-bar above #home-main
+  assert.match(homeHtml, /class="cmd-bar" id="cmd-bar"[\s\S]*?id="cmd-results" class="cmd-results"/);
+  assert.match(homeHtml, /interactive-widget=resizes-content/);
+  assert.match(styleCss, /#header\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*50;/);
+  assert.match(styleCss, /\.cmd-results\s*\{[^}]*position:\s*absolute;[^}]*top:\s*calc\(100%\s*\+\s*6px\);/);
+  assert.doesNotMatch(styleCss, /\.helper-prompt-card/);
+
+  vm.runInContext(`
+    renderTiles([
+      { name: 'local-notes', title: 'Local Notes', info: 'Quick local notes', kind: 'app', color: '#2b6cb0', href: '/apps/notes' },
+      { name: 'calendar', title: 'Calendar', info: 'Events and schedules', kind: 'app', color: '#2f855a', image: '/cal.png', href: '/apps/calendar' },
+      { name: 'forge', title: 'Forge', info: 'Git forge', kind: 'utility', own: true, color: '#272b36', href: '/grubbery/forge' },
+      { name: 'bad', title: 'Bad Link', info: 'Cal bad', kind: 'app', href: 'javascript:alert(1)' }
+    ]);
+    applyHelperStatus({
+      ready: true, configured: true, funded: true, free: false,
+      balance_micro: 5000000, balance_text: '$5.00', mode: 'proxy',
+      vendor: '~nisfeb', model: 'anthropic/claude-sonnet-4'
+    });
+  `, sb);
+
+  // Empty query keeps dropdown hidden
+  assert.equal(cmdResults.style.display, 'none');
+  assert.equal(cmdInput.getAttribute('aria-expanded'), 'false');
+
+  // Prefix match ranks Calendar ahead of substring match Local Notes, plus Ship Helper in pinned footer
+  cmdInput.value = 'cal';
+  cmdInput.dispatch('input');
+  assert.equal(cmdResults.style.display, '');
+  assert.equal(cmdInput.getAttribute('aria-expanded'), 'true');
+  const opts = cmdResults.querySelectorAll('[data-cmd-idx]');
+  assert.equal(opts.length, 4); // Calendar, Local Notes, Bad Link, Ship Helper
+  assert.equal(opts[0].dataset.tile, 'calendar');
+  assert.equal(opts[0].classList.contains('is-active'), true);
+  assert.equal(opts[1].dataset.tile, 'local-notes');
+  assert.equal(opts[2].dataset.tile, 'bad');
+  assert.equal(opts[2].tagName, 'div', 'unsafe href must not render as an anchor');
+  assert.equal(opts[2].getAttribute('aria-disabled'), 'true');
+  assert.equal(opts[3].classList.contains('cmd-res-helper'), true);
+  assert.match(opts[3].textContent, /Ask about .cal./);
+  assert.ok(opts.every((o) => o.tabIndex === -1), 'all combobox options stay out of Tab order');
+  assert.ok(cmdResults.children.some((c) => c.classList.contains('cmd-res-footer') && c.classList.contains('has-list')));
+
+  // Unchanged status poll does NOT rebuild DOM nodes
+  const firstChildBefore = cmdResults.children[0];
+  vm.runInContext(`
+    applyHelperStatus({
+      ready: true, configured: true, funded: true, free: false,
+      balance_micro: 5000000, balance_text: '$5.00', mode: 'proxy',
+      vendor: '~nisfeb', model: 'anthropic/claude-sonnet-4'
+    });
+  `, sb);
+  assert.equal(cmdResults.children[0], firstChildBefore, 'identical status must not tear down dropdown DOM');
+
+  // Image onload marks icon loaded and broken tile icon keeps initial visible
+  const calImg = opts[0].querySelector('img');
+  assert.ok(calImg);
+  calImg.onload.call(calImg);
+  assert.equal(calImg.parentNode.classList.contains('loaded'), true);
+  calImg.onerror.call(calImg);
+  assert.equal(calImg.style.display, 'none');
+  assert.equal(calImg.parentNode.classList.contains('loaded'), false);
+  assert.match(opts[0].textContent, /^C/);
+
+  // ArrowUp from 0 wraps to last item (Ship Helper); ArrowDown wraps back to 0
+  cmdInput.dispatch('keydown', { key: 'ArrowUp', preventDefault: () => {} });
+  assert.equal(opts[3].classList.contains('is-active'), true);
+  assert.equal(cmdInput.getAttribute('aria-activedescendant'), 'cmd-opt-3');
+  cmdInput.dispatch('keydown', { key: 'ArrowDown', preventDefault: () => {} });
+  assert.equal(opts[0].classList.contains('is-active'), true);
+
+  // IME composing events (including Safari keyCode 229) are ignored
+  cmdInput.dispatch('keydown', { key: 'ArrowDown', isComposing: true, preventDefault: () => {} });
+  cmdInput.dispatch('keydown', { key: 'Enter', isComposing: true, preventDefault: () => {} });
+  cmdInput.dispatch('keydown', { key: 'Enter', keyCode: 229, preventDefault: () => {} });
+  assert.equal(opts[0].classList.contains('is-active'), true);
+  assert.equal(opened.length, 0);
+
+  // mousemove updates active highlight and mousedown on #cmd-results prevents input blur
+  opts[1].dispatch('mousemove', {});
+  assert.equal(opts[1].classList.contains('is-active'), true);
+  let mdPrevented = false;
+  cmdResults.dispatch('mousedown', { preventDefault: () => { mdPrevented = true; } });
+  assert.equal(mdPrevented, true, 'mousedown inside #cmd-results must preventDefault to keep input focus');
+  opts[0].dispatch('mousemove', {});
+  assert.equal(opts[0].classList.contains('is-active'), true);
+
+  // Highlight Local Notes, reload tiles with a new prefix match ahead of it -> Local Notes stays active by key
+  cmdInput.dispatch('keydown', { key: 'ArrowDown', preventDefault: () => {} });
+  assert.equal(opts[1].classList.contains('is-active'), true);
+  vm.runInContext(`
+    renderTiles([
+      { name: 'cal-new', title: 'Cal New', info: 'New', kind: 'app', href: '/apps/cal-new' },
+      { name: 'local-notes', title: 'Local Notes', info: 'Quick local notes', kind: 'app', color: '#2b6cb0', href: '/apps/notes' },
+      { name: 'calendar', title: 'Calendar', info: 'Events and schedules', kind: 'app', color: '#2f855a', href: '/apps/calendar' },
+      { name: 'bad', title: 'Bad Link', info: 'Cal bad', kind: 'app', href: 'javascript:alert(1)' }
+    ]);
+  `, sb);
+  const reloadedOpts = cmdResults.querySelectorAll('[data-cmd-idx]');
+  const activeAfterReload = reloadedOpts.find((o) => o.classList.contains('is-active'));
+  assert.equal(activeAfterReload.dataset.tile, 'local-notes', 'active tile survives tile reload by key');
+
+  // Modifier click on tile link keeps dropdown open; normal click defers reset via setTimeout
+  timers.length = 0;
+  activeAfterReload.dispatch('click', { metaKey: true });
+  assert.equal(timers.length, 0, 'Cmd+click keeps search dropdown open');
+  assert.equal(cmdResults.style.display, '');
+  activeAfterReload.dispatch('click', {});
+  assert.equal(timers.length, 1, 'normal click defers reset until after link activation');
+  assert.equal(cmdResults.style.display, '', 'dropdown stays mounted during click dispatch');
+  timers.shift()();
+  assert.equal(cmdResults.style.display, 'none');
+  assert.equal(cmdInput.value, '');
+
+  // Unsafe-link row on Enter never calls window.open, falls through to Ship Helper when ready
+  cmdInput.value = 'cal bad';
+  cmdInput.dispatch('input');
+  const badOpts = cmdResults.querySelectorAll('[data-cmd-idx]');
+  assert.equal(badOpts[0].dataset.tile, 'bad');
+  cmdInput.dispatch('keydown', { key: 'Enter', preventDefault: () => {} });
+  assert.equal(opened.length, 0, 'Enter on unsafe href must never call window.open');
+  assert.equal(byId.get('helper-backdrop').classList.contains('open'), true);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].prompt, 'cal bad');
+  vm.runInContext('closeHelperNow();', sb);
+
+  // Shift+Enter while tile matches are showing asks Ship Helper directly
+  cmdInput.value = 'calendar';
+  cmdInput.dispatch('input');
+  cmdInput.dispatch('keydown', { key: 'Enter', shiftKey: true, preventDefault: () => {} });
+  assert.equal(opened.length, 0);
+  assert.equal(asked.length, 2);
+  assert.equal(asked[1].prompt, 'calendar');
+  vm.runInContext('closeHelperNow();', sb);
+
+  // Clicking the Ship Helper row triggers askFromCmdBar
+  cmdInput.value = 'how do permissions work';
+  cmdInput.dispatch('input');
+  const qOpts = cmdResults.querySelectorAll('[data-cmd-idx]');
+  assert.equal(qOpts.length, 1);
+  assert.equal(qOpts[0].classList.contains('cmd-res-helper'), true);
+  qOpts[0].dispatch('click', {});
+  assert.equal(byId.get('helper-backdrop').classList.contains('open'), true);
+  assert.equal(asked.length, 3);
+  assert.equal(asked[2].prompt, 'how do permissions work');
+  vm.runInContext('closeHelperNow();', sb);
+
+  // pointerdown outside #cmd-bar dismisses and resets active index; focus reopens; focusout outside dismisses
+  cmdInput.value = 'cal';
+  cmdInput.dispatch('input');
+  cmdInput.dispatch('keydown', { key: 'ArrowDown', preventDefault: () => {} });
+  for (const fn of docListeners.pointerdown || []) fn({ target: root });
+  assert.equal(cmdResults.style.display, 'none');
+  cmdInput.dispatch('focus');
+  assert.equal(cmdResults.style.display, '');
+  assert.equal(cmdResults.querySelectorAll('[data-cmd-idx]')[0].classList.contains('is-active'), true, 'dismiss resets active highlight to 0');
+  // focusout to an element inside #cmd-bar keeps dropdown open; focusout outside dismisses
+  cmdBar.dispatch('focusout', { relatedTarget: byId.get('cmd-clear') });
+  assert.equal(cmdResults.style.display, '', 'focusout inside #cmd-bar must keep dropdown open');
+  cmdBar.dispatch('focusout', { relatedTarget: root });
+  assert.equal(cmdResults.style.display, 'none');
+  cmdInput.dispatch('focus');
+
+  // Searching in Hidden view finds both hidden tiles and visible apps
+  vm.runInContext(`
+    renderTiles([
+      { name: 'secret-app', title: 'Secret App', kind: 'app', hidden: true, href: '/apps/secret' },
+      { name: 'calendar', title: 'Calendar', kind: 'app', hidden: false, href: '/apps/calendar' }
+    ]);
+    showingHidden = true;
+  `, sb);
+  cmdInput.value = 'secret';
+  cmdInput.dispatch('input');
+  assert.equal(cmdResults.querySelectorAll('[data-cmd-idx]')[0].dataset.tile, 'secret-app');
+  cmdInput.value = 'cal';
+  cmdInput.dispatch('input');
+  assert.equal(cmdResults.querySelectorAll('[data-cmd-idx]')[0].dataset.tile, 'calendar');
+  vm.runInContext('showingHidden = false;', sb);
+
+  // Empty Armillary balance: Enter on Top-Up row opens Top-Up drawer
+  vm.runInContext(`
+    applyHelperStatus({
+      ready: false, configured: true, funded: false, free: false,
+      balance_micro: 0, balance_text: '$0.00', mode: 'proxy',
+      vendor: '~nisfeb', model: ''
+    });
+  `, sb);
+  cmdInput.value = '?forge';
+  cmdInput.dispatch('input');
+  const topupOpts = cmdResults.querySelectorAll('[data-cmd-idx]');
+  assert.equal(topupOpts.length, 1);
+  assert.match(topupOpts[0].textContent, /Top up Armillary/);
+  cmdInput.dispatch('keydown', { key: 'Enter', preventDefault: () => {} });
+  assert.equal(byId.get('helper-backdrop').classList.contains('open'), true);
+  assert.equal(byId.get('helper-topup').style.display, '');
+  vm.runInContext('closeHelperNow();', sb);
+
+  // Unconfigured Armillary with zero tile matches shows role="status" empty note
+  vm.runInContext(`
+    applyHelperStatus({
+      ready: false, configured: false, funded: false, free: false,
+      balance_micro: 0, balance_text: '', mode: 'none', vendor: '', model: ''
+    });
+  `, sb);
+  cmdInput.value = 'zzzz-none';
+  cmdInput.dispatch('input');
+  assert.equal(cmdResults.querySelectorAll('[data-cmd-idx]').length, 0);
+  assert.equal(cmdResults.children[0].getAttribute('role'), 'status');
+  assert.match(cmdResults.textContent, /No matching apps or utilities/);
+
+  // Result list caps at 50 tiles on broad queries
+  vm.runInContext(`
+    var many = [];
+    for (var i = 0; i < 65; i++) many.push({ name: 'app-' + i, title: 'App ' + i, kind: 'app', href: '/apps/a' + i });
+    renderTiles(many);
+  `, sb);
+  cmdInput.value = 'app';
+  cmdInput.dispatch('input');
+  assert.equal(cmdResults.querySelectorAll('[data-cmd-idx]').length, 50);
+
+  // Escape clears search and hides dropdown
+  cmdInput.dispatch('keydown', { key: 'Escape' });
+  assert.equal(cmdInput.value, '');
+  assert.equal(cmdResults.style.display, 'none');
 });
