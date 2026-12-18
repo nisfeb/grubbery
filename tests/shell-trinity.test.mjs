@@ -879,3 +879,51 @@ test('Home surface renders prominent Daily Actions, wires Trinity events, Quick 
   // style.css defines the compact daily-actions launchpad grid
   assert.match(styleCss, /\.daily-actions\s*\{[^}]*grid-template-columns:\s*repeat\(3/);
 });
+
+test('Trinity auto-fetch refresh deduplicates pending permission notes with grubberyInboxUtil', async () => {
+  const inboxUtilSrc = fs.readFileSync(path.join(SHELL_UI, 'inbox-util.js'), 'utf8');
+  const permitSummarySrc = fs.readFileSync(path.join(SHELL_UI, 'permit-summary.js'), 'utf8');
+  const fetchMock = async (url) => {
+    if (url === '/apps/grubbery/asks.json') {
+      return { ok: true, json: async () => ([{ app: '/apps/lattice', roads: [{ path: '/sys/iris', kind: 'poke' }] }]) };
+    }
+    if (url === '/apps/grubbery/approved.json') {
+      return { ok: true, json: async () => ({}) };
+    }
+    if (url === '/grubbery/ball/apps/shell/notifications/inbox.inbox?blot=/json') {
+      return {
+        ok: true,
+        json: async () => ([
+          {
+            id: 'perm-1',
+            app: 'permissions',
+            from: '/apps/shell/sync/main.sig',
+            mack: null,
+            metadata: { target: 'lattice', app_path: '/apps/lattice', title: 'lattice wants permissions' }
+          },
+          {
+            id: 'dm-1',
+            app: 'talk',
+            from: '/apps/talk/main.sig',
+            mack: null,
+            metadata: { title: 'New message from ~zod' }
+          }
+        ])
+      };
+    }
+    if (url === '/apps/grubbery/profile.json') return { ok: true, json: async () => ({ ship: '~sampel-palnet' }) };
+    return { ok: true, json: async () => ({}) };
+  };
+  const env = makeWebComponentEnv(fetchMock);
+  vm.runInContext(permitSummarySrc, env.sandbox);
+  vm.runInContext(inboxUtilSrc, env.sandbox);
+  const Ctor = env.sandbox.customElements.get('grubbery-topbar');
+  const bar = new Ctor();
+  bar.setAttribute('no-auto-fetch', '');
+  bar.connectedCallback();
+  await bar.refresh();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bar._state.pendingCount, 1);
+  assert.equal(bar._state.unreadInbox, 1, 'duplicate permission note must be deduped against live pending ask');
+  bar.disconnectedCallback();
+});

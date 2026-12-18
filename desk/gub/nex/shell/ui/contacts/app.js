@@ -593,7 +593,7 @@ function openImportPanel() {
 }
 
 function closeImportPanel(force) {
-  if (importInFlight && !force) return;
+  if (importInFlight && force !== true) return;
   var panel = document.getElementById('import-panel');
   if (panel) panel.classList.add('hidden');
   resetImportPanel();
@@ -738,8 +738,8 @@ document.getElementById('open-import').onclick = function() {
   if (panel.classList.contains('hidden')) openImportPanel();
   else closeImportPanel();
 };
-document.getElementById('import-close').onclick = closeImportPanel;
-document.getElementById('import-cancel').onclick = closeImportPanel;
+document.getElementById('import-close').onclick = function() { closeImportPanel(); };
+document.getElementById('import-cancel').onclick = function() { closeImportPanel(); };
 document.getElementById('import-choose').onclick = function() {
   document.getElementById('import-file').click();
 };

@@ -1628,7 +1628,10 @@
                 : !appMap[a.app];
               if (isPend) {
                 pend[a.app] = true;
-                pendAskList.push({ ask: a });
+                var appLabel = (ps && typeof ps.displayAppName === 'function')
+                  ? ps.displayAppName(a.app)
+                  : String(a.app || '').split('/').filter(Boolean).pop() || '';
+                pendAskList.push({ ask: true, askData: a, app: appLabel });
               }
             });
             patch.pendingAsks = pend;
