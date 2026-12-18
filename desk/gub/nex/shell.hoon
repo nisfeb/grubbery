@@ -3206,17 +3206,25 @@
   =/  m  (fiber:fiber:nexus ,?)
   ^-  form:m
   =/  pax=path  (fall (soft-path app) /unknown)
-  ::  desk-nested apps keep their nested identity in the title:
-  ::  /apps/shell/desks/<desk>/desk/data/<app> -> "<desk>/<app>".
+  ::  desk-nested apps keep their nested identity when desk and app differ:
+  ::  /apps/shell/desks/<desk>/desk/data/<app> -> "<app>" or "<desk>/<app>".
   =/  nm=@t
     ?:  ?=([%apps %shell %desks @ %desk %data @ ~] pax)
-      (rap 3 (app-slug i.t.t.t.pax) '/' (app-slug i.t.t.t.t.t.t.pax) ~)
+      =/  dk=@t  (app-slug i.t.t.t.pax)
+      =/  ap=@t  (app-slug i.t.t.t.t.t.t.pax)
+      ?:  =(dk ap)  ap
+      (rap 3 dk '/' ap ~)
     (app-slug (rear pax))
+  =/  perm-url=@t
+    (crip (weld "/apps/grubbery/permits?app=" (en-urlt:html (trip app))))
   =/  meta=json
     %-  pairs:enjs:format
     :~  ['title' s+(cat 3 nm ' wants permissions')]
-        ['body' s+'A new access request — tap to review and approve.']
-        ['url' s+'/apps/grubbery/permits']
+        ['body' s+'Review access request']
+        ['url' s+perm-url]
+        ['category' s+'permission']
+        ['target' s+nm]
+        ['app_path' s+app]
     ==
   =/  payload=json
     %-  pairs:enjs:format

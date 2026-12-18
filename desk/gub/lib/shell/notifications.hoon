@@ -47,7 +47,7 @@
     ?~  app
       ~&  >>>  "%shell notifications: unregistered sender {(spud path.sender)}"
       $
-    =/  push=?  =('true' (gs jon 'push'))
+    =/  push=?  (gb jon 'push')
     =/  metadata=(map @t json)
       =/  md=(unit json)  (~(get by p.jon) 'metadata')
       ?.(?=([~ %o *] md) ~ p.u.md)
@@ -121,11 +121,26 @@
   ;<  ~  bind:m  (send-simple:http-res:io eyre-id (mime-response:http-utils mime))
   (pure:m ~)
 ::
+::  +gs: extract string field from json object, or empty cord
+::
 ++  gs
   |=  [jon=json k=@t]
   ^-  @t
   ?.  ?=(%o -.jon)  ''
-  (fall (bind (~(get by p.jon) k) |=(=json ?>(?=(%s -.json) p.json))) '')
+  =/  v=(unit json)  (~(get by p.jon) k)
+  ?.  ?=([~ %s *] v)  ''
+  p.u.v
+::  +gb: extract boolean flag from json object (boolean or 'true')
+::
+++  gb
+  |=  [jon=json k=@t]
+  ^-  ?
+  ?.  ?=(%o -.jon)  %.n
+  =/  v=(unit json)  (~(get by p.jon) k)
+  ?:  ?=([~ %b *] v)  p.u.v
+  ?:  ?=([~ %s *] v)  =('true' p.u.v)
+  %.n
+::  +md-str: extract string field from metadata map, or empty cord
 ::
 ++  md-str
   |=  [md=(map @t json) k=@t]

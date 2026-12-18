@@ -1,18 +1,387 @@
 var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell's own root
-  // inbox bell: landscape-style notifications panel over the tiles
+  // inbox bell: prioritized notifications panel and home Inbox card
   var NBALL = 'apps/shell/notifications';
   var PS = window.grubberyPermitSummary;
   var bellNotes = [];
   var bellAdvOpen = {};
   var bellAckNote = '';
+  var inboxDismissed = {};
+  var bellFetchSeq = 0;
+  var bellRefreshTimer = null;
 
-  // Pending permission requests belong in the bell too. An app that has asked
-  // for roads and not been answered is exactly the thing this panel exists to
-  // draw the user to. The bell reads the permissions caches directly and
-  // lists each unanswered ask as a manual-grant card that opens the
-  // permissions page on that app, in its own section above regular inbox
-  // notes. They are not dismissed by "Mark all as read"; they resolve only
-  // when you review and approve (or freeze) them.
+  var INBOX_SVGS = {
+    dm: '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>',
+    permission: '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>',
+    system: '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>',
+    calendar: '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>',
+    mail: '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>',
+    inbox: '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path></svg>',
+    app: '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>',
+    check: '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>',
+    clear: '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg>',
+    close: '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>'
+  };
+
+  var inboxUtil = (function() {
+    var DM_TOKENS = {
+      chat: 1, dm: 1, dms: 1, talk: 1, talon: 1, urchat: 1,
+      messages: 1, messaging: 1, tlon: 1, groups: 1, rumors: 1,
+      'groundwire-chat': 1, 'gw-chat': 1, 'direct-message': 1, 'direct-messages': 1
+    };
+    var SYS_APPS = {
+      system: 1, shell: 1, grubbery: 1, update: 1, updates: 1,
+      silo: 1, mcp: 1, tools: 1, explorer: 1, desk: 1, desks: 1
+    };
+
+    function cleanDupSlug(s) {
+      return String(s || '').trim().replace(/^([a-z0-9._-]+)\/\1(?=$|[\s:·\-])/i, '$1');
+    }
+
+    function slugTokens(s) {
+      return String(s || '').toLowerCase()
+        .replace(/\.desk\b/g, '')
+        .replace(/\.json\b/g, '')
+        .split(/[\/_\s]+/)
+        .filter(Boolean);
+    }
+
+    function isDmSlug(s) {
+      var low = String(s || '').trim().toLowerCase().replace(/\.desk$/, '');
+      if (!low) return false;
+      if (Object.prototype.hasOwnProperty.call(DM_TOKENS, low)) return true;
+      var parts = slugTokens(low);
+      for (var i = 0; i < parts.length; i++) {
+        if (Object.prototype.hasOwnProperty.call(DM_TOKENS, parts[i])) return true;
+      }
+      return false;
+    }
+
+    function fromAppSlug(fromPath) {
+      var p = String(fromPath || '');
+      var m = p.match(/^\/apps\/shell\/desks\/([^\/]+)\/desk\/data\/([^\/]+)/);
+      if (m) return m[2].replace(/\.[^.]+$/, '') || m[1].replace(/\.desk$/, '');
+      var m2 = p.match(/^\/apps\/([^\/]+)/);
+      if (m2 && m2[1] !== 'shell') return m2[1];
+      return '';
+    }
+
+    function classify(n) {
+      if (!n || typeof n !== 'object') return 'app';
+      if (n.ask) return 'permission';
+      var md = (n.metadata && typeof n.metadata === 'object') ? n.metadata : {};
+      var appLow = String(n.app || '').trim().toLowerCase();
+      var cat = String(md.category || md.kind || md.type || '').trim().toLowerCase();
+      var prio = String(md.priority || '').trim().toLowerCase();
+      var urlLow = String(md.url || '').trim().toLowerCase();
+      var titleLow = String(md.title || '').trim().toLowerCase();
+
+      // Permission notifications stay in the permission tier even if the requesting app is a chat app.
+      if (appLow === 'permissions' || appLow === 'permits' || appLow === 'weir') return 'permission';
+      if (cat === 'permission' || cat === 'permissions' || cat === 'permit') return 'permission';
+      if (/\bwants?\s+permissions?\b/.test(titleLow)) return 'permission';
+      if (urlLow.indexOf('/apps/grubbery/permits') === 0) return 'permission';
+
+      // System notifications
+      if (cat === 'system' || cat === 'sys' || cat === 'update' || cat === 'updates') return 'system';
+      if (Object.prototype.hasOwnProperty.call(SYS_APPS, appLow)) return 'system';
+
+      // Direct messages and chat messages get highest priority
+      if (md.dm === true || md.dm === 'true' || prio === 'dm') return 'dm';
+      if (/^(dm|dms|direct|direct[-_ ]?message|chat|message|msg|mention|reply|call)$/.test(cat)) return 'dm';
+      if (isDmSlug(appLow)) return 'dm';
+      var fromSlug = fromAppSlug(n.from);
+      if (fromSlug && isDmSlug(fromSlug)) return 'dm';
+      if (/^\/(?:apps|grubbery)\/(?:chat|talk|talon|urchat|dm|dms|messages|groundwire-chat|gw-chat)(?:\/|$|\?|#)/.test(urlLow)) return 'dm';
+      if (/(?:^|\/)(?:dm|dms|direct)(?:\/|$|\?|#)/.test(urlLow)) return 'dm';
+      if (/^(?:dm|direct message)\b/.test(titleLow) || /\bsent you a (?:dm|message)\b/.test(titleLow)) return 'dm';
+
+      return 'app';
+    }
+
+    function priorityRank(n) {
+      var k = classify(n);
+      if (k === 'dm') return 0;
+      if (k === 'app') return 1;
+      if (k === 'system') return 2;
+      return 3;
+    }
+
+    function compareNotes(a, b) {
+      var ra = (a && a.mack != null) ? 1 : 0;
+      var rb = (b && b.mack != null) ? 1 : 0;
+      if (ra !== rb) return ra - rb;
+      var pa = priorityRank(a);
+      var pb = priorityRank(b);
+      if (pa !== pb) return pa - pb;
+      var ta = (a && typeof a.created_ms === 'number') ? a.created_ms : 0;
+      var tb = (b && typeof b.created_ms === 'number') ? b.created_ms : 0;
+      if (ta !== tb) return tb - ta;
+      var aa = String((a && a.app) || '');
+      var ab = String((b && b.app) || '');
+      if (aa !== ab) return aa.localeCompare(ab);
+      return String((a && a.id) || '').localeCompare(String((b && b.id) || ''));
+    }
+
+    function extractPermissionTarget(n) {
+      if (!n || typeof n !== 'object') return { path: '', slug: '' };
+      if (n.ask && n.askData && n.askData.app) {
+        var askPath = String(n.askData.app);
+        var askName = (PS && PS.displayAppName) ? PS.displayAppName(askPath) : String(n.app || '');
+        return { path: askPath, slug: cleanDupSlug(askName) };
+      }
+      var md = (n.metadata && typeof n.metadata === 'object') ? n.metadata : {};
+      var p = typeof md.app_path === 'string' ? md.app_path : '';
+      var slug = typeof md.target === 'string' ? cleanDupSlug(md.target) : '';
+      if (!slug && typeof md.title === 'string') {
+        var m = md.title.match(/^\s*([^\s]+)\s+wants?\s+permissions?\b/i);
+        if (m) slug = cleanDupSlug(m[1]);
+      }
+      if (!slug && p && PS && PS.displayAppName) slug = cleanDupSlug(PS.displayAppName(p));
+      return { path: p, slug: slug };
+    }
+
+    function tileMatchesSlug(t, slug) {
+      if (!t || !slug) return false;
+      var want = cleanDupSlug(slug).toLowerCase();
+      if (!want) return false;
+      var wantLeaf = want.indexOf('/') >= 0 ? want.slice(want.lastIndexOf('/') + 1) : want;
+      var candidates = [];
+      if (t.name) {
+        var nm = String(t.name).toLowerCase().replace(/\.json$/, '');
+        candidates.push(nm);
+        if (nm.indexOf('/') >= 0) candidates.push(nm.slice(nm.lastIndexOf('/') + 1));
+        if (nm.indexOf('/') >= 0) candidates.push(nm.slice(0, nm.indexOf('/')));
+      }
+      if (t.title) candidates.push(String(t.title).trim().toLowerCase());
+      if (t.root) {
+        var r = String(t.root).toLowerCase();
+        var rm = r.match(/^\/apps\/shell\/desks\/([^\/]+)\/desk\/data\/([^\/]+)/);
+        if (rm) {
+          candidates.push(rm[2]);
+          candidates.push(rm[1].replace(/\.desk$/, ''));
+          candidates.push(rm[1].replace(/\.desk$/, '') + '/' + rm[2]);
+        } else {
+          var rl = r.slice(r.lastIndexOf('/') + 1);
+          if (rl) candidates.push(rl);
+        }
+      }
+      if (t.href) {
+        var hl = String(t.href).toLowerCase().replace(/[?#].*$/, '').replace(/\/+$/, '');
+        var seg = hl.slice(hl.lastIndexOf('/') + 1);
+        if (seg && seg !== 'grubbery') candidates.push(seg);
+      }
+      for (var i = 0; i < candidates.length; i++) {
+        if (candidates[i] === want || candidates[i] === wantLeaf) return true;
+      }
+      return false;
+    }
+
+    function findMatchingTile(n, tiles, kind) {
+      if (!Array.isArray(tiles) || !tiles.length) return null;
+      var md = (n && n.metadata && typeof n.metadata === 'object') ? n.metadata : {};
+
+      if (kind === 'permission') {
+        var target = extractPermissionTarget(n);
+        if (target.path) {
+          for (var i = 0; i < tiles.length; i++) {
+            if (tiles[i] && tiles[i].root && tiles[i].root === target.path) return tiles[i];
+          }
+        }
+        if (target.slug) {
+          for (var j = 0; j < tiles.length; j++) {
+            if (tileMatchesSlug(tiles[j], target.slug)) return tiles[j];
+          }
+        }
+        return null;
+      }
+
+      // 1. Exact/prefix match on sender rail (n.from) against tile.root
+      var fromStr = String((n && n.from) || '');
+      if (fromStr) {
+        var bestRoot = null, bestRootLen = 0;
+        for (var k = 0; k < tiles.length; k++) {
+          var tk = tiles[k];
+          if (!tk || !tk.root) continue;
+          if ((fromStr === tk.root || fromStr.indexOf(tk.root + '/') === 0) && tk.root.length > bestRootLen) {
+            bestRoot = tk;
+            bestRootLen = tk.root.length;
+          }
+        }
+        if (bestRoot) return bestRoot;
+      }
+
+      // 2. Match notification URL prefix against tile.href
+      var urlStr = String(md.url || '').replace(/[?#].*$/, '').replace(/\/+$/, '');
+      if (urlStr && urlStr !== '/' && urlStr !== '/apps/grubbery') {
+        var bestHref = null, bestHrefLen = 0;
+        for (var u = 0; u < tiles.length; u++) {
+          var tu = tiles[u];
+          if (!tu || !tu.href) continue;
+          var th = String(tu.href).replace(/[?#].*$/, '').replace(/\/+$/, '');
+          if (!th || th === '/' || th === '/apps/grubbery') continue;
+          if ((urlStr === th || urlStr.indexOf(th + '/') === 0) && th.length > bestHrefLen) {
+            bestHref = tu;
+            bestHrefLen = th.length;
+          }
+        }
+        if (bestHref) return bestHref;
+      }
+
+      // 3. Match registered app slug against tile metadata
+      var appSlug = String((n && n.app) || '');
+      if (appSlug) {
+        for (var s = 0; s < tiles.length; s++) {
+          if (tileMatchesSlug(tiles[s], appSlug)) return tiles[s];
+        }
+      }
+      return null;
+    }
+
+    function resolveApp(n, tiles) {
+      var kind = classify(n);
+      var md = (n && n.metadata && typeof n.metadata === 'object') ? n.metadata : {};
+      var tile = findMatchingTile(n, tiles || [], kind);
+      var customIcon = (typeof md.icon === 'string' && safeUrl(md.icon)) ? md.icon : '';
+      var tileIcon = (tile && typeof tile.image === 'string' && safeUrl(tile.image)) ? tile.image : '';
+      var target = kind === 'permission' ? extractPermissionTarget(n) : null;
+      var rawName = (tile && (tile.title || tile.name))
+        || (target && target.slug)
+        || cleanDupSlug((n && n.app) || '')
+        || 'Notification';
+      var low = rawName.toLowerCase();
+      var svgKind = kind;
+      if (kind === 'app') {
+        if (low.indexOf('calendar') >= 0) svgKind = 'calendar';
+        else if (low.indexOf('mail') >= 0) svgKind = 'mail';
+      }
+      return {
+        name: rawName,
+        image: customIcon || tileIcon,
+        color: (tile && tile.color) || '',
+        kind: kind,
+        svgKind: svgKind,
+        initial: (rawName.trim().charAt(0) || '?').toUpperCase(),
+        tile: tile
+      };
+    }
+
+    function formatCopy(n, kind, appInfo) {
+      var md = (n && n.metadata && typeof n.metadata === 'object') ? n.metadata : {};
+      var time = (n && !n.ask && n.created_ms) ? bellAgo(n.created_ms) : '';
+      if (n && n.ask) {
+        var sum = n.summary || (PS && PS.summarizeAsk ? PS.summarizeAsk(n.askData) : null);
+        var items = (sum && Array.isArray(sum.items)) ? sum.items : [];
+        var sub = 'Review access';
+        if (items.length === 1) sub = items[0].label;
+        else if (items.length > 1) sub = items[0].label + ' +' + (items.length - 1) + ' more';
+        return {
+          title: cleanDupSlug((appInfo && appInfo.name) || n.app || 'App') + ' wants permissions',
+          subtitle: sub,
+          badge: 'Permission',
+          time: ''
+        };
+      }
+      if (kind === 'permission') {
+        var pTitle = cleanDupSlug(md.title || (((appInfo && appInfo.name) || n.app || 'App') + ' wants permissions'));
+        var pBody = String(md.body || '').trim();
+        if (!pBody || /^a new access request\b/i.test(pBody)) pBody = 'Review access';
+        return {
+          title: pTitle,
+          subtitle: pBody,
+          badge: 'Permission',
+          time: time
+        };
+      }
+      if (kind === 'dm') {
+        var sender = String(md.sender || md.author || '').trim();
+        var dTitle = cleanDupSlug(String(md.title || '').trim());
+        var dBody = String(md.body || '').trim();
+        if (!dTitle) dTitle = sender || (appInfo && appInfo.name) || 'Message';
+        var dSub = dBody;
+        if (sender && dTitle.toLowerCase().indexOf(sender.toLowerCase()) < 0) {
+          dSub = dBody ? (sender + ': ' + dBody) : sender;
+        }
+        if (!dSub && appInfo && appInfo.name && appInfo.name.toLowerCase() !== dTitle.toLowerCase()) {
+          dSub = appInfo.name;
+        }
+        return {
+          title: dTitle,
+          subtitle: dSub,
+          badge: 'DM',
+          time: time
+        };
+      }
+      var aTitle = cleanDupSlug(String(md.title || '').trim()) || (appInfo && appInfo.name) || (n && n.app) || 'Notification';
+      var aBody = String(md.body || '').trim();
+      var aSub = aBody || ((appInfo && appInfo.name && appInfo.name.toLowerCase() !== aTitle.toLowerCase()) ? appInfo.name : '');
+      return {
+        title: aTitle,
+        subtitle: aSub,
+        badge: kind === 'system' ? 'System' : '',
+        time: time
+      };
+    }
+
+    function createIconEl(appInfo, kind) {
+      var k = kind || (appInfo && appInfo.kind) || 'app';
+      var svgKey = (appInfo && appInfo.svgKind) || k;
+      var el = document.createElement('span');
+      el.className = 'inbox-icon kind-' + k;
+      el.setAttribute('aria-hidden', 'true');
+      var fallbackSvg = INBOX_SVGS[svgKey] || INBOX_SVGS[k] || INBOX_SVGS.app;
+      if (appInfo && appInfo.image && safeUrl(appInfo.image)) {
+        el.classList.add('has-img');
+        if (appInfo.color) el.style.backgroundColor = appInfo.color;
+        var img = document.createElement('img');
+        img.className = 'inbox-icon-img';
+        img.src = appInfo.image;
+        img.alt = '';
+        img.onerror = function() {
+          el.classList.remove('has-img');
+          el.style.backgroundColor = '';
+          el.innerHTML = fallbackSvg;
+        };
+        el.appendChild(img);
+        return el;
+      }
+      if (appInfo && appInfo.color && k === 'app' && svgKey === 'app') {
+        el.style.backgroundColor = appInfo.color;
+        if (typeof isLightColor === 'function' && isLightColor(appInfo.color)) {
+          el.style.color = '#16181f';
+        } else {
+          el.style.color = '#ffffff';
+        }
+        el.textContent = appInfo.initial || '?';
+        return el;
+      }
+      el.innerHTML = fallbackSvg;
+      return el;
+    }
+
+    return {
+      classify: classify,
+      priorityRank: priorityRank,
+      compareNotes: compareNotes,
+      resolveApp: resolveApp,
+      formatCopy: formatCopy,
+      createIconEl: createIconEl,
+      cleanDupSlug: cleanDupSlug
+    };
+  })();
+
+  function getTilesForInbox() {
+    return (typeof allTiles !== 'undefined' && Array.isArray(allTiles)) ? allTiles : [];
+  }
+
+  function isBellOpen() {
+    var bd = document.getElementById('bell-backdrop');
+    return !!(bd && bd.classList && bd.classList.contains('open'));
+  }
+
+  // Pending permission requests belong in the inbox too. The shell reads the
+  // permissions caches directly and lists each unanswered ask as a manual
+  // review item below incoming DMs. They are not dismissed by "Mark all as
+  // read"; they resolve only when reviewed and approved or frozen.
   function sameRoads(a, b) { return PS.sameRoads(a, b); }
   function roadsOf(x) { return (x || []).map(PS.roadOf); }
   // the asks nobody has ruled on: never approved, or approved against a
@@ -40,18 +409,36 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     });
   }
   function bellFetch() {
+    var seq = ++bellFetchSeq;
     return Promise.all([
       fetch('/grubbery/ball/' + NBALL + '/inbox.inbox?blot=/json').then(function(r) { return r.json(); }).catch(function() { return []; }),
       pendingAsks()
-    ]).then(function(res) { bellNotes = (res[1] || []).concat(res[0] || []); bellBadge(); })
-      .catch(function() {});
+    ]).then(function(res) {
+      if (seq !== bellFetchSeq) return;
+      var notes = Array.isArray(res[0]) ? res[0] : [];
+      var asks = Array.isArray(res[1]) ? res[1] : [];
+      bellNotes = asks.concat(notes);
+      // Prune dismissed IDs that no longer exist in bellNotes.
+      var liveIds = {};
+      bellNotes.forEach(function(item) { if (item && item.id) liveIds[item.id] = true; });
+      Object.keys(inboxDismissed).forEach(function(k) { if (!liveIds[k]) delete inboxDismissed[k]; });
+      bellBadge();
+    }).catch(function() {});
+  }
+  function scheduleBellRefresh() {
+    if (bellRefreshTimer) clearTimeout(bellRefreshTimer);
+    bellRefreshTimer = setTimeout(function() {
+      bellRefreshTimer = null;
+      bellFetch().then(function() { if (isBellOpen()) bellRender(); });
+    }, 350);
   }
   // asks change when a user grants or an app installs; keep the pip honest
-  setInterval(function() { bellFetch().then(function() { if (document.getElementById('bell-backdrop').classList.contains('open')) bellRender(); }); }, 60000);
+  setInterval(function() { bellFetch().then(function() { if (isBellOpen()) bellRender(); }); }, 60000);
 
   function bellBadge() {
     var n = bellNotes.filter(function(x) { return x.mack == null; }).length;
     var hasAsks = bellNotes.some(function(x) { return x.ask; });
+    var hasDms = bellNotes.some(function(x) { return x.mack == null && inboxUtil.classify(x) === 'dm'; });
     var c = document.getElementById('bell-count');
     if (c) {
       c.textContent = n > 99 ? '99+' : n;
@@ -61,11 +448,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (bell) {
       bell.classList.toggle('live', n > 0);
       bell.classList.toggle('has-asks', hasAsks);
+      bell.classList.toggle('has-dms', hasDms);
     }
     if (typeof renderBento === 'function') renderBento();
   }
 
   function bellAgo(ms) {
+    if (!ms || typeof ms !== 'number') return '';
     var s = Math.floor((Date.now() - ms) / 1000);
     if (s < 60) return 'now';
     if (s < 3600) return Math.floor(s / 60) + 'm';
@@ -109,6 +498,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function renderAskCard(n) {
     var md = n.metadata || {};
     var sum = n.summary || PS.summarizeAsk(n.askData);
+    var appInfo = inboxUtil.resolveApp(n, getTilesForInbox());
     var advOpen = !!bellAdvOpen[n.id];
     var d = document.createElement('div');
     d.className = 'bn bn-ask';
@@ -125,10 +515,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           var optHTML = it.optional ? '<span class="bn-sum-tag">optional</span>' : '';
           return '<li class="' + cls + '"><span class="bn-sum-dot" aria-hidden="true"></span><span class="bn-sum-text">' + esc(it.label) + sevHTML + optHTML + whyHTML + '</span></li>';
         }).join('') + '</ul>'
-      : '<div class="bn-body">This app does not request any extra permissions.</div>';
+      : '<div class="bn-body">No extra permissions requested.</div>';
     d.innerHTML =
       '<div class="bn-ask-body">' +
         '<div class="bn-ask-top">' +
+          '<span class="bn-ask-icon-slot"></span>' +
           '<span class="bn-app">' + esc(n.app) + '</span>' +
           '<span class="bn-req-badge">Manual approval</span>' +
         '</div>' +
@@ -140,6 +531,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           '<button type="button" class="hdr-btn primary bn-review-btn">Review</button>' +
         '</div>' +
       '</div>';
+    var iconSlot = d.querySelector('.bn-ask-icon-slot');
+    if (iconSlot) iconSlot.appendChild(inboxUtil.createIconEl(appInfo, 'permission'));
     var advBtn = d.querySelector('.bn-adv-btn');
     var advPanel = d.querySelector('.bn-adv-panel');
     advBtn.onclick = function(e) {
@@ -159,24 +552,121 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return d;
   }
 
+  function renderBellNoteRow(n, tiles) {
+    var md = n.metadata || {};
+    var acked = n.mack != null;
+    var kind = inboxUtil.classify(n);
+    var appInfo = inboxUtil.resolveApp(n, tiles);
+    var copy = inboxUtil.formatCopy(n, kind, appInfo);
+
+    var d = document.createElement('div');
+    d.className = 'bn' + (acked ? ' acked' : '') + ' kind-' + kind;
+    d.dataset.noteId = String(n.id || '');
+    d.dataset.kind = kind;
+
+    var mainBtn = document.createElement('button');
+    mainBtn.type = 'button';
+    mainBtn.className = 'bn-main';
+    mainBtn.onclick = function() {
+      if (!acked) bellAck(n.id);
+      if (md.url && safeUrl(md.url)) window.open(md.url, '_blank', 'noopener');
+    };
+    mainBtn.appendChild(inboxUtil.createIconEl(appInfo, kind));
+
+    var body = document.createElement('div');
+    body.className = 'bn-content';
+
+    var top = document.createElement('div');
+    top.className = 'bn-top';
+    var appEl = document.createElement('span');
+    appEl.className = 'bn-app' + (kind === 'dm' ? ' is-dm' : '');
+    appEl.textContent = appInfo.name;
+    top.appendChild(appEl);
+    if (copy.badge) {
+      var bdg = document.createElement('span');
+      bdg.className = 'inbox-badge is-' + kind;
+      bdg.textContent = copy.badge;
+      top.appendChild(bdg);
+    }
+    if (copy.time) {
+      var tm = document.createElement('span');
+      tm.className = 'bn-time';
+      tm.textContent = copy.time;
+      top.appendChild(tm);
+    }
+    body.appendChild(top);
+
+    var titleEl = document.createElement('div');
+    titleEl.className = 'bn-title';
+    titleEl.textContent = copy.title;
+    body.appendChild(titleEl);
+
+    if (copy.subtitle) {
+      var subEl = document.createElement('div');
+      subEl.className = 'bn-body';
+      subEl.textContent = copy.subtitle;
+      body.appendChild(subEl);
+    }
+    mainBtn.appendChild(body);
+    d.appendChild(mainBtn);
+
+    var acts = document.createElement('div');
+    acts.className = 'bn-acts';
+    if (!acked) {
+      var readBtn = document.createElement('button');
+      readBtn.type = 'button';
+      readBtn.className = 'inbox-act inbox-act-read';
+      readBtn.dataset.action = 'read';
+      readBtn.title = 'Mark as read';
+      readBtn.setAttribute('aria-label', 'Mark as read');
+      readBtn.textContent = 'Mark as read';
+      readBtn.onclick = function(e) { e.stopPropagation(); bellAck(n.id); };
+      acts.appendChild(readBtn);
+    }
+    var clrBtn = document.createElement('button');
+    clrBtn.type = 'button';
+    clrBtn.className = 'inbox-act inbox-act-clear';
+    clrBtn.dataset.action = 'clear';
+    clrBtn.title = 'Clear';
+    clrBtn.setAttribute('aria-label', 'Clear');
+    clrBtn.textContent = 'Clear';
+    clrBtn.onclick = function(e) { e.stopPropagation(); bellClear(n.id); };
+    acts.appendChild(clrBtn);
+
+    d.appendChild(acts);
+    return d;
+  }
+
   function bellRender() {
     var el = document.getElementById('bell-notes');
+    if (!el) return;
     el.innerHTML = '';
+    var tiles = getTilesForInbox();
     var asks = bellNotes.filter(function(n) { return !!n.ask; })
       .sort(function(a, b) { return String(a.app || '').localeCompare(String(b.app || '')); });
     var notes = bellNotes.filter(function(n) { return !n.ask; })
-      .sort(function(a, b) { return (b.created_ms || 0) - (a.created_ms || 0); });
-    var anyUnacked = notes.some(function(n) { return n.mack == null; });
-    var anyAcked = notes.some(function(n) { return n.mack != null; });
+      .sort(inboxUtil.compareNotes);
+
+    var unreadDms = notes.filter(function(n) { return n.mack == null && inboxUtil.classify(n) === 'dm'; });
+    var unreadOther = notes.filter(function(n) { return n.mack == null && inboxUtil.classify(n) !== 'dm'; });
+    var readNotes = notes.filter(function(n) { return n.mack != null; });
+
+    var anyUnacked = unreadDms.length > 0 || unreadOther.length > 0;
+    var anyAcked = readNotes.length > 0;
     var ackBtn = document.getElementById('bell-ack-all');
-    ackBtn.style.display = anyUnacked ? '' : 'none';
-    ackBtn.title = asks.length
-      ? 'Marks notifications as read. Permission requests require manual review and are not dismissed.'
-      : 'Mark all notifications as read';
+    if (ackBtn) {
+      ackBtn.style.display = anyUnacked ? '' : 'none';
+      ackBtn.title = asks.length
+        ? 'Marks notifications as read. Permission requests require manual review.'
+        : 'Mark all notifications as read';
+    }
     var clrBtn = document.getElementById('bell-clear-read');
     if (clrBtn) clrBtn.style.display = anyAcked ? '' : 'none';
+    var clrAllBtn = document.getElementById('bell-clear-all');
+    if (clrAllBtn) clrAllBtn.style.display = notes.length ? '' : 'none';
+
     if (!asks.length && !notes.length) {
-      el.innerHTML = '<div class="bn-empty">nothing here — a quiet ship</div>';
+      el.innerHTML = '<div class="bn-empty">No notifications</div>';
       return;
     }
     if (bellAckNote && asks.length) {
@@ -185,59 +675,48 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       banner.textContent = bellAckNote;
       el.appendChild(banner);
     }
-    if (asks.length) {
-      var secHead = document.createElement('div');
-      secHead.className = 'bn-sec-head';
-      secHead.innerHTML =
-        '<div class="bn-sec-title">Permission requests <span class="bn-sec-count">' + asks.length + '</span></div>' +
-        '<div class="bn-sec-sub">Manual approval required — these are not dismissed by \u201cMark all as read\u201d and stay until you review and grant (or freeze) them.</div>';
-      el.appendChild(secHead);
-      asks.forEach(function(n) { el.appendChild(renderAskCard(n)); });
+
+    function addSectionHead(title, count, sub, extraCls) {
+      var head = document.createElement('div');
+      head.className = 'bn-sec-head' + (extraCls ? (' ' + extraCls) : '');
+      head.innerHTML =
+        '<div class="bn-sec-title">' + esc(title) +
+          (count != null ? ' <span class="bn-sec-count">' + count + '</span>' : '') +
+        '</div>' +
+        (sub ? '<div class="bn-sec-sub">' + esc(sub) + '</div>' : '');
+      el.appendChild(head);
     }
-    if (notes.length) {
-      if (asks.length) {
-        var noteHead = document.createElement('div');
-        noteHead.className = 'bn-sec-head bn-sec-notes';
-        noteHead.innerHTML = '<div class="bn-sec-title">Notifications</div>';
-        el.appendChild(noteHead);
+
+    var renderedAny = false;
+    // 1. Incoming DMs / chat messages ALWAYS at the very top
+    if (unreadDms.length) {
+      addSectionHead('Direct messages', unreadDms.length, '', 'bn-sec-dm');
+      unreadDms.forEach(function(n) { el.appendChild(renderBellNoteRow(n, tiles)); });
+      renderedAny = true;
+    }
+    // 2. Unread app & system notifications
+    if (unreadOther.length) {
+      if (renderedAny || asks.length || readNotes.length) {
+        addSectionHead('Notifications', unreadOther.length, '', renderedAny ? 'bn-sec-notes' : '');
       }
-      notes.forEach(function(n) {
-        var md = n.metadata || {};
-        var acked = n.mack != null;
-        var d = document.createElement('div');
-        d.className = 'bn' + (acked ? ' acked' : '');
-        d.innerHTML =
-          '<div style="min-width:0;flex:1">' +
-            '<span class="bn-app">' + esc(n.app) + '</span> ' +
-            '<span class="bn-time">' + bellAgo(n.created_ms) + '</span>' +
-            '<div class="bn-title">' + esc(md.title || '(untitled)') + '</div>' +
-            (md.body ? '<div class="bn-body">' + esc(md.body) + '</div>' : '') +
-          '</div>';
-        var acts = document.createElement('div');
-        acts.className = 'bn-acts';
-        if (!acked) {
-          var b = document.createElement('button');
-          b.className = 'hdr-btn';
-          b.textContent = 'Mark as read';
-          b.onclick = function(e) { e.stopPropagation(); bellAck(n.id); };
-          acts.appendChild(b);
-        }
-        var t = document.createElement('button');
-        t.className = 'bn-del';
-        t.textContent = '✕';
-        t.title = 'Delete';
-        t.onclick = function(e) { e.stopPropagation(); bellClear(n.id); };
-        acts.appendChild(t);
-        d.appendChild(acts);
-        if (md.url || !acked) {
-          d.style.cursor = 'pointer';
-          d.onclick = function() {
-            if (!acked) bellAck(n.id);
-            if (md.url && safeUrl(md.url)) window.open(md.url, '_blank', 'noopener');
-          };
-        }
-        el.appendChild(d);
-      });
+      unreadOther.forEach(function(n) { el.appendChild(renderBellNoteRow(n, tiles)); });
+      renderedAny = true;
+    }
+    // 3. Pending permission requests (below DMs & active messages)
+    if (asks.length) {
+      addSectionHead(
+        'Permission requests',
+        asks.length,
+        'Manual approval required. Ignored by \u201cMark all as read\u201d.',
+        renderedAny ? 'bn-sec-notes' : ''
+      );
+      asks.forEach(function(n) { el.appendChild(renderAskCard(n)); });
+      renderedAny = true;
+    }
+    // 4. Read history at the bottom
+    if (readNotes.length) {
+      if (renderedAny) addSectionHead('Read', readNotes.length, '', 'bn-sec-notes');
+      readNotes.forEach(function(n) { el.appendChild(renderBellNoteRow(n, tiles)); });
     }
   }
 
@@ -246,7 +725,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
-    }).catch(function() {}).then(function() { if (cb) cb(); });
+    }).then(function(r) {
+      if (cb) cb(!!(r && r.ok !== false));
+    }).catch(function() {
+      if (cb) cb(false);
+    });
   }
 
   // profile: who this ship is. The @p for now; the panel is where a filled-in
@@ -458,26 +941,69 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   function openBell(e) {
     if (e && e.preventDefault) e.preventDefault();
-    document.getElementById('bell-backdrop').classList.add('open');
+    var bd = document.getElementById('bell-backdrop');
+    if (bd) bd.classList.add('open');
     bellRender();
-    bellFetch().then(bellRender);
+    bellFetch().then(function() { if (isBellOpen()) bellRender(); });
   }
   function closeBell(e) {
     if (e.target === document.getElementById('bell-backdrop')) closeBellNow();
   }
   function closeBellNow() {
     bellAckNote = '';
-    document.getElementById('bell-backdrop').classList.remove('open');
+    var bd = document.getElementById('bell-backdrop');
+    if (bd) bd.classList.remove('open');
   }
   function bellClear(id) {
-    bellPoke({ action: 'clear', id: id }, function() {
-      setTimeout(function() { bellFetch().then(bellRender); }, 350);
+    var idx = -1;
+    var removed = null;
+    for (var i = 0; i < bellNotes.length; i++) {
+      if (bellNotes[i] && bellNotes[i].id === id && !bellNotes[i].ask) {
+        idx = i;
+        removed = bellNotes[i];
+        break;
+      }
+    }
+    if (idx >= 0) {
+      bellNotes.splice(idx, 1);
+      delete inboxDismissed[id];
+      bellBadge();
+      if (isBellOpen()) bellRender();
+    }
+    bellPoke({ action: 'clear', id: id }, function(ok) {
+      if (!ok && removed) {
+        bellNotes.splice(Math.min(idx, bellNotes.length), 0, removed);
+        bellBadge();
+        if (isBellOpen()) bellRender();
+      } else {
+        scheduleBellRefresh();
+      }
     });
   }
 
   function bellAck(id) {
-    bellPoke({ action: 'ack', id: id }, function() {
-      setTimeout(function() { bellFetch().then(bellRender); }, 350);
+    var item = null;
+    for (var i = 0; i < bellNotes.length; i++) {
+      if (bellNotes[i] && bellNotes[i].id === id && !bellNotes[i].ask) {
+        item = bellNotes[i];
+        break;
+      }
+    }
+    var prevMack = item ? item.mack : null;
+    if (item && item.mack == null) {
+      item.mack = Date.now();
+      delete inboxDismissed[id];
+      bellBadge();
+      if (isBellOpen()) bellRender();
+    }
+    bellPoke({ action: 'ack', id: id }, function(ok) {
+      if (!ok && item) {
+        item.mack = prevMack;
+        bellBadge();
+        if (isBellOpen()) bellRender();
+      } else {
+        scheduleBellRefresh();
+      }
     });
   }
   function bellAckAll() {
@@ -485,28 +1011,79 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var hasAsks = bellNotes.some(function(n) { return !!n.ask; });
     var left = un.length;
     if (!left) return;
-    if (hasAsks) {
-      bellAckNote = 'Notifications marked as read. Permission requests require manual review and stay until approved or frozen.';
-      bellRender();
-    }
+    var now = Date.now();
     un.forEach(function(n) {
-      bellPoke({ action: 'ack', id: n.id }, function() {
-        if (--left <= 0) setTimeout(function() { bellFetch().then(bellRender); }, 350);
+      n.mack = now;
+      delete inboxDismissed[n.id];
+    });
+    if (hasAsks) {
+      bellAckNote = 'Marked as read. Permission requests require manual review.';
+    }
+    bellBadge();
+    if (isBellOpen()) bellRender();
+    var anyFailed = false;
+    un.forEach(function(n) {
+      bellPoke({ action: 'ack', id: n.id }, function(ok) {
+        if (!ok) anyFailed = true;
+        if (--left <= 0) {
+          if (anyFailed) bellFetch().then(function() { if (isBellOpen()) bellRender(); });
+          else scheduleBellRefresh();
+        }
       });
     });
   }
   function bellClearRead() {
     var read = bellNotes.filter(function(n) { return n.mack != null && !n.ask; });
     if (!read.length) return;
+    var removeIds = {};
+    read.forEach(function(n) { removeIds[n.id] = true; delete inboxDismissed[n.id]; });
+    bellNotes = bellNotes.filter(function(n) { return !removeIds[n.id]; });
+    bellBadge();
+    if (isBellOpen()) bellRender();
     var i = 0;
-    function next() {
+    var anyFailed = false;
+    function next(ok) {
+      if (ok === false) anyFailed = true;
       if (i >= read.length) {
-        setTimeout(function() { bellFetch().then(bellRender); }, 350);
+        if (anyFailed) bellFetch().then(function() { if (isBellOpen()) bellRender(); });
+        else scheduleBellRefresh();
         return;
       }
       bellPoke({ action: 'clear', id: read[i++].id }, next);
     }
     next();
+  }
+  function bellClearAll(onlyUnread) {
+    var targets = bellNotes.filter(function(n) {
+      return !n.ask && (!onlyUnread || n.mack == null);
+    });
+    if (!targets.length) return;
+    var removeIds = {};
+    targets.forEach(function(n) { removeIds[n.id] = true; delete inboxDismissed[n.id]; });
+    bellNotes = bellNotes.filter(function(n) { return !removeIds[n.id]; });
+    bellBadge();
+    if (isBellOpen()) bellRender();
+    var i = 0;
+    var anyFailed = false;
+    function next(ok) {
+      if (ok === false) anyFailed = true;
+      if (i >= targets.length) {
+        if (anyFailed) bellFetch().then(function() { if (isBellOpen()) bellRender(); });
+        else scheduleBellRefresh();
+        return;
+      }
+      bellPoke({ action: 'clear', id: targets[i++].id }, next);
+    }
+    next();
+  }
+  function inboxCloseItem(id) {
+    if (!id) return;
+    inboxDismissed[id] = true;
+    if (typeof renderBento === 'function') renderBento();
+  }
+  function inboxCloseCard(ids) {
+    (ids || []).forEach(function(id) { if (id) inboxDismissed[id] = true; });
+    if (typeof renderBento === 'function') renderBento();
   }
   function esc(s) {
     var d = document.createElement('div');
@@ -516,6 +1093,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   // urls from notifications, tiles and desks are remote: http(s), mailto or relative only
   function safeUrl(u) {
     var s = String(u || '').replace(/[\u0000-\u0020]/g, '');
+    if (/^[\\]/.test(s) || /^\/\//.test(s)) return false;
     return !/^[a-z][a-z0-9+.\-]*:/i.test(s) || /^(https?|mailto):/i.test(s);
   }
   // widget feeds are fetched directly by the shell: same-origin paths only
@@ -2686,6 +3264,206 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     return card;
   }
+  function buildDashboardInboxRow(item, tiles) {
+    var md = (item && item.metadata) || {};
+    var kind = inboxUtil.classify(item);
+    var appInfo = inboxUtil.resolveApp(item, tiles);
+    var copy = inboxUtil.formatCopy(item, kind, appInfo);
+
+    var wrap = document.createElement('div');
+    wrap.className = 'inbox-row kind-' + kind;
+    wrap.dataset.noteId = String(item.id || '');
+    wrap.dataset.kind = kind;
+
+    var main = document.createElement('button');
+    main.type = 'button';
+    main.className = 'bento-row inbox-row-main';
+    main.onclick = function(e) {
+      if (item.ask) {
+        if (md.url && safeUrl(md.url)) location.href = md.url;
+        else openBell(e);
+        return;
+      }
+      if (md.url && safeUrl(md.url)) {
+        bellAck(item.id);
+        window.open(md.url, '_blank', 'noopener');
+      } else {
+        openBell(e);
+      }
+    };
+    main.appendChild(inboxUtil.createIconEl(appInfo, kind));
+
+    var rb = document.createElement('div');
+    rb.className = 'bento-row-body';
+
+    var top = document.createElement('div');
+    top.className = 'inbox-row-top';
+    var rt = document.createElement('span');
+    rt.className = 'bento-row-title';
+    rt.textContent = copy.title;
+    top.appendChild(rt);
+    if (copy.badge) {
+      var bdg = document.createElement('span');
+      bdg.className = 'inbox-badge is-' + kind;
+      bdg.textContent = copy.badge;
+      top.appendChild(bdg);
+    }
+    if (copy.time) {
+      var tm = document.createElement('span');
+      tm.className = 'bento-row-meta';
+      tm.textContent = copy.time;
+      top.appendChild(tm);
+    }
+    rb.appendChild(top);
+
+    if (copy.subtitle) {
+      var rs = document.createElement('div');
+      rs.className = 'bento-row-sub';
+      rs.textContent = copy.subtitle;
+      rb.appendChild(rs);
+    }
+    main.appendChild(rb);
+    wrap.appendChild(main);
+
+    var acts = document.createElement('div');
+    acts.className = 'inbox-row-acts';
+
+    if (item.ask) {
+      var rev = document.createElement('a');
+      rev.className = 'inbox-act inbox-act-review';
+      rev.dataset.action = 'review';
+      rev.href = (md.url && safeUrl(md.url)) ? md.url : '/apps/grubbery/permits';
+      rev.textContent = 'Review';
+      acts.appendChild(rev);
+    } else {
+      var readBtn = document.createElement('button');
+      readBtn.type = 'button';
+      readBtn.className = 'inbox-act inbox-act-read';
+      readBtn.dataset.action = 'read';
+      readBtn.title = 'Mark as read';
+      readBtn.setAttribute('aria-label', 'Mark as read');
+      readBtn.innerHTML = INBOX_SVGS.check + '<span class="inbox-act-lbl">Mark as read</span>';
+      readBtn.onclick = function(e) { e.stopPropagation(); bellAck(item.id); };
+      acts.appendChild(readBtn);
+
+      var clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'inbox-act inbox-act-clear';
+      clearBtn.dataset.action = 'clear';
+      clearBtn.title = 'Clear';
+      clearBtn.setAttribute('aria-label', 'Clear');
+      clearBtn.innerHTML = INBOX_SVGS.clear + '<span class="inbox-act-lbl">Clear</span>';
+      clearBtn.onclick = function(e) { e.stopPropagation(); bellClear(item.id); };
+      acts.appendChild(clearBtn);
+    }
+
+    var closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'inbox-act inbox-act-close';
+    closeBtn.dataset.action = 'close';
+    closeBtn.title = 'Close';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.innerHTML = INBOX_SVGS.close;
+    closeBtn.onclick = function(e) { e.stopPropagation(); inboxCloseItem(item.id); };
+    acts.appendChild(closeBtn);
+
+    wrap.appendChild(acts);
+    return wrap;
+  }
+
+  function renderDashboardInboxCard(spec, col, tiles) {
+    var dmCount = spec.items.filter(function(x) { return inboxUtil.classify(x) === 'dm'; }).length;
+    var stat = '';
+    if (dmCount && spec.items.length > dmCount) {
+      stat = dmCount + ' DM' + (dmCount === 1 ? '' : 's') + ' \u00b7 ' + spec.items.length + ' total';
+    } else if (dmCount) {
+      stat = dmCount + ' DM' + (dmCount === 1 ? '' : 's');
+    } else if (spec.unread.length) {
+      stat = spec.unread.length + ' unread';
+    } else {
+      stat = spec.asks.length + ' pending';
+    }
+
+    var ic = makeBentoCard({
+      col: col,
+      extraClass: 'bento-inbox' + (dmCount ? ' has-dms' : ''),
+      title: 'Inbox',
+      stat: stat
+    });
+
+    var head = ic.querySelector('.bento-head');
+    var trow = ic.querySelector('.bento-title-row');
+    if (trow) {
+      var ico = document.createElement('span');
+      ico.className = 'bento-icon bento-inbox-ico';
+      ico.innerHTML = INBOX_SVGS.inbox;
+      trow.insertBefore(ico, trow.firstChild);
+    }
+
+    if (head) {
+      var headActs = document.createElement('div');
+      headActs.className = 'inbox-head-acts';
+      if (spec.unread.length) {
+        var ackAll = document.createElement('button');
+        ackAll.type = 'button';
+        ackAll.className = 'bento-link inbox-head-btn';
+        ackAll.dataset.action = 'read-all';
+        ackAll.textContent = spec.unread.length === 1 ? 'Mark as read' : 'Mark all read';
+        ackAll.onclick = function(e) { e.stopPropagation(); bellAckAll(); };
+        headActs.appendChild(ackAll);
+
+        var clrAll = document.createElement('button');
+        clrAll.type = 'button';
+        clrAll.className = 'bento-link inbox-head-btn';
+        clrAll.dataset.action = 'clear-all';
+        clrAll.textContent = 'Clear';
+        clrAll.onclick = function(e) { e.stopPropagation(); bellClearAll(true); };
+        headActs.appendChild(clrAll);
+      }
+      var openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'bento-link inbox-head-btn';
+      openBtn.dataset.action = 'open';
+      openBtn.textContent = 'Open';
+      openBtn.onclick = function(e) { openBell(e); };
+      headActs.appendChild(openBtn);
+
+      var closeCardBtn = document.createElement('button');
+      closeCardBtn.type = 'button';
+      closeCardBtn.className = 'bento-link inbox-head-close';
+      closeCardBtn.dataset.action = 'close-inbox';
+      closeCardBtn.title = 'Close Inbox';
+      closeCardBtn.setAttribute('aria-label', 'Close Inbox');
+      closeCardBtn.innerHTML = INBOX_SVGS.close;
+      closeCardBtn.onclick = function(e) {
+        e.stopPropagation();
+        inboxCloseCard(spec.items.map(function(x) { return x.id; }));
+      };
+      headActs.appendChild(closeCardBtn);
+      head.appendChild(headActs);
+    }
+
+    var maxRows = 5;
+    var shown = spec.items.slice(0, maxRows);
+    var bl = document.createElement('div');
+    bl.className = 'bento-list inbox-list';
+    shown.forEach(function(item) {
+      bl.appendChild(buildDashboardInboxRow(item, tiles));
+    });
+    ic.appendChild(bl);
+
+    if (spec.items.length > maxRows) {
+      var more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'inbox-more';
+      more.textContent = 'Show ' + (spec.items.length - maxRows) + ' more';
+      more.onclick = function(e) { openBell(e); };
+      ic.appendChild(more);
+    }
+
+    return ic;
+  }
+
   function renderBento() {
     var sec = document.getElementById('bento-section');
     var grid = document.getElementById('bento-grid');
@@ -2694,27 +3472,34 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       sec.classList.add('is-hidden');
       return;
     }
-    sec.classList.remove('is-hidden');
-    grid.innerHTML = '';
 
-    var asks = bellNotes.filter(function(x) { return x.ask; });
-    var notes = bellNotes.filter(function(x) { return !x.ask; });
-    var unread = notes.filter(function(x) { return x.mack == null; });
+    var allAsks = bellNotes.filter(function(x) { return !!x.ask; });
+    var allNotes = bellNotes.filter(function(x) { return !x.ask; });
+    var allUnread = allNotes.filter(function(x) { return x.mack == null; });
+    var activeUnread = allUnread.filter(function(x) { return !inboxDismissed[x.id]; });
+    var activeAsks = allAsks.filter(function(x) { return !inboxDismissed[x.id]; });
+    var inboxItems = activeUnread.concat(activeAsks).sort(inboxUtil.compareNotes);
+
     var appWidgets = allTiles.filter(function(t) {
       return !t.hidden && !(t.root && needsGrant[t.root]) && widgetData[t.name];
     });
 
-    // Count total cards so we pick clean balanced column spans (12-col grid)
+    // Build cards: Inbox appears ONLY when there are active items, prioritized
+    // at the top so incoming DMs surface immediately.
     var cards = [];
-
+    if (inboxItems.length) {
+      cards.push({ kind: 'inbox', items: inboxItems, unread: activeUnread, asks: activeAsks });
+    }
     appWidgets.forEach(function(t) {
       cards.push({ kind: 'widget', tile: t, data: widgetData[t.name] });
     });
 
-    if (asks.length) {
-      cards.push({ kind: 'asks', asks: asks });
+    grid.innerHTML = '';
+    if (!cards.length) {
+      sec.classList.add('is-hidden');
+      return;
     }
-    cards.push({ kind: 'inbox', notes: notes, unread: unread });
+    sec.classList.remove('is-hidden');
 
     var n = cards.length;
     var rem = n % 3;
@@ -2727,85 +3512,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       try {
         if (spec.kind === 'widget') {
           grid.appendChild(renderAppWidgetCard(spec.tile, spec.data, col));
-        } else if (spec.kind === 'asks') {
-          var first = spec.asks[0];
-          var sum = first.summary || (PS && PS.summarizeAsk ? PS.summarizeAsk(first.askData) : null);
-          var items = (sum && sum.items) || [];
-          var c = makeBentoCard({
-            col: col,
-            extraClass: 'bento-ask',
-            title: spec.asks.length === 1 ? (first.app + ' wants permissions') : (spec.asks.length + ' apps want permissions'),
-            stat: spec.asks.length + ' pending',
-            iconBg: '#b4690e',
-            iconText: '!'
-          });
-          var desc = document.createElement('div');
-          desc.className = 'bento-empty';
-          desc.style.color = 'var(--text-secondary)';
-          desc.style.padding = '0';
-          desc.textContent = items.length
-            ? items.slice(0, 2).map(function(i) { return i.label; }).join(' \u00b7 ')
-            : 'Manual approval required before this app can reach ship services.';
-          c.appendChild(desc);
-          var cta = document.createElement('a');
-          cta.className = 'bento-cta';
-          cta.href = spec.asks.length === 1 && first.metadata && safeUrl(first.metadata.url)
-            ? first.metadata.url
-            : '/apps/grubbery/permits';
-          cta.textContent = 'Review \u2192';
-          c.appendChild(cta);
-          grid.appendChild(c);
         } else if (spec.kind === 'inbox') {
-          var ic = makeBentoCard({
-            col: col,
-            title: 'Inbox',
-            stat: spec.unread.length ? (spec.unread.length + ' unread') : 'All caught up',
-            iconBg: '#5b46c4',
-            iconText: 'N',
-            actionLabel: 'Open \u2192',
-            actionHref: '/grubbery/inbox',
-            actionBlank: true
-          });
-          var recent = spec.unread.slice().sort(function(a, b) {
-            return (b.created_ms || 0) - (a.created_ms || 0);
-          }).slice(0, 3);
-          if (!recent.length) {
-            var em = document.createElement('div');
-            em.className = 'bento-empty';
-            em.textContent = spec.notes.length
-              ? ('No unread notifications (' + spec.notes.length + ' read in history).')
-              : 'No unread notifications. App alerts and reminders appear here.';
-            ic.appendChild(em);
-          } else {
-            var bl = document.createElement('div');
-            bl.className = 'bento-list';
-            recent.forEach(function(item) {
-              var md = item.metadata || {};
-              var r = document.createElement('button');
-              r.type = 'button';
-              r.className = 'bento-row';
-              r.onclick = function(e) { openBell(e); };
-              var dt = document.createElement('span');
-              dt.className = 'bento-dot ' + (item.mack == null ? 'accent' : 'muted');
-              r.appendChild(dt);
-              var rb = document.createElement('div'); rb.className = 'bento-row-body';
-              var rt = document.createElement('div'); rt.className = 'bento-row-title'; rt.textContent = md.title || '(untitled)';
-              rb.appendChild(rt);
-              if (md.body || item.app) {
-                var rs = document.createElement('div'); rs.className = 'bento-row-sub';
-                rs.textContent = (item.app ? item.app + ' \u00b7 ' : '') + (md.body || '');
-                rb.appendChild(rs);
-              }
-              r.appendChild(rb);
-              if (item.created_ms) {
-                var tm = document.createElement('span'); tm.className = 'bento-row-meta'; tm.textContent = bellAgo(item.created_ms);
-                r.appendChild(tm);
-              }
-              bl.appendChild(r);
-            });
-            ic.appendChild(bl);
-          }
-          grid.appendChild(ic);
+          grid.appendChild(renderDashboardInboxCard(spec, col, allTiles));
         }
       } catch (e) {}
     });
@@ -2822,17 +3530,19 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
     var sub = document.getElementById('bento-subtitle');
     if (sub) {
+      var dmCount = inboxItems.filter(function(x) { return inboxUtil.classify(x) === 'dm'; }).length;
       if (collapsed) {
-        // shut, the head is all there is: say what is waiting, or that
-        // nothing is. A bare "Today" with no cards says neither.
         var bits = [];
-        if (asks.length) bits.push(asks.length + ' permission' + (asks.length === 1 ? '' : 's') + ' to review');
-        if (unread.length) bits.push(unread.length + ' unread');
-        sub.textContent = bits.length ? bits.join(' \u00b7 ') : 'Nothing waiting';
+        if (dmCount) bits.push(dmCount + ' DM' + (dmCount === 1 ? '' : 's'));
+        if (activeUnread.length - dmCount > 0) bits.push((activeUnread.length - dmCount) + ' unread');
+        if (activeAsks.length) bits.push(activeAsks.length + ' permission' + (activeAsks.length === 1 ? '' : 's'));
+        if (appWidgets.length) bits.push(appWidgets.map(function(t) { return t.title || t.name; }).join(', '));
+        sub.textContent = bits.join(' \u00b7 ');
       } else {
-        sub.textContent = appWidgets.length
-          ? ('Live summary from ' + appWidgets.map(function(t) { return t.title || t.name; }).join(', ') + ' and inbox')
-          : 'Live notifications and permissions';
+        var labels = [];
+        if (inboxItems.length) labels.push('Inbox');
+        appWidgets.forEach(function(t) { labels.push(t.title || t.name); });
+        sub.textContent = labels.join(' \u00b7 ');
       }
     }
   }
@@ -3799,6 +4509,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   });
   document.addEventListener('keydown', function(e) {
     if (e.key === 'Escape' && tileMenuEl) closeTileMenu(true);
+    else if (e.key === 'Escape' && isBellOpen()) closeBellNow();
   });
   // captured, so it hears whichever box scrolls: #home-main, or the page
   document.addEventListener('scroll', function() { if (tileMenuEl) closeTileMenu(false); }, true);
