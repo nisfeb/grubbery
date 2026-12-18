@@ -68,6 +68,8 @@
   ];
 
   var TOPUP_PRESETS = [5000000, 10000000, 25000000];
+  var LOW_BALANCE_MICRO = 1000000;
+  var SAFE_TOPUP_ENDPOINT_RE = /^\/apps\/[a-z0-9-]+\/api\/checkout$/;
 
   function escHtml(s) {
     return String(s == null ? '' : s)
@@ -93,6 +95,20 @@
 
   function webUrl(u) {
     return /^https?:\/\//i.test(String(u || '')) ? String(u) : '';
+  }
+
+  function safeCheckoutUrl(u) {
+    var s = String(u || '').trim();
+    if (!s || /[\u0000-\u0020]/.test(s)) return '';
+    if (/^https:\/\//i.test(s)) return s;
+    if (/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(s)) return s;
+    return '';
+  }
+
+  function safeTopupEndpoint(ep) {
+    return (typeof ep === 'string' && SAFE_TOPUP_ENDPOINT_RE.test(ep))
+      ? ep
+      : '/apps/armillary/api/checkout';
   }
 
   function isLightColor(hex) {
@@ -156,13 +172,13 @@
     if (!st.configured) return 'none';
     var n = Number(st.balance_micro);
     if (!isFinite(n) || n <= 0) return 'empty';
-    if (st.low_balance || n < 1000000) return 'low';
+    if (st.low_balance || n < LOW_BALANCE_MICRO) return 'low';
     return 'ok';
   }
 
   function cleanAssistantName(raw) {
     var s = String(raw == null ? '' : raw)
-      .replace(/[\u0000-\u001f[\]()``]/g, '')
+      .replace(/[\u0000-\u001f[\]()``{}]/g, '')
       .replace(/\s+/g, ' ')
       .trim();
     if (!s) return 'Jake';
@@ -439,9 +455,11 @@
   // 1. Ask Jake (AI Chat)
   // 2. Groundwire / Chat
   // 3. Quick Call (Dialer)
-  function resolveDailyActions(tiles, helperStatus) {
+  function resolveDailyActions(tiles, helperStatus, prefs) {
     var hs = helperStatus || {};
-    var aName = cleanAssistantName(hs.assistant_name || 'Jake');
+    var fromPrefs = prefs && typeof prefs['assistant-name'] === 'string' && prefs['assistant-name'].trim();
+    var fromStatus = typeof hs.assistant_name === 'string' && hs.assistant_name.trim();
+    var aName = cleanAssistantName(fromPrefs || fromStatus || 'Jake');
     var aTitle = 'Ask ' + aName;
     var aiBadge = '';
     var aiTone = 'accent';
@@ -1135,7 +1153,7 @@
               '<span id="gtb-ai-title" class="gtb-ai-title">Ask Jake</span>' +
             '</div>' +
             '<div class="gtb-ai-head-r">' +
-              '<a id="gtb-ai-full" class="gtb-hdr-btn" href="/apps/grubbery/ask" title="Open full-page chat">Full page &nearr;</a>' +
+              '<a id="gtb-ai-full" class="gtb-hdr-btn" href="/apps/grubbery/ask" target="_blank" rel="noopener" title="Open full-page chat">Full page &nearr;</a>' +
               '<a id="gtb-ai-bal" class="gtb-pill" href="/apps/armillary" target="_blank" rel="noopener" style="display:none"></a>' +
               '<button id="gtb-ai-topup-btn" class="gtb-hdr-btn" type="button" style="display:none">Top up</button>' +
               '<button id="gtb-ai-close" class="gtb-hdr-btn" type="button">Close</button>' +
@@ -1305,7 +1323,21 @@
           this._themeObs.disconnect();
           this._themeObs = null;
         }
+        this._stopAiStream();
         this._clearTimers();
+      }
+
+      _stopAiStream() {
+        this._aiSeq++;
+        this._aiBusy = false;
+        if (this._aiAbort) {
+          try { this._aiAbort.abort(); } catch (e) {}
+          this._aiAbort = null;
+        }
+        if (this._aiReader) {
+          try { this._aiReader.cancel(); } catch (e) {}
+          this._aiReader = null;
+        }
       }
 
       attributeChangedCallback(name) {
@@ -1679,8 +1711,7 @@
         if (!prev) return;
         this._openPanel = null;
         if (prev === 'ai') {
-          this._aiSeq++;
-          this._aiBusy = false;
+          this._stopAiStream();
           this._topupOpen = false;
           this._stopTopupTimers();
         }
@@ -2085,7 +2116,8 @@
                 if (t.streaming && !t.content) {
                   d.textContent = st.model ? ('Streaming from ' + st.model + '\u2026') : 'Thinking\u2026';
                 } else {
-                  d.innerHTML = renderMarkdown(t.content);
+                  d.innerHTML = renderMarkdown(t.content) +
+                    (t.errorText ? ('<div class="gtb-ai-err">' + escHtml(t.errorText) + '</div>') : '');
                 }
               }
               body.appendChild(d);
@@ -2122,6 +2154,9 @@
         this._aiTurns.push(aiTurn);
         this._aiBusy = true;
         var seq = ++this._aiSeq;
+        var ctrl = (typeof global.AbortController === 'function') ? new global.AbortController() : null;
+        this._aiAbort = ctrl;
+        this._aiReader = null;
         this._renderAiModal();
 
         var payload = JSON.stringify({ prompt: question, history: prior });
@@ -2134,8 +2169,12 @@
         var finishErr = (msg, emptyBalance) => {
           if (seq !== this._aiSeq) return;
           this._aiBusy = false;
+          this._aiAbort = null;
+          this._aiReader = null;
           aiTurn.streaming = false;
-          if (!aiTurn.content) {
+          if (aiTurn.content) {
+            aiTurn.errorText = msg;
+          } else {
             userTurn.failed = true;
             aiTurn.error = true;
             aiTurn.content = msg;
@@ -2147,6 +2186,8 @@
         var finishOk = (answer, modelName) => {
           if (seq !== this._aiSeq) return;
           this._aiBusy = false;
+          this._aiAbort = null;
+          this._aiReader = null;
           aiTurn.streaming = false;
           if (answer) aiTurn.content = answer;
           if (modelName) this._aiLastModel = modelName;
@@ -2163,59 +2204,99 @@
           if (r.ok && d.answer) finishOk(d.answer, d.model || '');
           else finishErr(d.error || (this._assistantTitle() + ' failed (' + r.status + ').'), r.status === 402);
         });
+        var decodeChunk = (val, dec) => {
+          if (typeof val === 'string') return val;
+          if (dec) return dec.decode(val, { stream: true });
+          if (val && typeof val.length === 'number') {
+            var s = '';
+            for (var k = 0; k < val.length; k++) s += String.fromCharCode(val[k]);
+            return s;
+          }
+          return '';
+        };
 
-        global.fetch('/apps/grubbery/helper/stream', {
+        var streamOpts = {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream, application/json' },
           body: payload
-        })
+        };
+        if (ctrl) streamOpts.signal = ctrl.signal;
+
+        global.fetch('/apps/grubbery/helper/stream', streamOpts)
+          .catch((err) => {
+            if (err && err.name === 'AbortError') throw err;
+            var netErr = new Error('Could not reach your ship to answer that question.');
+            netErr._isNet = true;
+            throw netErr;
+          })
           .then((r) => {
             if (seq !== this._aiSeq) return;
             if (r && r.status === 404) {
-              return global.fetch('/apps/grubbery/helper/ask', {
+              var askOpts = {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: payload
-              }).then(handleJson);
+              };
+              if (ctrl) askOpts.signal = ctrl.signal;
+              return global.fetch('/apps/grubbery/helper/ask', askOpts)
+                .catch((err) => {
+                  if (err && err.name === 'AbortError') throw err;
+                  var netErr = new Error('Could not reach your ship to answer that question.');
+                  netErr._isNet = true;
+                  throw netErr;
+                })
+                .then(handleJson);
             }
             var ct = (r && r.headers && typeof r.headers.get === 'function')
               ? String(r.headers.get('content-type') || '').toLowerCase()
               : '';
             if (r && r.ok && ct.indexOf('text/event-stream') >= 0 && r.body && typeof r.body.getReader === 'function') {
               var reader = r.body.getReader();
-              var dec = (typeof TextDecoder === 'function') ? new TextDecoder('utf-8') : null;
+              this._aiReader = reader;
+              var dec = (typeof global.TextDecoder === 'function') ? new global.TextDecoder('utf-8') : null;
               var buf = '';
               var doneFlag = false;
               var modName = '';
               var pump = () => reader.read().then((step) => {
-                if (seq !== this._aiSeq) return;
+                if (seq !== this._aiSeq) {
+                  try { reader.cancel(); } catch (e) {}
+                  return;
+                }
                 if (step && step.value) {
-                  var txt = typeof step.value === 'string'
-                    ? step.value
-                    : (dec ? dec.decode(step.value, { stream: true }) : String.fromCharCode.apply(null, step.value));
+                  var txt = decodeChunk(step.value, dec);
                   var parsed = parseSseFrames(buf, txt);
                   buf = parsed.rest;
                   for (var i = 0; i < parsed.events.length; i++) {
+                    if (doneFlag || seq !== this._aiSeq) break;
                     var ev = parsed.events[i];
                     var d = (ev.data && typeof ev.data === 'object') ? ev.data : {};
                     if (ev.event === 'meta' && d.model) modName = d.model;
-                    else if (ev.event === 'delta' && typeof d.text === 'string') {
-                      aiTurn.content += d.text;
-                      this._renderAiModal();
+                    else if (ev.event === 'delta') {
+                      var piece = typeof d.text === 'string'
+                        ? d.text
+                        : (typeof ev.data === 'string' && ev.data.trim().charAt(0) !== '{' ? ev.data : '');
+                      if (piece) {
+                        aiTurn.content += piece;
+                        this._renderAiModal();
+                      }
                     } else if (ev.event === 'done') {
                       doneFlag = true;
+                      try { reader.cancel(); } catch (e) {}
                       if (d.status) {
                         this._state.helperStatus = Object.assign({}, this._state.helperStatus, d.status);
                         this._renderAiTrigger();
                       }
                       finishOk(aiTurn.content, d.model || modName);
+                      return;
                     } else if (ev.event === 'error') {
                       doneFlag = true;
+                      try { reader.cancel(); } catch (e) {}
                       if (d.status) {
                         this._state.helperStatus = Object.assign({}, this._state.helperStatus, d.status);
                         this._renderAiTrigger();
                       }
                       finishErr(d.error || 'Streaming failed.', Number(d.code) === 402);
+                      return;
                     }
                   }
                 }
@@ -2227,12 +2308,21 @@
                   return;
                 }
                 return pump();
+              }, (err) => {
+                if (err && err.name === 'AbortError') return;
+                var netErr = new Error('Connection interrupted while streaming the answer.');
+                netErr._isNet = true;
+                throw netErr;
               });
               return pump();
             }
             return handleJson(r);
           })
-          .catch(() => finishErr('Could not reach your ship to answer that question.', false));
+          .catch((err) => {
+            if (seq !== this._aiSeq) return;
+            if (err && err.name === 'AbortError') return;
+            finishErr((err && err._isNet) ? err.message : 'Something went wrong while displaying the response.', false);
+          });
       }
 
       _toggleTopup(forceOpen) {
@@ -2339,7 +2429,8 @@
           this._renderTopupPresets();
           this._setTopupStatus(msg || 'Could not start checkout.', 'bad');
         };
-        global.fetch('/apps/armillary/api/checkout', {
+        var endpoint = safeTopupEndpoint(this._state.helperStatus && this._state.helperStatus.topup_endpoint);
+        global.fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(Object.assign({}, body, { wait: false }))
@@ -2357,12 +2448,12 @@
             var poll = () => {
               if (seq !== this._topupSeq) return;
               polls++;
-              global.fetch('/apps/armillary/api/checkout/' + encodeURIComponent(nonce) + (polls % 2 ? '' : '?nudge=1'))
+              global.fetch(endpoint + '/' + encodeURIComponent(nonce) + (polls % 2 ? '' : '?nudge=1'))
                 .then((r) => r.json().catch(function() { return {}; }))
                 .then((p) => {
                   if (seq !== this._topupSeq) return;
                   if (p && p.phase === 'answered') {
-                    var payUrl = webUrl(p.url);
+                    var payUrl = safeCheckoutUrl(p.url);
                     if (!payUrl || p.status === 'refused' || p.status === 'unavailable') {
                       fail('Vendor refused checkout: ' + (p.note || p.status || 'unavailable'));
                       return;
@@ -2414,10 +2505,13 @@
   return {
     UTILITY_KINDS: UTILITY_KINDS,
     STARTER_PROMPTS: STARTER_PROMPTS,
+    LOW_BALANCE_MICRO: LOW_BALANCE_MICRO,
     escHtml: escHtml,
     safeUrl: safeUrl,
     isValidPatp: isValidPatp,
     webUrl: webUrl,
+    safeCheckoutUrl: safeCheckoutUrl,
+    safeTopupEndpoint: safeTopupEndpoint,
     isLightColor: isLightColor,
     parseProfileHex: parseProfileHex,
     profileField: profileField,

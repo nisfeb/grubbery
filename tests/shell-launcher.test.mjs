@@ -951,7 +951,7 @@ test('Today Calendar card loads live events from both nisfeb/calendar (/apps/cal
   assert.doesNotMatch(homeHtml, /Live ship pulse/);
 });
 
-test('command bar renders matching apps, utilities, and Ship Helper directly under the search bar', async () => {
+test('command bar renders matching apps, utilities, and Ask Jake directly under the search bar', async () => {
   const { byId } = makeDom();
   const NodeCtor = byId.get('tiles').constructor;
 
@@ -1067,13 +1067,13 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   assert.equal(cmdResults.style.display, 'none');
   assert.equal(cmdInput.getAttribute('aria-expanded'), 'false');
 
-  // Prefix match ranks Calendar ahead of substring match Local Notes, plus Ship Helper in pinned footer
+  // Prefix match ranks Calendar ahead of substring match Local Notes, plus Ask Jake in pinned footer
   cmdInput.value = 'cal';
   cmdInput.dispatch('input');
   assert.equal(cmdResults.style.display, '');
   assert.equal(cmdInput.getAttribute('aria-expanded'), 'true');
   const opts = cmdResults.querySelectorAll('[data-cmd-idx]');
-  assert.equal(opts.length, 4); // Calendar, Local Notes, Bad Link, Ship Helper
+  assert.equal(opts.length, 4); // Calendar, Local Notes, Bad Link, Ask Jake
   assert.equal(opts[0].dataset.tile, 'calendar');
   assert.equal(opts[0].classList.contains('is-active'), true);
   assert.equal(opts[1].dataset.tile, 'local-notes');
@@ -1106,7 +1106,7 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   assert.equal(calImg.parentNode.classList.contains('loaded'), false);
   assert.match(opts[0].textContent, /^C/);
 
-  // ArrowUp from 0 wraps to last item (Ship Helper); ArrowDown wraps back to 0
+  // ArrowUp from 0 wraps to last item (Ask Jake); ArrowDown wraps back to 0
   cmdInput.dispatch('keydown', { key: 'ArrowUp', preventDefault: () => {} });
   assert.equal(opts[3].classList.contains('is-active'), true);
   assert.equal(cmdInput.getAttribute('aria-activedescendant'), 'cmd-opt-3');
@@ -1156,7 +1156,7 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   assert.equal(cmdResults.style.display, 'none');
   assert.equal(cmdInput.value, '');
 
-  // Unsafe-link row on Enter never calls window.open, falls through to Ship Helper when ready
+  // Unsafe-link row on Enter never calls window.open, falls through to Ask Jake when ready
   cmdInput.value = 'cal bad';
   cmdInput.dispatch('input');
   const badOpts = cmdResults.querySelectorAll('[data-cmd-idx]');

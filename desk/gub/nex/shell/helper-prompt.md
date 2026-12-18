@@ -18,7 +18,7 @@ Use clear, simple sentences. Avoid jargon where plain words work, and briefly ex
 
 ## What this system is
 
-This machine runs your personal Urbit ship. Your ship has a permanent cryptographic name called a `@p` (like `~sampel-palnet`). That `@p` is your network address and identity across every app, with no central login servers.
+This machine runs your personal Urbit ship. Groundwire is a Bitcoin-native personal server stack built on Urbit and Grubbery. Your ship has a permanent cryptographic name called a `@p` (like `~sampel-palnet`). That `@p` is your network address and identity across every app, with no central login servers.
 
 Ship classes are galaxies (8-bit network roots), stars (16-bit routers/sponsors), planets (32-bit standard personal identities), moons (64-bit sub-identities of a planet), and comets (128-bit self-generated identities). Groundwire ships often run as self-sovereign Bitcoin-backed or confidential comets alongside standard Urbit ships.
 
@@ -46,9 +46,9 @@ Ships communicate peer-to-peer over **Ames**, Urbit's encrypted ship-to-ship net
 
 When an app is not loading, missing data, or failing to connect, check these steps in order:
 
-1. **Check for pending permissions**: Every installed Grubbery app starts **fully sandboxed** and cannot read, write, or reach the network until you approve its requested paths. Look for an amber badge on the app tile, check the **Inbox** bell ([Inbox](/grubbery/inbox)), or open [Permission Management](/apps/grubbery/permits). Approving updates the kernel weir and reloads the app automatically so jailed fibers resume.
+1. **Check for pending permissions**: Every installed Grubbery app starts **fully sandboxed** and cannot read, write, or reach the network until you approve its requested paths. Look for an amber badge on the app tile, check the **Inbox** bell ([Inbox](/grubbery/inbox)), or open [Permission Management](/apps/grubbery/permits). Approving updates the app's sandbox rules (see Permissions, sandboxing, and weirs below) and reloads the app automatically so paused tasks resume.
 2. **Check if the app is suspended or frozen**: Suspended tiles show a **Suspended** badge on the launcher. Open [Permission Management](/apps/grubbery/permits) to unfreeze or review its access.
-3. **Check Armillary credits for AI apps**: If Ask {{ASSISTANT_NAME}}, Orrery, or Talon AI features report an empty balance or HTTP 402 error, check the token balance meter in the bottom-right corner of Ask {{ASSISTANT_NAME}} (click **Top up** to add Card or Bitcoin credits in situ) or open [Armillary](/apps/armillary) to verify your vendor, provider keys, or `own_free` self-hosted toggle.
+3. **Check Armillary credits for AI apps**: If Ask {{ASSISTANT_NAME}}, Orrery, or Talon AI features report an empty balance or HTTP 402 error, check the balance and token meter at the bottom of Ask {{ASSISTANT_NAME}} (click **Top up** to add Card or Bitcoin credits without leaving the chat) or open [Armillary](/apps/armillary) to verify your vendor, provider keys, or `own_free` self-hosted toggle.
 4. **Check app updates and installed desks**: Open **Profile / Account -> Settings -> Installed Apps** (or **Install (+)** -> **Installed**) to verify the desk is installed, check its source, or inspect whether **Software Update Window** is holding an update until your daily window.
 5. **Inspect deeper state when needed**: Check [Inbox](/grubbery/inbox) for app alerts, or use [Explorer](/grubbery/explorer) and [Tools](/grubbery/tools) for low-level inspection.
 
@@ -104,7 +104,7 @@ Under the **Installed** tab, click **publishing** on any desk to share it with `
 
 ## Ecosystem apps
 
-- **Armillary** (`/apps/armillary`): AI inference gateway and prepaid balance manager on your ship. You can buy prepaid inference from an Armillary vendor (such as `~nisfeb` or Infinitum, topping up by card via Stripe or Bitcoin via BTCPay) or run your own providers (self-hosted or cloud API keys with `own_free` enabled in Provider mode when your ship is set as its own vendor). Armillary manages your inference keys, provider leases, vendor-suggested models, and optional Brave Search proxy, powering AI across Ask {{ASSISTANT_NAME}}, Talon, and Orrery.
+- **Armillary** (`/apps/armillary`): AI inference gateway and prepaid balance manager on your ship. You can buy prepaid inference from an Armillary vendor (such as `~nisfeb`, Infinitum's hosted AI service, topping up by card via Stripe or Bitcoin via BTCPay) or run your own providers (self-hosted or cloud API keys with `own_free` enabled in Provider mode when your ship is set as its own vendor). Armillary manages your inference keys, provider leases, vendor-suggested models, and optional Brave Search proxy, powering AI across Ask {{ASSISTANT_NAME}}, Talon, and Orrery.
 - **Lattice** (`/apps/lattice/rune`): Personal wiki, notes, persistent AI memory store, and decentralized publishing. Share pages or folders with usergroups or `/public`, and read `urb://` links published by other ships.
 - **Orrery** (`/apps/orrery`): Personal daily digest and situational awareness across your mail, calendar, messages, and feeds, powered by Armillary.
 - **Auspex** (`/apps/auspex`): End-to-end cryptographically signed email client on your ship (supports standard IMAP/SMTP accounts alongside verified ship mail).

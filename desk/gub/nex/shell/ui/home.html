@@ -51,13 +51,13 @@
             <a class="set-item" href="/apps/grubbery/permits">Permission Management<span class="set-sub">What each app may reach</span></a>
             <button class="set-item" onclick="closeProfileNow(); openAdd('mine')">Installed Apps<span class="set-sub">The apps on this ship</span></button>
             <label class="set-item set-check"><input type="checkbox" id="pref-solo" onchange="savePref('hide-solo-suites', !this.checked)"><span>Show single-app suites<span class="set-sub">Show desks that install one app as their own card in Suites (empty desks stay hidden)</span></span></label>
-            <div class="set-item set-field">
+            <form class="set-item set-field" onsubmit="saveAssistantName(event)">
               <label for="pref-assistant-name">Assistant name<span class="set-sub">Name shown for the built-in AI chat (default: Jake)</span></label>
               <div class="set-field-row">
                 <input id="pref-assistant-name" type="text" maxlength="32" placeholder="Jake" autocomplete="off" spellcheck="false">
-                <button id="pref-assistant-save" class="hdr-btn" type="button" onclick="saveAssistantName()">Save</button>
+                <button id="pref-assistant-save" class="hdr-btn" type="submit">Save</button>
               </div>
-            </div>
+            </form>
             <button id="reset-layout-btn" class="set-item" onclick="resetTileLayout()" style="display:none">Reset Tile Order<span class="set-sub">Clear pinned tiles and restore alphabetical order</span></button>
             <div class="prof-label">this ship</div>
             <button id="prof-ship" class="prof-ship" onclick="copyShip()">…</button>
@@ -286,7 +286,8 @@
         </div>
       </div>
       <div id="ask-scroll" class="ask-scroll">
-        <div id="helper-body" class="ask-thread" aria-live="polite"></div>
+        <div id="ask-live-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+        <div id="helper-body" class="ask-thread" aria-busy="false"></div>
       </div>
       <div class="ask-composer-wrap">
         <div class="ask-composer-inner">

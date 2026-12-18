@@ -5417,11 +5417,12 @@
 +$  helper-fetch-in
   $%  [%cancel ~]
       [%timeout ~]
+      [%ping ~]
       [%resp resp=client-response:iris]
   ==
 ::
 ++  take-helper-fetch
-  |=  wir=wire
+  |=  [dead-wir=wire ping-wir=(unit wire)]
   =/  m  (fiber:fiber:nexus ,helper-fetch-in)
   ^-  form:m
   |=  input:fiber:nexus
@@ -5430,14 +5431,17 @@
       ~  [%wait ~]
       [~ %poke * *]
     ?:  =([/ %timer-wake] p.sage.u.in)
-      ?.(=(wir !<(path q.sage.u.in)) [%skip ~] [%done [%timeout ~]])
+      =/  w=path  !<(path q.sage.u.in)
+      ?:  =(dead-wir w)  [%done [%timeout ~]]
+      ?:  &(?=(^ ping-wir) =(u.ping-wir w))  [%done [%ping ~]]
+      [%skip ~]
     ?.  =([/ %http-response] p.sage.u.in)  [%skip ~]
     =/  resp=client-response:iris  !<(client-response:iris q.sage.u.in)
     ?:(?=(%cancel -.resp) [%done [%cancel ~]] [%done [%resp resp]])
   ==
 ::
 ++  helper-fetch-post
-  |=  [url=@t api-key=@t body=json span=@dr]
+  |=  [url=@t api-key=@t body=json span=@dr eyre-ping=(unit @ta)]
   =/  m  (fiber:fiber:nexus ,[kind=?(%ok %cancel %timeout) status=@ud body=@t])
   ^-  form:m
   =/  heads=(list [@t @t])
@@ -5446,34 +5450,69 @@
     ==
   =/  req=request:http
     [%'POST' url heads `(as-octs:mimes:html (en:json:html body))]
-  ;<  wir=wire  bind:m  (nonce:io /helper-fetch)
+  ;<  dead-wir=wire  bind:m  (nonce:io /helper-fetch)
+  ;<  ping-wir=(unit wire)  bind:m
+    ?~  eyre-ping  (pure:(fiber:fiber:nexus ,(unit wire)) ~)
+    ;<  pw=wire  bind:(fiber:fiber:nexus ,(unit wire))  (nonce:io /helper-ping)
+    (pure:(fiber:fiber:nexus ,(unit wire)) `pw)
   ;<  ~  bind:m  (send-request:io req)
   ;<  now=@da  bind:m  get-time:io
-  ;<  ~  bind:m  (set-timer:io wir (add now span))
-  |-
-  ;<  got=helper-fetch-in  bind:m  (take-helper-fetch wir)
+  ;<  ~  bind:m  (set-timer:io dead-wir (add now span))
+  =/  u  (fiber:fiber:nexus ,~)
+  ;<  ~  bind:m
+    ?~  ping-wir  (pure:u ~)
+    (set-timer:io u.ping-wir (add now ~s15))
+  =/  cancel-both
+    ^-  form:u
+    ;<  ~  bind:u  (cancel-timer:io dead-wir)
+    ?~  ping-wir  (pure:u ~)
+    (cancel-timer:io u.ping-wir)
+  |-  ^-  form:m
+  ;<  got=helper-fetch-in  bind:m  (take-helper-fetch dead-wir ping-wir)
+  ?:  ?=(%ping -.got)
+    ;<  ~  bind:m
+      ?~  eyre-ping  (pure:u ~)
+      (send-data:http-res:io u.eyre-ping `sse-keep-alive:http-utils)
+    ;<  t=@da  bind:m  get-time:io
+    ;<  ~  bind:m
+      ?~  ping-wir  (pure:u ~)
+      (set-timer:io u.ping-wir (add t ~s15))
+    $
   ?:  ?=(%cancel -.got)
-    ;<  ~  bind:m  (cancel-timer:io wir)
+    ;<  ~  bind:m  cancel-both
     (pure:m [%cancel 0 ''])
   ?:  ?=(%timeout -.got)
-    ;<  ~  bind:m  (cancel-timer:io wir)
+    ;<  ~  bind:m  cancel-both
     (pure:m [%timeout 0 ''])
   =/  r=client-response:iris  resp.got
   ?:  ?=(%progress -.r)  $
-  ;<  ~  bind:m  (cancel-timer:io wir)
+  ;<  ~  bind:m  cancel-both
   ?.  ?=(%finished -.r)  (pure:m [%cancel 0 ''])
   =/  txt=@t  ?~(full-file.r '' q.data.u.full-file.r)
   (pure:m [%ok status-code.response-header.r txt])
 ::  +helper-sse-header: SSE response header disabling proxy buffering
+::  (omits hop-by-hop connection header for HTTP/2 compatibility).
 ::
 ++  helper-sse-header
   ^-  response-header:http
   :-  200
   :~  ['content-type' 'text/event-stream']
       ['cache-control' 'no-cache']
-      ['connection' 'keep-alive']
       ['x-accel-buffering' 'no']
   ==
+::  +validate-helper-post: enforce JSON content-type, same-origin check,
+::  and a 64 KB body cap on POST /helper/{ask,stream}.
+::
+++  validate-helper-post
+  |=  req=inbound-request:eyre
+  ^-  (unit [@ud @t])
+  ?.  (is-json-content-type:helper header-list.request.req)
+    `[415 'Content-Type: application/json required']
+  ?.  (check-same-origin:helper header-list.request.req)
+    `[403 'Cross-origin request forbidden']
+  ?:  &(?=(^ body.request.req) (gth p.u.body.request.req 65.536))
+    `[413 'Request body too large']
+  ~
 ::  +send-helper-sse: emit one named JSON SSE event on an open stream
 ::
 ++  send-helper-sse
@@ -5488,16 +5527,20 @@
   |=  [eyre-id=@ta chunks=(list @t)]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
-  |-
+  |-  ^-  form:m
   ?~  chunks  (pure:m ~)
   ;<  ~  bind:m
     (send-helper-sse eyre-id 'delta' (pairs:enjs:format ~[['text' s+i.chunks]]))
   $(chunks t.chunks)
-::  +helper-upstream-error-msg: extract readable error message from upstream HTTP error
+::  +helper-upstream-error-msg: extract readable, length-capped error text
+::  from an upstream HTTP error (uses generic copy on 401/403 so masked key
+::  fragments from providers are never echoed to the browser).
 ::
 ++  helper-upstream-error-msg
   |=  [status=@ud body=@t]
   ^-  [@ud @t]
+  ?:  |(=(401 status) =(403 status))
+    [502 'Inference provider rejected the API key. Check your Armillary configuration.']
   =/  code=@ud  ?:(=(402 status) 402 502)
   =/  parsed=(unit json)  (de:json:html body)
   =/  err-obj=json  ?~(parsed ~ (gj:helper u.parsed 'error'))
@@ -5505,7 +5548,7 @@
     ?:  ?=([%s *] err-obj)  p.err-obj
     (gs:helper err-obj 'message')
   =/  msg=@t
-    ?.  =('' err-msg)  err-msg
+    ?.  =('' err-msg)  (sanitize-upstream-error:helper err-msg)
     ?:  =(402 status)  'Your Armillary balance is empty. Top up in Armillary to continue.'
     ?:  =('' body)  'Could not reach the inference provider. Check Armillary\'s connection and public URL.'
     (rap 3 'Inference provider returned HTTP ' (crip (a-co:co status)) '.' ~)
@@ -5537,7 +5580,7 @@
   =/  m
     (fiber:fiber:nexus ,[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t])
   ^-  form:m
-  |-
+  |-  ^-  form:m
   ?~  ds  (pure:m [sent used-model truncated usage stream-err])
   ?-    -.i.ds
       %text
@@ -5547,23 +5590,23 @@
       %model
     $(ds t.ds, used-model model.i.ds)
       %finish
-    $(ds t.ds, truncated |(truncated =('length' reason.i.ds)))
+    $(ds t.ds, truncated |(truncated (is-truncated-finish:helper reason.i.ds)))
       %usage
     $(ds t.ds, usage `usage.i.ds)
       %error
-    $(ds t.ds, stream-err msg.i.ds)
+    $(ds t.ds, stream-err (sanitize-upstream-error:helper msg.i.ds))
       %done
     $(ds t.ds)
   ==
 ::  +stream-via-nonstreaming: call non-streaming upstream (Armillary proxy
-::  mode or fallback) and stream UTF-8 chunks over the already-open SSE pipe.
+::  mode or fallback) with SSE keepalive heartbeats and stream UTF-8 chunks.
 ::
 ++  stream-via-nonstreaming
   |=  [eyre-id=@ta arm=armillary-state:helper aname=@t body=json]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   ;<  res=[kind=?(%ok %cancel %timeout) status=@ud body=@t]  bind:m
-    (helper-fetch-post (chat-url:helper base-url.arm) key.arm body ~m2)
+    (helper-fetch-post (chat-url:helper base-url.arm) key.arm body ~m2 `eyre-id)
   ;<  after=armillary-state:helper  bind:m  read-armillary-state
   ?:  ?=(%timeout kind.res)
     ;<  ~  bind:m
@@ -5614,7 +5657,8 @@
   (send-kick:http-res:io eyre-id)
 ::  +stream-via-upstream-sse: stream live tokens from a streaming-capable
 ::  upstream (Armillary lease / OpenRouter) via /sys/iris %progress events,
-::  falling back to non-streaming if the upstream rejects stream=true.
+::  with 15s SSE keepalive heartbeats, a 60s idle timeout (3m overall cap),
+::  full %finished tail flushing, and non-streaming fallback on 400/422/501.
 ::
 ++  stream-via-upstream-sse
   |=  $:  eyre-id=@ta
@@ -5632,63 +5676,85 @@
     ==
   =/  req=request:http
     [%'POST' (chat-url:helper base-url.arm) heads `(as-octs:mimes:html (en:json:html stream-body))]
-  ;<  wir=wire  bind:m  (nonce:io /helper-stream)
+  ;<  dead-wir=wire  bind:m  (nonce:io /helper-stream)
+  ;<  ping-wir=wire  bind:m  (nonce:io /helper-stream-ping)
   ;<  ~  bind:m  (send-request:io req)
-  ;<  now=@da  bind:m  get-time:io
-  ;<  ~  bind:m  (set-timer:io wir (add now ~m2))
+  ;<  start=@da  bind:m  get-time:io
+  =/  hard-end=@da  (add start ~m3)
+  ;<  ~  bind:m  (set-timer:io dead-wir (min hard-end (add start ~m1)))
+  ;<  ~  bind:m  (set-timer:io ping-wir (add start ~s15))
+  =/  cancel-both
+    =/  cm  (fiber:fiber:nexus ,~)
+    ^-  form:cm
+    ;<  ~  bind:cm  (cancel-timer:io dead-wir)
+    (cancel-timer:io ping-wir)
   =/  buf=@t  ''
+  =/  consumed=@ud  0
   =/  sent=?  |
   =/  used-model=@t  model.arm
   =/  truncated=?  |
   =/  usage=(unit chat-usage:helper)  ~
   =/  stream-err=@t  ''
-  |-
-  ;<  got=helper-fetch-in  bind:m  (take-helper-fetch wir)
+  |-  ^-  form:m
+  ;<  got=helper-fetch-in  bind:m  (take-helper-fetch dead-wir `ping-wir)
+  ?:  ?=(%ping -.got)
+    ;<  ~  bind:m  (send-data:http-res:io eyre-id `sse-keep-alive:http-utils)
+    ;<  t=@da  bind:m  get-time:io
+    ;<  ~  bind:m  (set-timer:io ping-wir (add t ~s15))
+    $
   ?:  ?=(%timeout -.got)
-    ;<  ~  bind:m  (cancel-timer:io wir)
+    ;<  ~  bind:m  cancel-both
     ;<  after=armillary-state:helper  bind:m  read-armillary-state
     ;<  ~  bind:m
       %^  send-helper-sse  eyre-id  'error'
       %-  pairs:enjs:format
-      :~  ['error' s+'No answer from the inference provider within two minutes.']
+      :~  ['error' s+'The inference provider stopped responding before finishing the reply.']
+          ['partial' b+sent]
           ['code' (numb:enjs:format 504)]
           ['status' (status-json-with-name:helper after aname)]
       ==
     (send-kick:http-res:io eyre-id)
   ?:  ?=(%cancel -.got)
-    ;<  ~  bind:m  (cancel-timer:io wir)
+    ;<  ~  bind:m  cancel-both
     ;<  after=armillary-state:helper  bind:m  read-armillary-state
     ;<  ~  bind:m
       %^  send-helper-sse  eyre-id  'error'
       %-  pairs:enjs:format
       :~  ['error' s+'Could not reach the inference provider. Check Armillary\'s connection and public URL.']
+          ['partial' b+sent]
           ['code' (numb:enjs:format 502)]
           ['status' (status-json-with-name:helper after aname)]
       ==
     (send-kick:http-res:io eyre-id)
   =/  r=client-response:iris  resp.got
   ?:  ?=(%progress -.r)
+    ;<  t=@da  bind:m  get-time:io
+    ;<  ~  bind:m  (cancel-timer:io dead-wir)
+    ;<  ~  bind:m  (set-timer:io dead-wir (min hard-end (add t ~m1)))
     =/  sc=@ud  status-code.response-header.r
     ?.  &((gte sc 200) (lth sc 300) ?=(^ incremental.r))  $
+    =/  next-consumed=@ud  (add consumed p.u.incremental.r)
     =/  parsed=[rest=@t deltas=(list sse-delta:helper)]
       (parse-sse-chunk:helper buf q.u.incremental.r)
     ;<  st=[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t]
       bind:m
       (apply-sse-deltas eyre-id deltas.parsed sent used-model truncated usage stream-err)
-    $(buf rest.parsed, sent sent.st, used-model used-model.st, truncated truncated.st, usage usage.st, stream-err stream-err.st)
-  ;<  ~  bind:m  (cancel-timer:io wir)
+    $(buf rest.parsed, consumed next-consumed, sent sent.st, used-model used-model.st, truncated truncated.st, usage usage.st, stream-err stream-err.st)
+  ;<  ~  bind:m  cancel-both
   ?.  ?=(%finished -.r)
     ;<  after=armillary-state:helper  bind:m  read-armillary-state
     ;<  ~  bind:m
       %^  send-helper-sse  eyre-id  'error'
       %-  pairs:enjs:format
       :~  ['error' s+'Could not reach the inference provider.']
+          ['partial' b+sent]
           ['code' (numb:enjs:format 502)]
           ['status' (status-json-with-name:helper after aname)]
       ==
     (send-kick:http-res:io eyre-id)
   =/  sc=@ud  status-code.response-header.r
-  =/  full-txt=@t  ?~(full-file.r '' q.data.u.full-file.r)
+  =/  full-len=@ud  ?~(full-file.r 0 p.data.u.full-file.r)
+  =/  full-txt=@t   ?~(full-file.r '' q.data.u.full-file.r)
   ?.  &((gte sc 200) (lth sc 300))
     ::  If upstream rejected stream=true before any token went out, fall back cleanly
     ?:  &(!sent |(=(400 sc) =(422 sc) =(501 sc)))
@@ -5699,23 +5765,20 @@
       %^  send-helper-sse  eyre-id  'error'
       %-  pairs:enjs:format
       :~  ['error' s+msg]
+          ['partial' b+sent]
           ['code' (numb:enjs:format code)]
           ['status' (status-json-with-name:helper after aname)]
       ==
     (send-kick:http-res:io eyre-id)
-  ::  2xx finished: flush remaining SSE buffer or parse full-file if iris buffered everything
+  ::  2xx finished: always flush any unconsumed tail bytes from full-file plus buf
+  =/  tail-ds=(list sse-delta:helper)
+    (sse-finished-deltas:helper buf consumed full-len full-txt)
   ;<  st=[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t]
     bind:m
-    ?:  sent
-      ?:  =('' buf)  (pure:(fiber:fiber:nexus ,[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t]) [sent used-model truncated usage stream-err])
-      (apply-sse-deltas eyre-id (parse-sse-line:helper (trip buf)) sent used-model truncated usage stream-err)
-    =/  raw-sse=@t  ?:(=('' full-txt) buf full-txt)
-    =/  p1=[rest=@t deltas=(list sse-delta:helper)]  (parse-sse-chunk:helper '' raw-sse)
-    =/  tail-ds=(list sse-delta:helper)
-      ?:(=('' rest.p1) ~ (parse-sse-line:helper (trip rest.p1)))
-    =/  all-ds=(list sse-delta:helper)  (weld deltas.p1 tail-ds)
-    ?^  all-ds
-      (apply-sse-deltas eyre-id all-ds sent used-model truncated usage stream-err)
+    ?^  tail-ds
+      (apply-sse-deltas eyre-id tail-ds sent used-model truncated usage stream-err)
+    ?:  |(sent !=('' stream-err))
+      (pure:(fiber:fiber:nexus ,[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t]) [sent used-model truncated usage stream-err])
     ::  Upstream ignored stream=true and returned a plain JSON completion
     =/  rep=(each [answer=@t model=@t truncated=? usage=(unit chat-usage:helper)] @t)
       (parse-chat-reply-full:helper full-txt)
@@ -5726,11 +5789,12 @@
     =/  m-out=@t  ?:(=('' model.p.rep) used-model model.p.rep)
     (pure:(fiber:fiber:nexus ,[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t]) [& m-out truncated.p.rep usage.p.rep ''])
   ;<  after=armillary-state:helper  bind:m  read-armillary-state
-  ?:  &(!sent.st !=('' stream-err.st))
+  ?.  =('' stream-err.st)
     ;<  ~  bind:m
       %^  send-helper-sse  eyre-id  'error'
       %-  pairs:enjs:format
       :~  ['error' s+stream-err.st]
+          ['partial' b+sent.st]
           ['code' (numb:enjs:format 502)]
           ['status' (status-json-with-name:helper after aname)]
       ==
@@ -5772,6 +5836,10 @@
   |=  [rail=rail:tarball eyre-id=@ta req=inbound-request:eyre]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
+  =/  bad=(unit [@ud @t])  (validate-helper-post req)
+  ?^  bad
+    %^  send-helper-json  eyre-id  -.u.bad
+    (pairs:enjs:format ~[['error' s++.u.bad]])
   =/  jon=json
     %+  fall  (de:json:html ?~(body.request.req '' q.u.body.request.req))
     *json
@@ -5804,7 +5872,7 @@
     :~  ['model' s+model.arm]
         ['assistant_name' s+aname]
         ['mode' s+mode.arm]
-        ['streaming' b+&]
+        ['streaming' b+(supports-upstream-stream:helper arm)]
     ==
   ?:  (supports-upstream-stream:helper arm)
     =/  stream-body=json  (build-stream-chat-body:helper model.arm sys hist prompt)
@@ -5816,6 +5884,10 @@
   |=  [rail=rail:tarball eyre-id=@ta req=inbound-request:eyre]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
+  =/  bad=(unit [@ud @t])  (validate-helper-post req)
+  ?^  bad
+    %^  send-helper-json  eyre-id  -.u.bad
+    (pairs:enjs:format ~[['error' s++.u.bad]])
   =/  jon=json
     %+  fall  (de:json:html ?~(body.request.req '' q.u.body.request.req))
     *json
@@ -5842,7 +5914,7 @@
   =/  sys=@t  (build-system-prompt-named:helper q.q.helper-prompt aname ctx)
   =/  body=json  (build-chat-body:helper model.arm sys hist prompt)
   ;<  res=[kind=?(%ok %cancel %timeout) status=@ud body=@t]  bind:m
-    (helper-fetch-post (chat-url:helper base-url.arm) key.arm body ~m2)
+    (helper-fetch-post (chat-url:helper base-url.arm) key.arm body ~m2 ~)
   ::  re-read status after the call so self-vendor balance updates immediately
   ;<  after=armillary-state:helper  bind:m  read-armillary-state
   ?:  ?=(%timeout kind.res)

@@ -206,7 +206,7 @@
   =/  model=@t  (pick-model inf lease cat)
   =/  mode-ok=?  |(=('proxy' mode) =('lease' mode))
   =/  configured=?
-    &(mode-ok !=('' base-url) !=('' key) !=('' model))
+    &(mode-ok (safe-upstream-url base-url) !=('' key) !=('' model))
   =/  funded=?
     ?&  !closed
         ?|  free
@@ -253,12 +253,6 @@
   ^-  json
   =/  mag=tape  (a-co:co (abs:si n))
   [%n (crip ?:((syn:si n) mag ['-' mag]))]
-::  +status-json: browser-safe Armillary status (never includes the key)
-::
-++  status-json
-  |=  a=armillary-state
-  ^-  json
-  (status-json-with-name a 'Jake')
 ::  +status-json-with-name: browser-safe Armillary status with configured
 ::  assistant name and top-up endpoint metadata (never includes the key).
 ::
@@ -278,8 +272,128 @@
       ['model' s+model.a]
       ['assistant_name' s+(clean-assistant-name assistant-name)]
       ['topup_endpoint' s+'/apps/armillary/api/checkout']
-      ['streaming' b+&]
+      ['streaming' b+(supports-upstream-stream a)]
   ==
+::  +ascii-lower: lowercase ASCII letters in a tape
+::
+++  ascii-lower
+  |=  t=tape
+  ^-  tape
+  %+  turn  t
+  |=  c=@tD
+  ?:  &((gte c 'A') (lte c 'Z'))  (add c 32)
+  c
+::  +has-prefix: whether tape starts with prefix
+::
+++  has-prefix
+  |=  [src=tape pre=tape]
+  ^-  ?
+  ?~  pre  &
+  ?~  src  |
+  ?.  =(i.src i.pre)  |
+  $(src t.src, pre t.pre)
+::  +safe-upstream-url: require https:// for remote endpoints so Bearer keys
+::  never travel in cleartext; allow http:// only for loopback hosts.
+::
+++  safe-upstream-url
+  |=  url=@t
+  ^-  ?
+  =/  t=tape  (trip url)
+  ?~  t  |
+  =/  raw=tape  t
+  ::  reject whitespace or control chars
+  ?:  %+  lien  raw
+      |=(c=@tD |((lte c 32) =(127 c)))
+    |
+  =/  low=tape  (ascii-lower raw)
+  ?:  (has-prefix low "https://")
+    (gth (lent low) 8)
+  ?.  (has-prefix low "http://")  |
+  =/  rest=tape  (slag 7 low)
+  =/  is-loop
+    |=  host=tape
+    ^-  ?
+    ?.  (has-prefix rest host)  |
+    =/  after=tape  (slag (lent host) rest)
+    |(?=(~ after) =(':' i.after) =('/' i.after))
+  |((is-loop "localhost") (is-loop "127.0.0.1") (is-loop "[::1]"))
+::  +get-header-ci: case-insensitive HTTP header lookup
+::
+++  get-header-ci
+  |=  [name=@t heads=(list [@t @t])]
+  ^-  (unit @t)
+  =/  want=tape  (ascii-lower (trip name))
+  |-
+  ?~  heads  ~
+  ?:  =(want (ascii-lower (trip -.i.heads)))  `+.i.heads
+  $(heads t.heads)
+::  +is-json-content-type: require application/json Content-Type on POST
+::  routes so cross-site text/plain or form POSTs are blocked without CORS.
+::
+++  is-json-content-type
+  |=  heads=(list [@t @t])
+  ^-  ?
+  =/  ct=(unit @t)  (get-header-ci 'content-type' heads)
+  ?~  ct  |
+  =/  t=tape  (ascii-lower (trip u.ct))
+  =/  trimmed=tape
+    |-  ^-  tape
+    ?~  t  ~
+    ?:  |(=(32 i.t) =(9 i.t))  $(t t.t)
+    t
+  ?.  (has-prefix trimmed "application/json")  |
+  =/  after=tape  (slag 16 trimmed)
+  |(?=(~ after) =(';' i.after) =(32 i.after) =(9 i.after))
+::  +check-same-origin: if Origin header is present, require its authority
+::  to match the Host header (blocks cross-origin and null-origin requests).
+::
+++  check-same-origin
+  |=  heads=(list [@t @t])
+  ^-  ?
+  =/  orig=(unit @t)  (get-header-ci 'origin' heads)
+  ?~  orig  &
+  =/  host=(unit @t)  (get-header-ci 'host' heads)
+  ?~  host  |
+  =/  ot=tape  (ascii-lower (trip u.orig))
+  =/  ht=tape  (ascii-lower (trip u.host))
+  =/  rest=tape
+    ?:  (has-prefix ot "https://")  (slag 8 ot)
+    ?:  (has-prefix ot "http://")   (slag 7 ot)
+    ~
+  ?~  rest  |
+  =/  cur=tape  rest
+  =/  auth=tape
+    =|  rev=tape
+    |-  ^-  tape
+    ?~  cur  (flop rev)
+    ?:  =('/' i.cur)  (flop rev)
+    $(cur t.cur, rev [i.cur rev])
+  =(auth ht)
+::  +sanitize-upstream-error: cap upstream error strings and strip control
+::  characters before forwarding to the browser.
+::
+++  sanitize-upstream-error
+  |=  raw=@t
+  ^-  @t
+  =/  maybe=(unit (list @c))  (mole |.((tuba (trip raw))))
+  ?~  maybe  (trim-utf8 raw 240)
+  =/  cleaned=(list @c)
+    %+  murn  u.maybe
+    |=  c=@c
+    ^-  (unit @c)
+    ?:  |(=(10 c) =(13 c) =(9 c))  ``@c`32
+    ?:  (lth c 32)  ~
+    `c
+  =/  clipped=(list @c)
+    ?:  (lte (lent cleaned) 240)  cleaned
+    (scag 240 cleaned)
+  (crip (tufa clipped))
+::  +is-truncated-finish: whether a finish_reason means incomplete output
+::
+++  is-truncated-finish
+  |=  reason=@t
+  ^-  ?
+  |(=('length' reason) =('content_filter' reason) =('error' reason))
 ::  +chat-url: join Armillary's base_url with /chat/completions cleanly
 ::
 ++  chat-url
@@ -342,7 +456,7 @@
     ^-  (unit @c)
     ?:  |(=(10 c) =(13 c) =(9 c))  ``@c`32
     ?:  (lth c 32)  ~
-    ?:  |(=(91 c) =(93 c) =(40 c) =(41 c) =(96 c))  ~
+    ?:  |(=(91 c) =(93 c) =(40 c) =(41 c) =(96 c) =(123 c) =(125 c))  ~
     `c
   =/  clipped=(list @c)
     ?:  (lte (lent cleaned) max)  cleaned
@@ -434,13 +548,6 @@
     ?:  =('' dsc)  ''
     (rap 3 ' | ' dsc ~)
   (rap 3 '- ' loc ' (' ftxt ')' desc ~)
-::  +build-system-prompt: append the live Current Ship Snapshot in a fenced
-::  data block so third-party app metadata cannot inject instructions.
-::
-++  build-system-prompt
-  |=  [base=@t ctx=ship-context]
-  ^-  @t
-  (build-system-prompt-named base 'Jake' ctx)
 ::  +build-system-prompt-named: substitute {{ASSISTANT_NAME}} and append
 ::  the fenced Current Ship Snapshot.
 ::
@@ -530,12 +637,15 @@
       (turn history |=(t=chat-turn (msg role.t content.t)))
       ~[(msg 'user' capped-prompt)]
     ==
-  %-  pairs:enjs:format
-  :~  ['model' s+model]
-      ['messages' a+msgs]
-      ['max_tokens' (numb:enjs:format 1.536)]
-      ['stream' b+stream]
-  ==
+  =/  fields=(list [@t json])
+    :~  ['model' s+model]
+        ['messages' a+msgs]
+        ['max_tokens' (numb:enjs:format 1.536)]
+        ['stream' b+stream]
+    ==
+  =?  fields  stream
+    (snoc fields ['stream_options' (pairs:enjs:format ~[['include_usage' b+&]])])
+  (pairs:enjs:format fields)
 ::  +build-chat-body: non-streaming request body (for Armillary proxy mode).
 ::
 ++  build-chat-body
@@ -606,25 +716,18 @@
   =/  err-obj=json  (gj u.parsed 'error')
   =/  err-msg=@t
     ?:  ?=([%s *] err-obj)  p.err-obj
-    (gs err-obj 'message')
-  ?.  =('' err-msg)  [%| err-msg]
+    =/  m=@t  (gs err-obj 'message')
+    ?.  =('' m)  m
+    ?:  ?=(^ err-obj)  'provider error'
+    ''
+  ?.  =('' err-msg)  [%| (sanitize-upstream-error err-msg)]
   =/  choices=(list json)  (ga u.parsed 'choices')
   ?~  choices  [%| 'provider returned no choices']
   =/  msg=json  (gj i.choices 'message')
   =/  text=@t  (content-text (gj msg 'content'))
   ?:  =('' text)  [%| 'provider returned an empty answer']
   =/  fin=@t  (gs i.choices 'finish_reason')
-  [%& text (gs u.parsed 'model') =('length' fin) (parse-usage u.parsed)]
-::  +parse-chat-reply: parse OpenAI chat completion response body.
-::  Returns %& [answer model truncated] on success, or %| error on failure.
-::
-++  parse-chat-reply
-  |=  raw=@t
-  ^-  (each [answer=@t model=@t truncated=?] @t)
-  =/  res=(each [answer=@t model=@t truncated=? usage=(unit chat-usage)] @t)
-    (parse-chat-reply-full raw)
-  ?:  ?=(%| -.res)  res
-  [%& answer.p.res model.p.res truncated.p.res]
+  [%& text (gs u.parsed 'model') (is-truncated-finish fin) (parse-usage u.parsed)]
 ::  +parse-sse-line: parse one OpenAI-compatible SSE line into deltas
 ::
 ++  parse-sse-line
@@ -647,8 +750,11 @@
   =/  err-obj=json  (gj u.parsed 'error')
   =/  err-msg=@t
     ?:  ?=([%s *] err-obj)  p.err-obj
-    (gs err-obj 'message')
-  ?.  =('' err-msg)  ~[[%error err-msg]]
+    =/  m=@t  (gs err-obj 'message')
+    ?.  =('' m)  m
+    ?:  ?=(^ err-obj)  'provider error'
+    ''
+  ?.  =('' err-msg)  ~[[%error (sanitize-upstream-error err-msg)]]
   =/  out=(list sse-delta)  ~
   =/  mod=@t  (gs u.parsed 'model')
   =?  out  !=('' mod)  [[%model mod] out]
@@ -663,39 +769,76 @@
   =/  usg=(unit chat-usage)  (parse-usage u.parsed)
   =?  out  ?=(^ usg)  [[%usage u.usg] out]
   (flop out)
+::  +take-sse-line: split off one LF, CRLF, or lone-CR line in O(line_len).
+::  A trailing CR at end-of-chunk stays buffered in case LF arrives next.
+::
+++  take-sse-line
+  |=  src=tape
+  ^-  (unit [line=tape rest=tape])
+  =|  rev=tape
+  |-
+  ?~  src  ~
+  ?:  =(10 i.src)
+    `[(flop rev) t.src]
+  ?:  =(13 i.src)
+    ?~  t.src  ~
+    ?:  =(10 i.t.src)
+      `[(flop rev) t.t.src]
+    `[(flop rev) t.src]
+  $(src t.src, rev [i.src rev])
 ::  +parse-sse-chunk: consume an incremental raw byte chunk on top of a
-::  carried partial-line buffer. Splitting on ASCII LF (0x0a) is UTF-8 safe
-::  because 0x0a never appears inside multibyte UTF-8 sequences.
+::  carried partial-line buffer in O(n) time, capping unterminated lines
+::  at 64 KB. Splitting on LF/CR bytes is UTF-8 safe because 0x0a and 0x0d
+::  never appear inside multibyte UTF-8 sequences.
 ::
 ++  parse-sse-chunk
   |=  [buf=@t chunk=@t]
   ^-  [rest=@t deltas=(list sse-delta)]
   =/  combined=tape  (trip (cat 3 buf chunk))
-  =|  acc=(list sse-delta)
+  =|  rev-acc=(list sse-delta)
   |-
-  =/  nl=(unit @ud)  (find "\0a" combined)
-  ?~  nl  [(crip combined) acc]
-  =/  line=tape  (scag u.nl combined)
-  =/  next=tape  (slag +(u.nl) combined)
-  =/  ds=(list sse-delta)  (parse-sse-line line)
-  $(combined next, acc (weld acc ds))
+  =/  split=(unit [line=tape rest=tape])  (take-sse-line combined)
+  ?~  split
+    =/  rest-txt=@t
+      ?:  (gth (lent combined) 65.536)  ''
+      (crip combined)
+    [rest-txt (flop rev-acc)]
+  =/  ds=(list sse-delta)  (parse-sse-line line.u.split)
+  $(combined rest.u.split, rev-acc (weld (flop ds) rev-acc))
+::  +sse-finished-deltas: parse any unconsumed tail of Iris %finished
+::  full-file plus any buffered partial line.
+::
+++  sse-finished-deltas
+  |=  [buf=@t consumed=@ud full-len=@ud full-txt=@t]
+  ^-  (list sse-delta)
+  =/  unconsumed=@t
+    ?:  (lth consumed full-len)
+      (rsh [3 consumed] full-txt)
+    ''
+  =/  p1=[rest=@t deltas=(list sse-delta)]  (parse-sse-chunk buf unconsumed)
+  =/  tail-ds=(list sse-delta)
+    ?:(=('' rest.p1) ~ (parse-sse-line (trip rest.p1)))
+  (weld deltas.p1 tail-ds)
 ::  +chunk-text-utf8: split a completed reply cord into clean UTF-8
 ::  word-aligned chunks for incremental SSE delivery in proxy mode.
+::  Falls back to a single chunk if txt contains malformed UTF-8.
 ::
 ++  chunk-text-utf8
   |=  [txt=@t target=@ud]
   ^-  (list @t)
   ?:  =('' txt)  ~
   =/  step=@ud  ?:(=(0 target) 32 target)
-  =/  chars=(list @c)  (tuba (trip txt))
+  =/  maybe=(unit (list @c))  (mole |.((tuba (trip txt))))
+  ?~  maybe  ~[txt]
+  =/  chars=(list @c)  u.maybe
+  =/  rem=@ud  (lent chars)
   =|  out=(list @t)
   |-
   ?~  chars  (flop out)
   =/  cs=(list @c)  chars
-  =/  len=@ud  (lent cs)
-  ?:  (lte len step)
+  ?:  (lte rem step)
     (flop [(crip (tufa cs)) out])
-  =/  hi=@ud  (min len (add step 16))
+  =/  hi=@ud  (min rem (add step 16))
   =/  cut=@ud
     =/  i=@ud  step
     |-  ^-  @ud
@@ -705,5 +848,5 @@
     $(i +(i))
   =/  head=(list @c)  (scag cut cs)
   =/  tail=(list @c)  (slag cut cs)
-  $(chars tail, out [(crip (tufa head)) out])
+  $(chars tail, rem (sub rem cut), out [(crip (tufa head)) out])
 --
