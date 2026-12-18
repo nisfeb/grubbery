@@ -1296,18 +1296,25 @@ test('Trunk icon matches cohesive 64x64 Grubbery app icon style and wires throug
 
 function extractMediaBlock(css, query) {
   const esc = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const m = new RegExp(esc + '\\s*\\{').exec(css);
-  if (!m) return '';
-  const open = m.index + m[0].length - 1;
-  let depth = 0;
-  for (let i = open; i < css.length; i++) {
-    if (css[i] === '{') depth++;
-    else if (css[i] === '}') {
-      depth--;
-      if (depth === 0) return css.slice(open + 1, i);
+  const re = new RegExp(esc + '\\s*\\{', 'g');
+  const blocks = [];
+  let m;
+  while ((m = re.exec(css)) !== null) {
+    const open = m.index + m[0].length - 1;
+    let depth = 0;
+    for (let i = open; i < css.length; i++) {
+      if (css[i] === '{') depth++;
+      else if (css[i] === '}') {
+        depth--;
+        if (depth === 0) {
+          blocks.push(css.slice(open + 1, i));
+          re.lastIndex = i + 1;
+          break;
+        }
+      }
     }
   }
-  return '';
+  return blocks.join('\n');
 }
 
 test('home dashboard app tiles use clean launchpad icon proportions and tooltip/badge placement', () => {

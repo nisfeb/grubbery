@@ -780,7 +780,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (stillAttached && typeof prev.focus === 'function') {
       prev.focus();
     } else {
-      var fallback = document.getElementById('bell');
+      var fallback = document.getElementById('bell') || document.getElementById('trinity-bar');
       if (fallback && typeof fallback.focus === 'function') fallback.focus();
     }
   }
@@ -5301,7 +5301,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   });
   function hasTopOverlayOpen() {
     if (document.querySelector && document.querySelector('.dlg-back')) return true;
-    var overlays = ['edit-backdrop', 'get-backdrop', 'profile-backdrop', 'me-backdrop', 'helper-backdrop'];
+    var overlays = ['dialer-backdrop', 'edit-backdrop', 'get-backdrop', 'profile-backdrop', 'me-backdrop', 'helper-backdrop'];
     for (var i = 0; i < overlays.length; i++) {
       var el = document.getElementById(overlays[i]);
       if (el && el.classList && el.classList.contains('open')) return true;
@@ -5714,10 +5714,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function syncTrinityBar() {
     var tb = document.getElementById('trinity-bar');
     if (!tb || typeof tb.setData !== 'function') return;
-    var unreadInbox = bellNotes.filter(function(x) { return !x.ask && x.mack == null; }).length;
+    var asks = bellNotes.filter(function(x) { return !!x.ask; });
+    var rawUnread = bellNotes.filter(function(x) { return !x.ask && x.mack == null; });
+    var unreadInbox = (inboxUtil && typeof inboxUtil.dedupeDashboardUnread === 'function')
+      ? inboxUtil.dedupeDashboardUnread(rawUnread, asks, PS).length
+      : rawUnread.length;
     var pendingCount = Object.keys(needsGrant || {}).length;
-    var bellAsks = bellNotes.filter(function(x) { return !!x.ask; }).length;
-    if (bellAsks > pendingCount) pendingCount = bellAsks;
+    if (asks.length > pendingCount) pendingCount = asks.length;
     tb.setData({
       ship: profShip || meShip || '',
       profile: currentShipProfile,
