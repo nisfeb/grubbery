@@ -315,11 +315,10 @@
     ^-  ?
     ?.  (has-prefix rest host)  |
     =/  after=tape  (slag (lent host) rest)
-    ?:  ?=(~ after)  &
+    ?~  after  &
     ?:  =('/' i.after)  &
     ?.  =(':' i.after)  |
     =/  port=tape  t.after
-    ?~  port  |
     =/  saw=?  |
     |-  ^-  ?
     ?~  port  saw
