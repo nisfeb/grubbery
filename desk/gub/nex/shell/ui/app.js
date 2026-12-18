@@ -862,6 +862,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       desc.textContent = t.info;
       lbl.appendChild(desc);
     }
+    var wBadge = !(t.root && needsGrant[t.root]) && !t.suspended && widgetData[t.name] && widgetData[t.name].badge;
+    if (wBadge && wBadge.text) {
+      var chip = document.createElement('span');
+      chip.className = 'tile-chip' + toneClass(wBadge.tone);
+      chip.textContent = String(wBadge.text);
+      lbl.appendChild(chip);
+    }
     // an app whose weir.json nobody has ruled on is running sandboxed: show a
     // compact inline status pill inside the label column so it never collides
     // with the pin or menu buttons on any screen size.
@@ -887,13 +894,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
     var acts = document.createElement('div');
     acts.className = 'tile-actions';
-    var wBadge = !(t.root && needsGrant[t.root]) && widgetData[t.name] && widgetData[t.name].badge;
-    if (wBadge && wBadge.text) {
-      var chip = document.createElement('span');
-      chip.className = 'tile-chip' + toneClass(wBadge.tone);
-      chip.textContent = String(wBadge.text);
-      acts.appendChild(chip);
-    }
     var pinBtn = document.createElement('button');
     pinBtn.type = 'button';
     pinBtn.className = 'tile-pin-btn';
@@ -918,6 +918,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       e.stopPropagation();
       openTileMenu(d, btn, t.name, { x: e.clientX, y: e.clientY });
     });
+    var tip = (t.title && t.info)
+      ? (t.title + ' \u00b7 ' + t.info)
+      : (t.info || t.title || t.name || '');
     if (t.href && safeUrl(t.href)) {
       var a = document.createElement('a');
       a.className = 'tile-link';
@@ -925,6 +928,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       a.href = t.href;
       a.target = '_blank';
       a.rel = 'noopener';
+      a.setAttribute('aria-label', t.title || t.name || '');
+      if (tip) a.title = tip;
       a.onclick = function(e) {
         if (Date.now() < suppressClickUntil) {
           e.preventDefault();
@@ -932,6 +937,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         }
       };
       d.appendChild(a);
+    } else if (tip) {
+      d.title = tip;
     }
     return d;
   }

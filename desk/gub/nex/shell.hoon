@@ -78,6 +78,8 @@
 /&  tools-css      shell/ui/tools/style.css
 ::  the explorer panes for a tools nexus and one of its tools
 /&  tools-panes-js  shell/ui/tools/panes.js
+::  curated launcher icon for classic %trunk docket desk
+/&  trunk-icon     shell/ui/trunk/icon.svg
 /&  tg-js          /lib/ui/tab-group.js
 /&  md-js          /lib/ui/modal-dialog.js
 =<  ^-  nexus:nexus
@@ -128,6 +130,9 @@
           [%over %& [/ui/tools %'style.css'] [[/ %mime] tools-css]]
           [%over %& [/ui/tools %'icon.svg'] [[/ %mime] tools-icon]]
           [%over %& [/ui/tools %'panes.js'] [[/ %mime] tools-panes-js]]
+          ::  /ui/trunk: cohesive redesigned launcher icon for classic %trunk
+          [%fall %| /ui/trunk empty-dir:loader]
+          [%over %& [/ui/trunk %'icon.svg'] [[/ %mime] trunk-icon]]
           ::  usergroups.sig: the shell's ONE registry liaison. Registrant
           ::  prefixes nest-clobber (%how replaces every road under the
           ::  sender's prefix), so exactly one root-prefix fiber makes all
@@ -4994,14 +4999,16 @@
 ++  docket-tile
   |=  [dk=@ta =docket:dock suspended=?]
   ^-  tile
-  =/  img=@t  ?~(image.docket '' u.image.docket)
+  =/  ov=(unit [color=@t image=@t])  (docket-icon-override:tile-cat dk)
+  =/  col=@t  ?^(ov color.u.ov (color-hex color.docket))
+  =/  img=@t  ?^(ov image.u.ov ?~(image.docket '' u.image.docket))
   =/  url=@t
     ?-  -.href.docket
       %site  (spat path.href.docket)
       %glob  (cat 3 (cat 3 '/apps/' base.href.docket) '/')
     ==
   =/  kind=@t  (normalize-kind:tile-cat dk 'app')
-  [dk title.docket info.docket (color-hex color.docket) img url kind %.n '' suspended]
+  [dk title.docket info.docket col img url kind %.n '' suspended]
 ::  +try-scry-noun: soft /sys/scry returning ~ on veto/failure so optional
 ::  metadata (like kiln pikes) can never break tiles.json.
 ++  try-scry-noun

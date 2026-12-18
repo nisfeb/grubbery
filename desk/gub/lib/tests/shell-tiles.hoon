@@ -139,4 +139,18 @@
     (expect-eq:test !>(%.n) !>((~(has in susp) %landscape)))
     (expect-eq:test !>(~) !>((suspended-from-pikes:tiles 'malformed')))
   ==
+::  +test-docket-icon-override: Trunk gets curated Grubbery icon/color, others keep upstream
+::
+++  test-docket-icon-override
+  |.  ^-  tang
+  =/  want=(unit [color=@t image=@t])
+    `['#0f766e' '/grubbery/tiles/icon/apps/shell/ui/trunk']
+  ;:  weld
+    (expect-eq:test !>(want) !>((docket-icon-override:tiles %trunk)))
+    (expect-eq:test !>(want) !>((docket-icon-override:tiles 'trunk.json')))
+    (expect-eq:test !>(want) !>((docket-icon-override:tiles 'gw-suite/trunk.json')))
+    (expect-eq:test !>(`(unit [color=@t image=@t])`~) !>((docket-icon-override:tiles %groups)))
+    (expect-eq:test !>(`(unit [color=@t image=@t])`~) !>((docket-icon-override:tiles %talk)))
+    (expect-eq:test !>(`(unit [color=@t image=@t])`~) !>((docket-icon-override:tiles '')))
+  ==
 --
