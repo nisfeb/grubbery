@@ -858,6 +858,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       desc.textContent = t.info;
       lbl.appendChild(desc);
     }
+    var wBadge = !(t.root && needsGrant[t.root]) && !t.suspended && widgetData[t.name] && widgetData[t.name].badge;
+    if (wBadge && wBadge.text) {
+      var chip = document.createElement('span');
+      chip.className = 'tile-chip' + toneClass(wBadge.tone);
+      chip.textContent = String(wBadge.text);
+      lbl.appendChild(chip);
+    }
     // an app whose weir.json nobody has ruled on is running sandboxed: show a
     // compact inline status pill inside the label column so it never collides
     // with the pin or menu buttons on any screen size.
@@ -883,13 +890,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
     var acts = document.createElement('div');
     acts.className = 'tile-actions';
-    var wBadge = !(t.root && needsGrant[t.root]) && widgetData[t.name] && widgetData[t.name].badge;
-    if (wBadge && wBadge.text) {
-      var chip = document.createElement('span');
-      chip.className = 'tile-chip' + toneClass(wBadge.tone);
-      chip.textContent = String(wBadge.text);
-      acts.appendChild(chip);
-    }
     var pinBtn = document.createElement('button');
     pinBtn.type = 'button';
     pinBtn.className = 'tile-pin-btn';
@@ -921,6 +921,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       a.href = t.href;
       a.target = '_blank';
       a.rel = 'noopener';
+      a.setAttribute('aria-label', t.title || t.name || '');
+      if (t.info) a.title = t.info;
       a.onclick = function(e) {
         if (Date.now() < suppressClickUntil) {
           e.preventDefault();
@@ -928,6 +930,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         }
       };
       d.appendChild(a);
+    } else if (t.info) {
+      d.title = t.info;
     }
     return d;
   }

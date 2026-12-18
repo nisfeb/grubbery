@@ -1259,3 +1259,80 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   assert.equal(cmdInput.value, '');
   assert.equal(cmdResults.style.display, 'none');
 });
+
+test('Trunk icon matches cohesive 64x64 Grubbery app icon style and wires through shell docket override', () => {
+  const trunkSvg = fs.readFileSync(path.join(SHELL_UI, 'trunk/icon.svg'), 'utf8');
+  const shellHoon = fs.readFileSync(path.join(ROOT, 'desk/gub/nex/shell.hoon'), 'utf8');
+  const tilesHoon = fs.readFileSync(path.join(ROOT, 'desk/gub/lib/shell/tiles.hoon'), 'utf8');
+
+  assert.match(trunkSvg, /^<svg\b[^>]*viewBox="0 0 64 64"/);
+  assert.match(trunkSvg, /<linearGradient\s+id="bg"/);
+  assert.match(trunkSvg, /stop-color="#0f766e"/);
+  assert.match(trunkSvg, /stop-color="#0b4f4a"/);
+  assert.match(trunkSvg, /<rect width="64" height="64" fill="url\(#bg\)"\/>/);
+  assert.doesNotMatch(trunkSvg, /<rect[^>]*rx=/, 'full-bleed squircle source must not double-round corners');
+  assert.match(trunkSvg, /fill="#ffffff" fill-opacity="0\.16"/);
+  assert.match(trunkSvg, /stroke="#f4f6fb"/);
+  assert.match(trunkSvg, /<\/svg>\s*$/);
+
+  assert.match(shellHoon, /\/&\s+trunk-icon\s+shell\/ui\/trunk\/icon\.svg/);
+  assert.match(shellHoon, /\[%over %& \[\/ui\/trunk %'icon\.svg'\] \[\[\/ %mime\] trunk-icon\]\]/);
+  assert.match(shellHoon, /\(docket-icon-override:tile-cat dk\)/);
+  assert.match(tilesHoon, /\+\+\s+docket-icon-override[\s\S]*?'#0f766e'[\s\S]*?'\/grubbery\/tiles\/icon\/apps\/shell\/ui\/trunk'/);
+});
+
+test('home dashboard app tiles use clean launchpad icon proportions and tooltip/badge placement', () => {
+  // Desktop and mobile grids use compact auto-fill launchpad tracks, never wide oblong bars
+  assert.match(styleCss, /#tiles\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(128px,\s*1fr\)\)/);
+  assert.match(styleCss, /\.tile\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*center;[^}]*min-height:\s*136px;/);
+  assert.match(styleCss, /\.tile-icon\s*\{[^}]*width:\s*58px;[^}]*height:\s*58px;[^}]*border-radius:\s*15px;/);
+  assert.match(styleCss, /\.tile-actions\s*\{[^}]*position:\s*absolute;/);
+  assert.match(styleCss, /\.tile-pin-btn\s*\{\s*margin-right:\s*auto;\s*\}/);
+  assert.match(styleCss, /\.suite-strip \.suite-card\s*\{[^}]*flex-direction:\s*row;/);
+  assert.match(styleCss, /@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?#tiles\s*\{\s*grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(104px,\s*1fr\)\)/);
+  assert.doesNotMatch(styleCss, /@media\s*\(max-width:\s*1024px\)\s*\{[^}]*#tiles\s*\{/);
+
+  const { sandbox } = makeDom();
+  vm.runInContext(`
+    widgetData = {
+      orrery: { badge: { text: '3 active', tone: 'green' } },
+      paused: { badge: { text: '9 stale', tone: 'amber' } }
+    };
+  `, sandbox);
+
+  const tile = vm.runInContext(`
+    buildTile({
+      name: 'orrery',
+      title: 'Orrery',
+      info: 'Situations, tasks, and working memory',
+      kind: 'app',
+      color: '#2f855a',
+      href: '/apps/orrery'
+    })
+  `, sandbox);
+  const lbl = tile.children.find((c) => c.classList.contains('tile-label'));
+  const acts = tile.children.find((c) => c.classList.contains('tile-actions'));
+  const link = tile.children.find((c) => c.classList.contains('tile-link'));
+
+  assert.ok(lbl.children.some((c) => c.classList.contains('tile-chip') && c.textContent === '3 active'),
+    'widget badge chip should render cleanly inside .tile-label');
+  assert.ok(!acts.children.some((c) => c.classList.contains('tile-chip')),
+    '.tile-actions should only carry corner buttons so they stay clear of the centered icon');
+  assert.equal(link.title, 'Situations, tasks, and working memory');
+  assert.equal(link.getAttribute('aria-label'), 'Orrery');
+
+  // Suspended tile suppresses stale widget badge and shows Suspended pill instead
+  const pausedTile = vm.runInContext(`
+    buildTile({
+      name: 'paused',
+      title: 'Paused App',
+      info: 'Paused description',
+      kind: 'app',
+      suspended: true
+    })
+  `, sandbox);
+  const pausedLbl = pausedTile.children.find((c) => c.classList.contains('tile-label'));
+  assert.ok(!pausedLbl.children.some((c) => c.classList.contains('tile-chip')));
+  assert.ok(pausedLbl.children.some((c) => c.classList.contains('tile-suspended')));
+  assert.equal(pausedTile.title, 'Paused description');
+});
