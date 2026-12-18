@@ -13,6 +13,7 @@ const homeHtml = fs.readFileSync(path.join(SHELL_UI, 'home.html'), 'utf8');
 const appJs = fs.readFileSync(path.join(SHELL_UI, 'app.js'), 'utf8');
 const styleCss = fs.readFileSync(path.join(SHELL_UI, 'style.css'), 'utf8');
 const helperPrompt = fs.readFileSync(path.join(SHELL_DIR, 'helper-prompt.md'), 'utf8');
+const catalogHoon = fs.readFileSync(path.join(ROOT, 'desk/gub/lib/shell/catalog.hoon'), 'utf8');
 
 function makeInstallerHarness({ fetchImpl } = {}) {
   class ClassList {
@@ -159,6 +160,9 @@ function makeInstallerHarness({ fetchImpl } = {}) {
       return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null;
     }
     addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+    dispatch(ev, eventObj = {}) {
+      for (const fn of (this.listeners[ev] || [])) fn(eventObj);
+    }
     focus() { this.focused = true; document.activeElement = this; }
     blur() { this.focused = false; if (document.activeElement === this) document.activeElement = document.body; }
     querySelectorAll(sel) {
@@ -248,9 +252,9 @@ function makeInstallerHarness({ fetchImpl } = {}) {
   shipsView.appendChild(subShip);
 
   const subAdvanced = el('div', 'sub-advanced', 'sub-view');
-  const advForge = el('details', 'adv-forge', 'adv-section', { open: true });
+  const advForge = el('details', 'adv-forge', 'adv-section', { open: false });
   advForge.appendChild(el('div', 'forge-list'));
-  const advSource = el('details', 'adv-source', 'adv-section', { open: true });
+  const advSource = el('details', 'adv-source', 'adv-section', { open: false });
   const srcForm = el('div', 'src-form');
   srcForm.appendChild(el('input', 'src-name'));
   srcForm.appendChild(el('input', 'src-code'));
@@ -369,12 +373,18 @@ test('home.html moves From your forge and From source out of primary tabs into A
   assert.doesNotMatch(subTabsHtml, /data-sub="forge"/);
   assert.doesNotMatch(subTabsHtml, /data-sub="source"/);
 
-  // Both live inside #sub-advanced as collapsible <details> sections
-  const advMatch = homeHtml.match(/<div id="sub-advanced"[\s\S]*?<\/div>\s*<\/div>\s*<div id="mine-view"/);
-  assert.ok(advMatch, 'sub-advanced container exists');
-  const advHtml = advMatch[0];
-  assert.match(advHtml, /<details id="adv-forge"[^>]*>[\s\S]*<summary[^>]*>From your forge<\/summary>[\s\S]*id="forge-list"/);
-  assert.match(advHtml, /<details id="adv-source"[^>]*>[\s\S]*<summary[^>]*>From source<\/summary>[\s\S]*id="src-form"/);
+  // Both live inside #sub-advanced as collapsible <details> sections (collapsed by default)
+  const advStart = homeHtml.indexOf('<div id="sub-advanced"');
+  assert.ok(advStart >= 0, 'sub-advanced container exists');
+  const advSlice = homeHtml.slice(advStart, advStart + 2000);
+  assert.match(advSlice, /<details id="adv-forge" class="adv-section">\s*<summary[^>]*>From your forge<\/summary>[\s\S]*id="forge-list"/);
+  assert.match(advSlice, /<details id="adv-source" class="adv-section">\s*<summary[^>]*>From source<\/summary>[\s\S]*id="src-form"/);
+
+  // Full ARIA tablist / tabpanel / live-region wiring in home.html
+  assert.match(homeHtml, /id="stab-stock"[^>]*role="tab"[^>]*aria-controls="sub-stock"/);
+  assert.match(homeHtml, /id="sub-stock"[^>]*role="tabpanel"[^>]*aria-labelledby="stab-stock"/);
+  assert.match(homeHtml, /id="sub-advanced"[^>]*role="tabpanel"[^>]*aria-labelledby="stab-advanced"/);
+  assert.match(homeHtml, /id="stock-intro"[^>]*aria-live="polite"/);
 
   // CSS styles the new Advanced and Recommended presentation cleanly
   assert.match(styleCss, /\.stab-adv\s*\{/);
@@ -385,6 +395,21 @@ test('home.html moves From your forge and From source out of primary tabs into A
   // Helper prompt reflects the updated Install panel tabs
   assert.match(helperPrompt, /\*\*Recommended\*\*:/);
   assert.match(helperPrompt, /\*\*Advanced\*\*:[\s\S]*\*\*From your forge\*\*[\s\S]*\*\*From source\*\*/);
+});
+
+test('catalog.hoon curated entries stay in sync with CURATED_APP_META fallback in app.js', () => {
+  const { sandbox } = makeInstallerHarness();
+  const meta = vm.runInContext('CURATED_APP_META', sandbox);
+  const hoonNames = [...catalogHoon.matchAll(/(?:published|%github)\s+'([^']+)'\s+'([^']+)'\s+'([^']+)'\s+'([^']+)'\s+'([^']+)'\s+'([^']+)'/g)];
+  assert.ok(hoonNames.length >= 6, 'parsed at least 6 curated entries from catalog.hoon');
+  for (const [, name, title, info, category, color, href] of hoonNames) {
+    assert.ok(meta[name], `CURATED_APP_META has entry for ${name}`);
+    assert.equal(meta[name].title, title, `title matches for ${name}`);
+    assert.equal(meta[name].info, info, `info matches for ${name}`);
+    assert.equal(meta[name].category, category, `category matches for ${name}`);
+    assert.equal(meta[name].color, color, `color matches for ${name}`);
+    assert.equal(meta[name].href, href, `href matches for ${name}`);
+  }
 });
 
 test('openAdd opens Recommended by default without eagerly fetching forge repos or peers', async () => {
@@ -516,14 +541,16 @@ test('syncOne posts to /desks/sync, keeps Installing state until synced, and sur
   assert.equal(postCall.init.method, 'POST');
   assert.deepEqual(JSON.parse(postCall.init.body), { name: 'gw-suite' });
 
-  // While backend has not yet flipped synced=true, row stays in Installing… (no flicker back to Install)
-  assert.match(byId['stock-list'].innerHTML, /Installing…/);
+  // While backend has not yet flipped synced=true, row stays in Installing… with aria-busy
+  assert.match(byId['stock-list'].innerHTML, /aria-busy="true"[^>]*>Installing…/);
+
+  // Exactly one active poll timer was scheduled (no double-spend of poll budget)
+  const activePolls = timers.filter((t) => !t.cleared && t.ms === 3000);
+  assert.equal(activePolls.length, 1);
 
   // Simulate desk completing sync on the next poll tick
   synced = true;
-  const poll = timers.find((t) => !t.cleared && t.ms === 1500);
-  assert.ok(poll, 'follow-up stock poll scheduled');
-  poll.fn();
+  activePolls[0].fn();
   await flush();
 
   assert.match(byId['stock-list'].innerHTML, /href="\/grubbery\/desk\/gw-suite"[^>]*>Open</);
@@ -543,8 +570,71 @@ test('syncOne posts to /desks/sync, keeps Installing state until synced, and sur
   assert.match(dialogs[0].msg, /forge unavailable/);
 });
 
-test('Advanced tab lazily loads forge repos and supports legacy forge/source subTab routing and manual install', async () => {
-  const { sandbox, byId, calls } = makeInstallerHarness({
+test('pending installs expire when poll budget runs out, quiet poll errors reschedule, and leaving tab stops polling', async () => {
+  let stockShouldFail = false;
+  const { sandbox, byId, timers } = makeInstallerHarness({
+    fetchImpl: async (url) => {
+      if (url === '/grubbery/tiles/desks/stock') {
+        if (stockShouldFail) return { ok: false, status: 503 };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            { name: 'gw-suite', title: 'Groundwire Suite', synced: false, setup: 'offer' },
+            { name: 'calendar', title: 'Calendar', synced: false, setup: 'boot' },
+          ],
+        };
+      }
+      if (url === '/grubbery/tiles/desks/sync') {
+        return { ok: true, status: 200, text: async () => 'syncing' };
+      }
+      if (url === '/grubbery/tiles/desks/sync-defaults') {
+        return { ok: false, status: 500, text: async () => 'bulk failed' };
+      }
+      return null;
+    },
+  });
+
+  sandbox.openAdd('ships');
+  await flush();
+
+  // Start installing gw-suite only: Install all remains enabled because calendar is not pending
+  const btn = byId['stock-list'].querySelector('button[data-name="gw-suite"]');
+  sandbox.syncOne(btn);
+  await flush();
+  assert.match(byId['stock-list'].innerHTML, /onclick="syncDefaults\(this\)"[^>]*>Install all</);
+
+  // Failed syncDefaults removes only newly added calendar, preserving gw-suite pending state
+  const allBtn = byId['stock-list'].querySelector('.stock-foot button');
+  sandbox.syncDefaults(allBtn);
+  await flush();
+  assert.equal(vm.runInContext('isStockPending("gw-suite")', sandbox), true);
+  assert.equal(vm.runInContext('isStockPending("calendar")', sandbox), false);
+
+  // Transient error during quiet poll reschedules without wiping the rendered list
+  stockShouldFail = true;
+  sandbox.loadStock({ quiet: true });
+  await flush();
+  assert.match(byId['stock-list'].innerHTML, /Groundwire Suite/);
+  assert.ok(timers.some((t) => !t.cleared && t.ms === 3000));
+
+  // Exhausting poll budget clears stuck Installing… state back to retryable Install
+  stockShouldFail = false;
+  vm.runInContext('stockPollLeft = 0; scheduleStockPoll();', sandbox);
+  await flush();
+  assert.equal(vm.runInContext('isStockPending("gw-suite")', sandbox), false);
+  assert.match(byId['stock-list'].innerHTML, /data-name="gw-suite"[^>]*>Install</);
+
+  // Switching away from Recommended prevents polling from restarting
+  vm.runInContext('stockSyncPending["gw-suite"] = Date.now(); stockPollLeft = 5;', sandbox);
+  sandbox.subTab('ship');
+  await flush();
+  const pendingAfterLeave = timers.filter((t) => !t.cleared && t.ms === 3000);
+  assert.equal(pendingAfterLeave.length, 0);
+});
+
+test('Advanced tab keeps sections collapsed by default, lazily loads forge on expand, supports IME guard and keyboard tab nav', async () => {
+  const { sandbox, document, byId, calls } = makeInstallerHarness({
     fetchImpl: async (url) => {
       if (url === '/grubbery/tiles/desks/forge-repos') {
         return {
@@ -560,13 +650,19 @@ test('Advanced tab lazily loads forge repos and supports legacy forge/source sub
     },
   });
 
-  // Switch directly to Advanced
+  // Switch directly to Advanced: collapsed by default so forge-repos is not eagerly fetched
   sandbox.subTab('advanced');
   await flush();
 
   assert.equal(byId['sub-advanced'].style.display, '');
   assert.equal(byId['sub-stock'].style.display, 'none');
   assert.equal(byId['sub-ship'].style.display, 'none');
+  assert.equal(calls.some((c) => c.url === '/grubbery/tiles/desks/forge-repos'), false);
+
+  // Expanding From your forge triggers lazy forge-repos fetch
+  byId['adv-forge'].open = true;
+  byId['adv-forge'].dispatch('toggle');
+  await flush();
   assert.ok(calls.some((c) => c.url === '/grubbery/tiles/desks/forge-repos'));
   assert.match(byId['forge-list'].innerHTML, /my-app/);
 
@@ -577,12 +673,29 @@ test('Advanced tab lazily loads forge repos and supports legacy forge/source sub
   assert.equal(byId['adv-source'].open, true);
   assert.equal(byId['src-name'].focused, true);
 
-  // Manual source form still opens the install confirmation screen
+  // IME composing Enter on #src-code does NOT submit installFromForm
   byId['src-name'].value = 'custom';
   byId['src-code'].value = '~zod/apps/shell/desks/custom.desk/desk/code';
-  sandbox.installFromForm();
+  byId['src-code'].dispatch('keydown', { key: 'Enter', isComposing: true });
+  await flush();
+  assert.equal(calls.some((c) => c.url === '/grubbery/tiles/desks/taken'), false);
+
+  // Normal Enter opens the install confirmation screen
+  byId['src-code'].dispatch('keydown', { key: 'Enter', isComposing: false });
   await flush();
   assert.ok(calls.some((c) => c.url === '/grubbery/tiles/desks/taken'));
   assert.ok(byId['get-panel'].classList.contains('inst'));
   assert.equal(byId['get-title'].textContent, 'Install custom');
+
+  // ArrowRight keyboard navigation on #sub-tabs advances from Recommended to From a ship
+  sandbox.instBack();
+  sandbox.subTab('stock');
+  const stockTab = byId['sub-tabs'].querySelector('[data-sub="stock"]');
+  const shipTab = byId['sub-tabs'].querySelector('[data-sub="ship"]');
+  stockTab.focus();
+  byId['sub-tabs'].dispatch('keydown', { key: 'ArrowRight', preventDefault() {} });
+  assert.equal(document.activeElement, shipTab);
+  assert.equal(shipTab.getAttribute('aria-selected'), 'true');
+  assert.equal(shipTab.getAttribute('tabindex'), '0');
+  assert.equal(stockTab.getAttribute('tabindex'), '-1');
 });

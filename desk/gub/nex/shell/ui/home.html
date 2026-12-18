@@ -111,24 +111,24 @@
           <button id="get-back" class="hdr-btn" type="button" onclick="instBack()">back</button>
           <span id="get-title">Install</span>
           <div id="add-tabs" role="tablist" aria-label="App manager">
-            <button class="dtab" type="button" role="tab" data-tab="ships" onclick="addTab('ships')">Install</button>
-            <button class="dtab" type="button" role="tab" data-tab="mine" onclick="addTab('mine')">Installed</button>
+            <button id="tab-ships" class="dtab" type="button" role="tab" aria-controls="ships-view" aria-selected="true" tabindex="0" data-tab="ships" onclick="addTab('ships')">Install</button>
+            <button id="tab-mine" class="dtab" type="button" role="tab" aria-controls="mine-view" aria-selected="false" tabindex="-1" data-tab="mine" onclick="addTab('mine')">Installed</button>
           </div>
           <button class="hdr-btn" type="button" onclick="closeGetNow()">close</button>
         </div>
         <div id="get-slider">
           <div class="get-screen">
-            <div id="ships-view" class="add-view">
+            <div id="ships-view" class="add-view" role="tabpanel" aria-labelledby="tab-ships">
               <div id="sub-tabs" role="tablist" aria-label="Install sources">
-                <button class="stab" type="button" role="tab" data-sub="stock" onclick="subTab('stock')">Recommended</button>
-                <button class="stab" type="button" role="tab" data-sub="ship" onclick="subTab('ship')">From a ship</button>
-                <button class="stab stab-adv" type="button" role="tab" data-sub="advanced" onclick="subTab('advanced')">Advanced</button>
+                <button id="stab-stock" class="stab" type="button" role="tab" aria-controls="sub-stock" aria-selected="true" tabindex="0" data-sub="stock" onclick="subTab('stock')">Recommended</button>
+                <button id="stab-ship" class="stab" type="button" role="tab" aria-controls="sub-ship" aria-selected="false" tabindex="-1" data-sub="ship" onclick="subTab('ship')">From a ship</button>
+                <button id="stab-advanced" class="stab stab-adv" type="button" role="tab" aria-controls="sub-advanced" aria-selected="false" tabindex="-1" data-sub="advanced" onclick="subTab('advanced')">Advanced</button>
               </div>
-              <div id="sub-stock" class="sub-view">
-                <div id="stock-intro" class="stock-sub">Curated apps ready to install on your ship.</div>
+              <div id="sub-stock" class="sub-view" role="tabpanel" aria-labelledby="stab-stock">
+                <div id="stock-intro" class="stock-sub" aria-live="polite">Curated apps ready to install on your ship.</div>
                 <div id="stock-list"></div>
               </div>
-              <div id="sub-ship" class="sub-view">
+              <div id="sub-ship" class="sub-view" role="tabpanel" aria-labelledby="stab-ship">
                 <div id="get-search">
                   <input id="peer-ship" type="text" placeholder="search ~ship" autocomplete="off">
                   <button class="hdr-btn" type="button" onclick="peerAdd()">search</button>
@@ -136,17 +136,17 @@
                 </div>
                 <div id="peer-lists"></div>
               </div>
-              <div id="sub-advanced" class="sub-view">
+              <div id="sub-advanced" class="sub-view" role="tabpanel" aria-labelledby="stab-advanced">
                 <div class="stock-sub">Developer and manual installation options.</div>
                 <div class="adv-wrap">
-                  <details id="adv-forge" class="adv-section" open>
+                  <details id="adv-forge" class="adv-section">
                     <summary class="adv-summary">From your forge</summary>
                     <div class="adv-body">
                       <div class="stock-sub">Repos in your local git forge whose checkout has a /code directory.</div>
                       <div id="forge-list"></div>
                     </div>
                   </details>
-                  <details id="adv-source" class="adv-section" open>
+                  <details id="adv-source" class="adv-section">
                     <summary class="adv-summary">From source</summary>
                     <div class="adv-body">
                       <div class="stock-sub">Any directory a desk can follow: ~ship/path, @forge/repos/…/data/tree/code, /code/dek/…, or another path on this ship.</div>
@@ -160,7 +160,7 @@
                 </div>
               </div>
             </div>
-            <div id="mine-view" class="add-view">
+            <div id="mine-view" class="add-view" role="tabpanel" aria-labelledby="tab-mine">
               <div id="desks-list"></div>
               <div id="pub-sheet" style="display:none">
                 <div id="pub-head">

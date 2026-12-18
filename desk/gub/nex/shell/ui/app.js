@@ -4335,6 +4335,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   // Advanced (From your forge + From source), plus Installed and a footer
   // for pinning a custom link
   var stockLoadSeq = 0;
+  var STOCK_PENDING_TTL_MS = 60000;
+  var STOCK_POLL_MS = 3000;
+  var STOCK_POLL_BUDGET = 20;
   var stockSyncPending = Object.create(null);
   var stockPollTimer = null;
   var stockPollLeft = 0;
@@ -4427,21 +4430,62 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       ref: (it && it.ref) || ''
     };
   }
+  function pruneStockPending() {
+    var now = Date.now();
+    var removed = false;
+    var keys = Object.keys(stockSyncPending);
+    for (var i = 0; i < keys.length; i++) {
+      var ts = stockSyncPending[keys[i]];
+      if (!ts || (now - ts) >= STOCK_PENDING_TTL_MS) {
+        delete stockSyncPending[keys[i]];
+        removed = true;
+      }
+    }
+    return removed;
+  }
+  function isStockPending(name) {
+    if (!name || !stockSyncPending[name]) return false;
+    if ((Date.now() - stockSyncPending[name]) >= STOCK_PENDING_TTL_MS) {
+      delete stockSyncPending[name];
+      return false;
+    }
+    return true;
+  }
+  function hasStockPending() {
+    pruneStockPending();
+    return Object.keys(stockSyncPending).length > 0;
+  }
+  function isStockTabVisible() {
+    var bd = document.getElementById('get-backdrop');
+    if (!bd || !bd.classList.contains('open')) return false;
+    var sv = document.getElementById('ships-view');
+    if (sv && sv.style.display === 'none') return false;
+    var st = document.getElementById('sub-stock');
+    if (!st || st.style.display === 'none') return false;
+    return true;
+  }
   function clearStockPoll() {
     if (stockPollTimer) { clearTimeout(stockPollTimer); stockPollTimer = null; }
     stockPollLeft = 0;
   }
   function scheduleStockPoll() {
-    if (stockPollTimer) clearTimeout(stockPollTimer);
-    var open = document.getElementById('get-backdrop');
-    if (!open || !open.classList.contains('open')) { clearStockPoll(); return; }
-    if (stockPollLeft <= 0 || !Object.keys(stockSyncPending).length) { clearStockPoll(); return; }
+    if (stockPollTimer) { clearTimeout(stockPollTimer); stockPollTimer = null; }
+    if (!isStockTabVisible()) { clearStockPoll(); return; }
+    if (!hasStockPending()) { clearStockPoll(); return; }
+    if (stockPollLeft <= 0) {
+      // Poll budget exhausted: clear stuck pending flags and repaint so retry works
+      stockSyncPending = Object.create(null);
+      clearStockPoll();
+      loadStock({ quiet: true });
+      return;
+    }
     stockPollLeft--;
     stockPollTimer = setTimeout(function() {
       stockPollTimer = null;
+      if (!isStockTabVisible()) { clearStockPoll(); return; }
       loadStock({ quiet: true });
       loadTiles();
-    }, 1500);
+    }, STOCK_POLL_MS);
   }
   function openAdd(which, sub) {
     instBack();
@@ -4454,6 +4498,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var active = tabs[i].getAttribute('data-tab') === which;
       tabs[i].classList.toggle('active', active);
       tabs[i].setAttribute('aria-selected', active ? 'true' : 'false');
+      tabs[i].setAttribute('tabindex', active ? '0' : '-1');
     }
     var views = document.querySelectorAll('.add-view');
     for (var j = 0; j < views.length; j++) {
@@ -4478,6 +4523,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var active = tabs[i].getAttribute('data-sub') === target;
       tabs[i].classList.toggle('active', active);
       tabs[i].setAttribute('aria-selected', active ? 'true' : 'false');
+      tabs[i].setAttribute('tabindex', active ? '0' : '-1');
     }
     var views = document.querySelectorAll('.sub-view');
     for (var j = 0; j < views.length; j++) {
@@ -4491,18 +4537,39 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var peerEl = document.getElementById('peer-ship');
       if (peerEl && peerEl.focus) peerEl.focus();
     } else if (target === 'stock') {
+      if (hasStockPending() && stockPollLeft <= 0) stockPollLeft = STOCK_POLL_BUDGET;
       loadStock();
     } else if (target === 'advanced') {
       var advForge = document.getElementById('adv-forge');
       var advSource = document.getElementById('adv-source');
       if (which === 'forge' && advForge) advForge.open = true;
       if (which === 'source' && advSource) advSource.open = true;
-      loadForgeRepos();
+      if (advForge && advForge.open) loadForgeRepos();
       if (which === 'source') {
         var srcEl = document.getElementById('src-name');
         if (srcEl && srcEl.focus) srcEl.focus();
       }
     }
+  }
+  function wireTablistKeys(containerId, selector, onPick) {
+    var list = document.getElementById(containerId);
+    if (!list || !list.addEventListener) return;
+    list.addEventListener('keydown', function(e) {
+      var k = e.key;
+      if (k !== 'ArrowLeft' && k !== 'ArrowRight' && k !== 'Home' && k !== 'End') return;
+      var btns = Array.prototype.slice.call(list.querySelectorAll(selector));
+      if (!btns.length) return;
+      var idx = btns.indexOf(document.activeElement);
+      if (idx < 0) return;
+      e.preventDefault();
+      var next = idx;
+      if (k === 'ArrowRight') next = (idx + 1) % btns.length;
+      else if (k === 'ArrowLeft') next = (idx - 1 + btns.length) % btns.length;
+      else if (k === 'Home') next = 0;
+      else if (k === 'End') next = btns.length - 1;
+      onPick(btns[next]);
+      if (btns[next].focus) btns[next].focus();
+    });
   }
   // a button the user just clicked can vanish under a re-render (Get,
   // remove, publishing); the browser then scrolls the overflow-hidden
@@ -4520,7 +4587,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     document.getElementById('get-backdrop').classList.remove('open');
   }
   function renderStockRow(it) {
-    var pending = !it.synced && !!stockSyncPending[it.name];
+    var pending = !it.synced && isStockPending(it.name);
     var row = document.createElement('div');
     row.className = 'papp stock-card' + (it.synced ? ' is-installed' : '');
     var badges = '';
@@ -4532,7 +4599,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         ? '<a class="papp-get stock-open" href="' + escP(it.href) + '">Open</a>'
         : '<button class="papp-get" type="button" disabled>Installed</button>';
     } else if (pending) {
-      action = '<button class="papp-get" type="button" data-name="' + escP(it.name) + '" disabled>Installing…</button>';
+      action = '<button class="papp-get" type="button" data-name="' + escP(it.name) + '" aria-busy="true" disabled>Installing…</button>';
     } else {
       action = '<button class="papp-get" type="button" data-name="' + escP(it.name) + '" onclick="syncOne(this)">Install</button>';
     }
@@ -4540,7 +4607,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       '<div class="stock-icon" style="background:' + escP(it.color) + '">' + it.icon + '</div>' +
       '<div class="papp-body">' +
         '<div class="papp-title">' + escP(it.title) + badges + '</div>' +
-        '<div class="papp-sub stock-desc">' + escP(it.info) + '</div>' +
+        '<div class="papp-sub stock-desc" title="' + escP(it.info) + '">' + escP(it.info) + '</div>' +
       '</div>' +
       action;
     return row;
@@ -4561,6 +4628,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       })
       .then(function(raw) {
         if (seq !== stockLoadSeq) return;
+        pruneStockPending();
         var items = (Array.isArray(raw) ? raw : []).map(enrichStockItem);
         items.forEach(function(it) {
           if (it.synced && stockSyncPending[it.name]) delete stockSyncPending[it.name];
@@ -4595,9 +4663,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         if (avail.length > 1) {
           var foot = document.createElement('div');
           foot.className = 'stock-foot';
-          var anyPending = avail.some(function(it) { return !!stockSyncPending[it.name]; });
+          var allPending = avail.every(function(it) { return isStockPending(it.name); });
           foot.innerHTML = '<button class="hdr-btn primary" type="button" onclick="syncDefaults(this)"' +
-            (anyPending ? ' disabled>Installing…</button>' : '>Install all</button>');
+            (allPending ? ' aria-busy="true" disabled>Installing…</button>' : '>Install all</button>');
           box.appendChild(foot);
         }
         if (installed.length) {
@@ -4607,12 +4675,18 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           box.appendChild(ih);
           installed.forEach(function(it) { box.appendChild(renderStockRow(it)); });
         }
-        if (Object.keys(stockSyncPending).length && stockPollLeft > 0) {
+        if (hasStockPending() && isStockTabVisible()) {
           scheduleStockPoll();
+        } else {
+          clearStockPoll();
         }
       })
       .catch(function(e) {
         if (seq !== stockLoadSeq) return;
+        if (quiet && hasStockPending() && isStockTabVisible()) {
+          scheduleStockPoll();
+          return;
+        }
         box.innerHTML = '<div class="papp-none">failed to load recommended apps: ' + escP(String((e && e.message) || e)) + '</div>';
       });
   }
@@ -4752,8 +4826,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var name = btn.getAttribute('data-name');
     if (!name) return;
     var orig = btn.textContent;
-    stockSyncPending[name] = true;
-    btn.disabled = true; btn.textContent = 'Installing…';
+    stockSyncPending[name] = Date.now();
+    btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = 'Installing…';
     fetch('/grubbery/tiles/desks/sync', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ name: name })
@@ -4764,23 +4838,27 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             throw new Error((t && t.trim()) || ('HTTP ' + r.status));
           });
         }
-        stockPollLeft = 5;
+        stockPollLeft = STOCK_POLL_BUDGET;
         loadStock({ quiet: true });
         loadTiles();
-        scheduleStockPoll();
       })
       .catch(function(e) {
         delete stockSyncPending[name];
         dialog('install failed: ' + String((e && e.message) || e), { notice: true });
-        btn.disabled = false; btn.textContent = orig;
+        btn.disabled = false; btn.removeAttribute('aria-busy'); btn.textContent = orig;
       });
   }
   function syncDefaults(btn) {
-    if (btn) { btn.disabled = true; btn.textContent = 'Installing…'; }
+    if (btn) { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = 'Installing…'; }
+    var added = [];
+    var now = Date.now();
     var rows = document.querySelectorAll('#stock-list button[data-name]');
     for (var i = 0; i < rows.length; i++) {
       var n = rows[i].getAttribute('data-name');
-      if (n) stockSyncPending[n] = true;
+      if (n && !isStockPending(n)) {
+        stockSyncPending[n] = now;
+        added.push(n);
+      }
     }
     fetch('/grubbery/tiles/desks/sync-defaults', {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}'
@@ -4791,15 +4869,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             throw new Error((t && t.trim()) || ('HTTP ' + r.status));
           });
         }
-        stockPollLeft = 5;
+        stockPollLeft = STOCK_POLL_BUDGET;
         loadStock({ quiet: true });
         loadTiles();
-        scheduleStockPoll();
       })
       .catch(function(e) {
-        stockSyncPending = Object.create(null);
+        for (var j = 0; j < added.length; j++) delete stockSyncPending[added[j]];
         dialog('install failed: ' + String((e && e.message) || e), { notice: true });
-        if (btn) { btn.disabled = false; btn.textContent = 'Install all'; }
+        if (btn) { btn.disabled = false; btn.removeAttribute('aria-busy'); btn.textContent = 'Install all'; }
         loadStock({ quiet: true });
       });
   }
@@ -4831,8 +4908,15 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       .then(function(repos) {
         if (seq !== forgeLoadSeq) return;
         box.innerHTML = '';
-        var p = document.getElementById('get-panel');
-        if (p) p.scrollLeft = 0;
+        // Preserve focus if the user is typing in the sibling From source form
+        var active = document.activeElement;
+        var inSrc = active && (active.id === 'src-name' || active.id === 'src-code');
+        if (inSrc) {
+          var p = document.getElementById('get-panel');
+          if (p) p.scrollLeft = 0;
+        } else {
+          settlePanel();
+        }
         var list = Array.isArray(repos) ? repos : [];
         if (!list.length) { box.innerHTML = '<div class="papp-none">no repos in your forge yet.</div>'; return; }
         list.forEach(function(rp) {
@@ -5115,7 +5199,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var peerInp = document.getElementById('peer-ship');
   if (peerInp && peerInp.addEventListener) {
     peerInp.addEventListener('keydown', function(e) {
-      if (e.key === 'Enter') { hideSuggest(); peerAdd(); }
+      if (e.key === 'Enter' && !e.isComposing) { hideSuggest(); peerAdd(); }
       if (e.key === 'Escape') hideSuggest();
     });
     peerInp.addEventListener('input', renderSuggest);
@@ -5126,7 +5210,15 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var el = document.getElementById(id);
     if (el && el.addEventListener) {
       el.addEventListener('keydown', function(e) {
-        if (e.key === 'Enter') installFromForm();
+        if (e.key === 'Enter' && !e.isComposing) installFromForm();
       });
     }
   });
+  var advForgeEl = document.getElementById('adv-forge');
+  if (advForgeEl && advForgeEl.addEventListener) {
+    advForgeEl.addEventListener('toggle', function() {
+      if (advForgeEl.open) loadForgeRepos();
+    });
+  }
+  wireTablistKeys('add-tabs', '.dtab', function(b) { addTab(b.getAttribute('data-tab')); });
+  wireTablistKeys('sub-tabs', '.stab', function(b) { subTab(b.getAttribute('data-sub')); });

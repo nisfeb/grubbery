@@ -1674,7 +1674,7 @@
   .stock-group-label:first-child { padding-top: 6px; }
   .stock-icon { width: 40px; height: 40px; border-radius: 10px; display: flex; align-items: center; justify-content: center; color: #fff; flex-shrink: 0; }
   .stock-cat { display: inline-block; font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 999px; margin-left: 8px; vertical-align: middle; background: var(--surface-muted); color: var(--text-secondary); }
-  .stock-desc { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.4; }
+  .stock-desc { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.4; }
   .stock-card.is-installed .stock-icon { opacity: 0.9; }
   .stock-open { background: var(--surface-muted); color: var(--text-secondary); }
   .stock-open:hover { background: var(--border-strong); color: var(--text); }
