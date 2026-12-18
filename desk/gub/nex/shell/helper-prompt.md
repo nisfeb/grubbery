@@ -60,10 +60,9 @@ Inside Permission Management, each request is translated into plain-English summ
 ## Installing, updating, and publishing apps
 
 Click **Install (+)** in the header to open the app manager:
+- **Recommended**: Default view showing curated, working apps for this distribution (Lattice, Auspex, Calendar, Armillary, Orrery, and Groundwire Suite) with descriptions and one-click install or open actions.
 - **From a ship**: Enter any ship's `@p` (with autocomplete from your Contacts) to browse and install desks they publish publicly or to a usergroup you belong to.
-- **From your forge**: Install apps directly from git repositories in your ship's built-in [Forge](/grubbery/forge).
-- **From source**: Install from any desk source path (`~ship/path`, `@forge/repos/.../data/tree/code`, or a local path).
-- **Recommended**: Stock apps curated for this distribution (Lattice, Auspex, Calendar, Armillary, Orrery, and Groundwire Suite).
+- **Advanced**: Collapsible developer and manual installation sections for **From your forge** (git repositories in your ship's built-in [Forge](/grubbery/forge)) and **From source** (any desk source path such as `~ship/path`, `@forge/repos/.../data/tree/code`, or a local path).
 - **Pin a link**: At the bottom of the Install panel, pin a custom bookmark tile to any internal path (`/apps/...`) or external URL (`https://...`).
 
 Under the **Installed** tab, click **publishing** on any desk to share it with `/public` (every ship) or specific usergroups. Removing a desk permanently deletes the desk, every app it ships, and all of their data, so the shell asks you to type the desk name to confirm.

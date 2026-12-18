@@ -59,6 +59,7 @@
 /<  tile-cat       /lib/shell/tiles.hoon
 /<  uninstall      /lib/shell/uninstall.hoon
 /<  dist-lib       /lib/shell/distributor.hoon
+/<  catalog        /lib/shell/catalog.hoon
 ::  docket: parse a classic desk's desk.docket-0 into a launcher tile,
 ::  read straight from clay (no %docket agent).
 /<  dock           /lib/docket.hoon
@@ -1869,48 +1870,10 @@
 ::           github and relay publishers can serve shared apps downstream
 ::    %clay  the tree's <dir> IS a Clay desk: deploying commits it into
 ::           the named desk, the way a Unix |commit does (the kernel)
-+$  deploy-spec
-  $%  [%desk ~]
-      [%published ~]
-      [%clay desk=@tas dir=@t]
-  ==
-::  how a stock entry comes to be on a ship.
-::
-::    %boot   the shell sets it up when the ship boots, and the apps it
-::            brings are granted what they ask: installing the ship was the
-::            decision. The grants are ordinary grants, shown on the permits
-::            page and narrowed or dropped there like any other.
-::    %offer  listed under Recommended. Installed when the user asks, and
-::            its apps ask for their permissions like any other install.
-::
-+$  setup  ?(%boot %offer)
-+$  stock-entry
-  $%  [%github name=@t title=@t repo=@t ref=@t deploy=deploy-spec =setup]
-  ==
-++  default-repos
-  ^-  (list stock-entry)
-  ::  every entry is a github repo the forge mirrors. The forge itself is
-  ::  not one: it is a nexus of this shell at /apps/shell/forge. These
-  ::  entries are housed in it and find it by name.
-  ::
-  ::  the kernel is not an entry: a ship takes %grubbery from the
-  ::  distributor, and a mirror committing into that desk would lay
-  ::  another kernel over it (+drop-kernel-mirror)
-  :~  (published 'lattice' 'Lattice' 'nisfeb/lattice' 'main')
-      (published 'auspex' 'Auspex' 'nisfeb/auspex' 'master')
-      (published 'calendar' 'Calendar' 'nisfeb/calendar' 'main')
-      (published 'armillary' 'Armillary' 'nisfeb/armillary' 'main')
-      (published 'orrery' 'Orrery' 'nisfeb/orrery' 'main')
-      [%github 'gw-suite' 'Groundwire Suite' 'gwbtc/gw-suite' 'main' [%desk ~] %offer]
-  ==
-::  deploy-json: the deploy spec as the repo's config.json carries it
-::  (and the forge copies into the repo clanker's config for repo_deploy)
-::  +published: an app this distribution publishes and boots with
-::
-++  published
-  |=  [name=@t title=@t repo=@t ref=@t]
-  ^-  stock-entry
-  [%github name title repo ref [%published ~] %boot]
++$  deploy-spec  deploy-spec:catalog
++$  setup        setup:catalog
++$  stock-entry  stock-entry:catalog
+++  default-repos  default-repos:catalog
 ::  +distributor: the origin ship that publishes this distribution's apps
 ::  from GitHub (and fallback when a follower has no remote %grubbery
 ::  Kiln source and no existing remote desk source).
@@ -1943,15 +1906,9 @@
   ;<  got=(unit (unit @t))  bind:m
     ((with-timeout:io ,(unit @t)) /relay-probe ~s10 (try-version base))
   (pure:m ?=([~ ~ *] got))
-++  deploy-json
-  |=  d=deploy-spec
-  ^-  json
-  ?-  -.d
-    ?(%desk %published)  (pairs:enjs:format ~[['kind' s+'version'] ['file' s+'code/version.json']])
-    %clay  (pairs:enjs:format ~[['kind' s+'clay'] ['desk' s+desk.d] ['dir' s+dir.d]])
-  ==
+++  deploy-json  deploy-json:catalog
 ::  stock-name: an entry's name.
-++  stock-name  |=(e=stock-entry name.e)
+++  stock-name  stock-name:catalog
 ::  repo-config: the config.json a git_repo instance is seeded with.
 ::
 ++  repo-config
@@ -2149,14 +2106,7 @@
   $(todo t.todo)
 ::  find-stock: the default-repos entry whose name matches, if any.
 ::
-++  find-stock
-  |=  nom=@t
-  ^-  (unit stock-entry)
-  =/  todo=(list stock-entry)  default-repos
-  |-  ^-  (unit stock-entry)
-  ?~  todo  ~
-  ?:  =(nom (stock-name i.todo))  `i.todo
-  $(todo t.todo)
+++  find-stock  find-stock:catalog
 ::  sync-stock: run ensure-pairing over the stock list. Boot takes the
 ::  %boot entries only; Install all on the Recommended tab takes every
 ::  entry.
@@ -2467,7 +2417,7 @@
   ::  a |commit does, and never becomes a desk at all. Listing it on a
   ::  tab whose verb is "install" offered something that does not exist.
   ::  Its repo mirror is the forge's business, not the desk installer's.
-  ?.  ?=(?(%desk %published) -.deploy.i.todo)  $(todo t.todo)
+  ?.  (is-installable:catalog i.todo)  $(todo t.todo)
   =/  name=@t  (stock-name i.todo)
   =/  desk-dir=path  /apps/shell/desks/[(cat 3 `@ta`name '.desk')]
   ;<  has-desk=?  bind:m  (peek-exists:io [%& %| desk-dir])
@@ -2481,14 +2431,7 @@
         ?=([%o *] u.src)
         ?=([~ %s *] (~(get by p.u.src) 'code'))
     ==
-  =/  fields=(list [@t json])
-    :~  ['name' s+name]  ['title' s+title.i.todo]
-        ['kind' s+?:(?=(%published -.deploy.i.todo) 'published' 'github')]
-        ['repo' s+repo.i.todo]  ['ref' s+ref.i.todo]  ['synced' b+synced]
-        ['setup' s+setup.i.todo]
-        ['deploy' (deploy-json deploy.i.todo)]
-    ==
-  $(todo t.todo, acc [(pairs:enjs:format fields) acc])
+  $(todo t.todo, acc [(stock-item-json:catalog i.todo synced) acc])
 ::  === peer-desk storefront (folded in from the retired /desks nexus) ===
 ::  +gather-peers: every mirrored peer directory, each published desk
 ::  enriched with tile metadata, icon, and version read through the peer's
@@ -4355,16 +4298,7 @@
 ::  Compared as text: the app is a cord here and the prefix is built as
 ::  one.
 ::
-++  under-boot-entry
-  |=  app=@t
-  ^-  ?
-  %+  lien  default-repos
-  |=  e=stock-entry
-  ^-  ?
-  ?.  =(%boot setup.e)  %.n
-  =/  pre=@t
-    (crip "/apps/shell/desks/{(trip (stock-name e))}.desk/desk/data/")
-  =(pre (end [3 (met 3 pre)] app))
+++  under-boot-entry  under-boot-entry:catalog
 ::  +read-app-weirs: scan /apps for each app's weir.json — its complete
 ::  declared permission ask ({poke, peek, make} lists of target roads,
 ::  some `@alias` refs). Returns one json per app {app, path, poke,
