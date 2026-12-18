@@ -1,6 +1,6 @@
 # Grubbery Trinity Top Bar
 
-Grubbery serves a shared, Shadow DOM-isolated navigation bar component so every in-ship app (starting with Lattice and Calendar) can mount the exact same Google Suite-inspired upper-right navigation chrome without duplicating CSS or backend wiring.
+Grubbery serves a shared, Shadow DOM-isolated navigation bar component so in-ship apps (such as Lattice and Calendar) can mount the exact same Google Suite-inspired upper-right navigation chrome without duplicating CSS or backend wiring.
 
 ## Served Artifacts
 
@@ -54,5 +54,10 @@ Use `<grubbery-topbar>` when the app wants Grubbery to render the entire top chr
 - `mode`: `"bar"` (default on `<grubbery-topbar>`) or `"controls"` (default on `<grubbery-trinity>`).
 - `sticky`: Sticks the full bar to the top of the viewport.
 - `theme`: Optional `"light"` or `"dark"` override. By default, the bar follows `html[data-theme]`, `localStorage['grubbery-theme']`, and `/apps/grubbery/launcher.json`.
+- `no-document-theme`: Boolean. Prevents the component from toggling `data-theme` on the host document's `<html>` element (useful for light-only or custom-themed host pages).
 - `trinity-theme-change`: Fired on theme toggle with `detail: { theme }`. Host apps can listen to update app-specific styles immediately.
 - `trinity-ai-open`, `trinity-settings`, `trinity-profile`, `trinity-inbox`, `trinity-install`: Cancelable events fired before fallback navigation or standalone modal opening so host apps can wire custom handlers.
+
+## Layout Note
+
+Avoid placing CSS `transform`, `filter`, `backdrop-filter`, or `contain: layout` on ancestors directly wrapping `<grubbery-topbar>` or `<grubbery-trinity>`, so the fixed-position Matrix and Profile popovers anchor accurately to the viewport.

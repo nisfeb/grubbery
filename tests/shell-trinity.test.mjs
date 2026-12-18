@@ -343,16 +343,19 @@ test('trinity-bar.js compiles cleanly and shell.hoon serves trinity-bar.{js,css}
   assert.match(shellHoon, /\?=\(\[%'trinity-bar\.js' ~\] suffix\)/);
   assert.match(shellHoon, /\?=\(\[%'trinity-bar\.css' ~\] suffix\)/);
 
-  // seed-tile-kinds includes long-tail utilities Hawk, Terminal, Obelisk
-  assert.match(shellHoon, /'hawk'/);
-  assert.match(shellHoon, /'terminal'/);
-  assert.match(shellHoon, /'webterm'/);
-  assert.match(shellHoon, /'obelisk'/);
+  // seed-tile-kinds block specifically includes long-tail utilities Hawk, Terminal, Obelisk
+  const seedBlock = shellHoon.match(/\+\+\s+seed-tile-kinds[\s\S]*?\|=\(n=@t \[n s\+'utility'\]\)/);
+  assert.ok(seedBlock, 'seed-tile-kinds arm found in shell.hoon');
+  assert.match(seedBlock[0], /'hawk'/);
+  assert.match(seedBlock[0], /'terminal'/);
+  assert.match(seedBlock[0], /'webterm'/);
+  assert.match(seedBlock[0], /'obelisk'/);
 
-  // home.html and permits.html both mount the shared Trinity component
+  // home.html and permits.html both mount the shared Trinity component (with fallback on Home)
   assert.match(homeHtml, /href="\/apps\/grubbery\/trinity-bar\.css"/);
   assert.match(homeHtml, /src="\/apps\/grubbery\/trinity-bar\.js"/);
   assert.match(homeHtml, /<grubbery-trinity\b[^>]*id="trinity-bar"/);
+  assert.match(homeHtml, /class="trinity-fallback"/);
   assert.match(homeHtml, /id="daily-actions"/);
   assert.match(homeHtml, /id="helper-title">Ask Jake</);
   assert.match(permitsHtml, /href="\/apps\/grubbery\/trinity-bar\.css"/);
@@ -363,6 +366,12 @@ test('trinity-bar.js compiles cleanly and shell.hoon serves trinity-bar.{js,css}
   assert.match(helperPrompt, /You are Jake/);
   assert.match(helperPrompt, /3x3 App Matrix/);
   assert.match(helperPrompt, /Daily Actions/);
+
+  // Prose/comment convention: no em-dashes in new Trinity files or docs
+  assert.doesNotMatch(trinityJs, /\u2014/);
+  assert.doesNotMatch(trinityCss, /\u2014/);
+  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'docs/trinity-topbar.md'), 'utf8'), /\u2014/);
+  assert.doesNotMatch(helperPrompt, /\u2014/);
 });
 
 test('Trinity pure helpers partition the 3x3 App Matrix, match active apps, sanitize URLs/markdown, and resolve daily actions', () => {
@@ -398,15 +407,33 @@ test('Trinity pure helpers partition the 3x3 App Matrix, match active apps, sani
   assert.equal(T.isActiveTile({ href: '/apps/grubbery' }, '/apps/grubbery'), true);
   assert.equal(T.isActiveTile({ href: '/apps/grubbery' }, '/apps/grubbery/permits'), false);
 
-  // URL and Markdown XSS hardening
+  // URL, patp, dollar-amount, and Markdown XSS hardening
   assert.equal(T.safeUrl('/apps/lattice'), true);
   assert.equal(T.safeUrl('https://urbit.org'), true);
   assert.equal(T.safeUrl('javascript:alert(1)'), false);
+  assert.equal(T.safeUrl('data:text/html,<svg onload=alert(1)>'), false);
   assert.equal(T.safeUrl('//evil.example/x'), false);
-  const md = T.renderMarkdown('Check [Permits](/apps/grubbery/permits) and [bad](javascript:alert(1)) & `<script>`');
+  assert.equal(T.safeUrl('/\\evil.example/x'), false);
+  assert.equal(T.safeUrl('\\\\evil.example/x'), false);
+  const md = T.renderMarkdown('Check [Permits](/apps/grubbery/permits), [bs](/\\evil.com) and [bad](javascript:alert(1)) & `<script>`');
   assert.match(md, /<a href="\/apps\/grubbery\/permits">Permits<\/a>/);
   assert.doesNotMatch(md, /javascript:/);
+  assert.doesNotMatch(md, /evil\.com/);
   assert.match(md, /<code>&lt;script&gt;<\/code>/);
+
+  assert.equal(T.isValidPatp('~zod'), true);
+  assert.equal(T.isValidPatp('~sampel-palnet'), true);
+  assert.equal(T.isValidPatp('~mister-botter-dozzod-nisfeb'), true);
+  assert.equal(T.isValidPatp('hello world'), false);
+  assert.equal(T.isValidPatp('~1234'), false);
+  assert.equal(T.isValidPatp(''), false);
+
+  assert.equal(T.parseDollarsToMicro('$5'), 5000000);
+  assert.equal(T.parseDollarsToMicro('12.50'), 12500000);
+  assert.equal(T.parseDollarsToMicro('5abc'), null);
+  assert.equal(T.parseDollarsToMicro('1e9'), null);
+  assert.equal(T.parseDollarsToMicro('99999'), null);
+  assert.equal(T.parseDollarsToMicro('-5'), null);
 
   // Daily Actions resolution: detects installed Chat + Dialer tiles and falls back cleanly
   const actsInstalled = T.resolveDailyActions([
@@ -475,15 +502,21 @@ test('<grubbery-topbar> renders the three-part Trinity controls, 3x3 App Matrix,
     }
   });
 
-  // Profile button reflects nickname initial & alert pip
+  // Profile button reflects nickname initial, alert pip, and dynamic aria-label
   assert.equal(bar.$('gtb-avatar-wrap').textContent, 'A');
   assert.equal(bar.$('gtb-profile-pip').classList.contains('show'), true);
   assert.equal(bar.$('gtb-profile-pip').classList.contains('warn'), true);
+  assert.match(bar.$('gtb-profile-btn').getAttribute('aria-label'), /1 permission pending, 2 unread/);
 
-  // Open 3x3 App Matrix -> shows Apps & Utilities grids, highlights active Calendar, marks Lattice pending
+  // Narrow viewport clamps 3x3 App Matrix left >= 10px instead of overflowing off-screen
+  env.sandbox.innerWidth = 360;
+  bar.$('gtb-matrix-btn').getBoundingClientRect = () => ({ top: 8, bottom: 44, left: 268, right: 304, width: 36, height: 36 });
   bar.$('gtb-matrix-btn').click();
   assert.equal(bar.$('gtb-matrix-pop').classList.contains('open'), true);
   assert.equal(bar.$('gtb-matrix-btn').getAttribute('aria-expanded'), 'true');
+  assert.ok(parseInt(bar.$('gtb-matrix-pop').style.left, 10) >= 10, 'matrix popover stays inside left viewport margin');
+  assert.ok(parseInt(bar.$('gtb-matrix-pop').style.width, 10) <= 340, 'matrix popover width fits 360px viewport');
+  env.sandbox.innerWidth = 1200;
   const cells = bar.$('gtb-matrix-body').querySelectorAll('.gtb-m-cell');
   assert.equal(cells.length, 5);
   assert.equal(cells[0].dataset.tile, 'lattice');
@@ -520,41 +553,58 @@ test('<grubbery-topbar> renders the three-part Trinity controls, 3x3 App Matrix,
   bar.$('gtb-p-ship').click();
   assert.deepEqual(env.clipboardWrites, ['~sampel-palnet']);
 
-  // Theme toggle updates document theme, localStorage, launcher POST, and emits trinity-theme-change
+  // Theme toggle updates document theme, private host attr, localStorage, launcher POST, and emits trinity-theme-change
   const themeEvents = [];
   bar.addEventListener('trinity-theme-change', (e) => themeEvents.push(e.detail.theme));
   bar.$('gtb-theme-dark').click();
   assert.equal(env.docEl.getAttribute('data-theme'), 'dark');
-  assert.equal(bar.getAttribute('data-theme'), 'dark');
+  assert.equal(bar.getAttribute('data-gtb-theme'), 'dark');
+  assert.equal(bar.getAttribute('data-theme'), null, 'host data-theme is not polluted');
   assert.equal(env.storage.get('grubbery-theme'), 'dark');
   assert.deepEqual(themeEvents, ['dark']);
   assert.ok(fetchCalls.some((c) => c.url === '/grubbery/tiles/launcher' && c.opts && JSON.parse(c.opts.body).theme === 'dark'));
 
-  // Standalone Ask Jake modal opens and answers a question when not intercepted
+  // Standalone Ask Jake modal opens, answers, and restores focus to input afterwards
   bar.$('gtb-ai-btn').click();
   assert.equal(bar.$('gtb-profile-pop').classList.contains('open'), false);
   assert.equal(bar.$('gtb-ai-back').classList.contains('open'), true);
   const starters = bar.$('gtb-ai-body').querySelectorAll('.gtb-starter');
   assert.ok(starters.length >= 3, 'welcome mode shows starter prompts');
+  bar.$('gtb-ai-input')._focused = false;
   starters[0].click();
   await new Promise((r) => setTimeout(r, 10));
   assert.ok(fetchCalls.some((c) => c.url === '/apps/grubbery/helper/ask'));
   assert.match(bar.$('gtb-ai-body').textContent, /Permissions/);
+  assert.equal(bar.$('gtb-ai-input')._focused, true, 'input focus restored after response');
 
   // Escape closes the open panel and restores state
   for (const fn of env.docListeners.keydown || []) fn({ key: 'Escape', preventDefault: () => {} });
   assert.equal(bar.$('gtb-ai-back').classList.contains('open'), false);
 
-  // <grubbery-trinity> defaults to mode="controls" and supports host interception
+  // <grubbery-trinity> defaults to mode="controls", respects no-document-theme, and supports host interception
+  env.docEl.removeAttribute('data-theme');
   const tri = env.document.createElement('grubbery-trinity');
   tri.setAttribute('no-auto-fetch', '');
+  tri.setAttribute('no-document-theme', '');
   tri.connectedCallback();
   assert.equal(tri.getAttribute('mode'), 'controls');
+  tri.setTheme('dark', false);
+  assert.equal(tri.getAttribute('data-gtb-theme'), 'dark');
+  assert.equal(env.docEl.getAttribute('data-theme'), null, 'no-document-theme leaves host <html> untouched');
   let intercepted = false;
   tri.addEventListener('trinity-ai-open', (e) => { intercepted = true; e.preventDefault(); });
   tri.$('gtb-ai-btn').click();
   assert.equal(intercepted, true);
   assert.equal(tri.$('gtb-ai-back').classList.contains('open'), false, 'preventDefault lets host app handle Ask Jake');
+
+  // Top-up failure closes pre-opened blank tab cleanly
+  const fakeTab = { closed: false, document: {}, close() { this.closed = true; }, location: { replace() {} } };
+  env.sandbox.open = () => fakeTab;
+  env.sandbox.fetch = () => Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: { message: 'boom' } }) });
+  bar._startTopup({ rail: 'stripe', amount: 5000000 }, '$5.00');
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(fakeTab.closed, true, 'failed checkout closes pre-opened blank tab');
+  assert.match(bar.$('gtb-tu-status').textContent, /boom/);
 
   bar.disconnectedCallback();
   tri.disconnectedCallback();
@@ -584,6 +634,8 @@ test('Home surface renders prominent Daily Actions, wires Trinity events, Quick 
       this.checked = false;
       this.disabled = false;
     }
+    get className() { return Array.from(this.classList.set).join(' '); }
+    set className(v) { this.classList.set = new Set(String(v || '').split(/\s+/).filter(Boolean)); }
     get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join('') : this._text; }
     set textContent(v) { this.children = []; this._text = String(v ?? ''); }
     get innerHTML() { return this._html || this.textContent; }
@@ -612,11 +664,13 @@ test('Home surface renders prominent Daily Actions, wires Trinity events, Quick 
     root.appendChild(n);
     return n;
   };
+  // Deliberately omit removed legacy header IDs (#bell, #bell-count, #add-btn, #theme-btn, #settings-btn)
+  // to verify app.js null-guards them cleanly.
   for (const id of [
     'tiles', 'tiles-top', 'loading-tile', 'hidden-btn', 'tile-tabs',
     'daily-actions', 'bento-section', 'bento-grid', 'bento-subtitle',
     'utilities-dock', 'utilities-strip', 'cmd-bar', 'cmd-input', 'cmd-ask', 'cmd-clear', 'cmd-results',
-    'bell', 'bell-count', 'bell-backdrop', 'bell-notes', 'bell-ack-all',
+    'bell-backdrop', 'bell-notes', 'bell-ack-all',
     'profile-backdrop', 'set-menu', 'set-window', 'set-back', 'set-title', 'pref-solo', 'prof-ship', 'prof-copied',
     'me-backdrop', 'me-form', 'me-facets', 'me-saved',
     'get-backdrop', 'get-panel', 'get-title', 'peer-ship', 'peer-suggest', 'peer-lists',
@@ -698,20 +752,32 @@ test('Home surface renders prominent Daily Actions, wires Trinity events, Quick 
   assert.equal(daily.children[1].href, '/apps/talk');
   assert.equal(daily.children[2].dataset.daily, 'dialer');
 
+  // Re-rendering with unchanged state preserves existing daily-action DOM nodes (no focus drop)
+  const aiCardBefore = daily.children[0];
+  vm.runInContext('renderDailyActions();', sandbox);
+  assert.equal(daily.children[0], aiCardBefore, 'identical daily actions state must not rebuild DOM nodes');
+
   // Clicking Ask Jake daily action opens #helper-backdrop in interactive welcome state
   daily.children[0].onclick();
   assert.equal(byId.get('helper-backdrop').classList.contains('open'), true);
   assert.match(byId.get('helper-body').textContent, /Ask Jake/);
   vm.runInContext('closeHelperNow();', sandbox);
 
-  // Clicking Quick Call daily action opens #dialer-backdrop and loads contacts
+  // Clicking Quick Call daily action opens #dialer-backdrop, validates @p, and awaits clipboard copy
   daily.children[2].onclick();
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(byId.get('dialer-backdrop').classList.contains('open'), true);
   assert.match(byId.get('dialer-contacts').textContent, /Zod/);
+  // Invalid @p is rejected without touching clipboard
+  byId.get('dialer-input').value = 'hello world';
+  vm.runInContext('submitQuickDial({ preventDefault: function(){} });', sandbox);
+  assert.equal(clipboardWrites.length, 0);
+  assert.equal(byId.get('dialer-status').classList.contains('bad'), true);
+  // Valid contact click awaits clipboard write and shows accurate copy confirmation
   byId.get('dialer-contacts').children[0].onclick();
+  await new Promise((r) => setTimeout(r, 15));
   assert.deepEqual(clipboardWrites, ['~zod']);
-  assert.match(byId.get('dialer-status').textContent, /Ready to call Zod/);
+  assert.match(byId.get('dialer-status').textContent, /Copied Zod \(~zod\) to clipboard/);
 
   // Escape closes Quick Call dialer
   for (const fn of docListeners.keydown || []) fn({ key: 'Escape', preventDefault: () => {} });

@@ -517,6 +517,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   // urls from notifications, tiles and desks are remote: http(s), mailto or relative only
   function safeUrl(u) {
     var s = String(u || '').replace(/[\u0000-\u0020]/g, '');
+    if (!s || s.slice(0, 2) === '//' || s.indexOf('\\') >= 0) return false;
     return !/^[a-z][a-z0-9+.\-]*:/i.test(s) || /^(https?|mailto):/i.test(s);
   }
   // widget feeds are fetched directly by the shell: same-origin paths only
@@ -953,14 +954,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var cmdQuery = '';
   var pendingWidgetRepaint = false;
 
-  function applyTheme(theme) {
+  function applyTheme(theme, skipBroadcast) {
     var dark = theme === 'dark';
     if (typeof document !== 'undefined' && document.documentElement) {
       if (dark) document.documentElement.setAttribute('data-theme', 'dark');
       else document.documentElement.removeAttribute('data-theme');
     }
     try { localStorage.setItem('grubbery-theme', dark ? 'dark' : 'light'); } catch (e) {}
-    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    if (!skipBroadcast && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
       try { window.dispatchEvent(new CustomEvent('grubbery-theme-sync', { detail: { theme: dark ? 'dark' : 'light' } })); } catch (e) {}
     }
   }
@@ -1523,6 +1524,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     ready: false, configured: false, funded: false, free: false,
     balance_micro: 0, balance_text: '', mode: 'none', vendor: '', model: ''
   };
+  var helperStatusLoaded = false;
   var helperTurns = [];
   var helperBusy = false;
   var helperReqSeq = 0;
@@ -1905,6 +1907,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   function applyHelperStatus(st) {
     if (!st || typeof st !== 'object') return;
+    helperStatusLoaded = true;
     helperStatus = {
       ready: !!st.ready,
       configured: !!st.configured,
@@ -1926,8 +1929,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function loadHelperStatus() {
     return fetch('/apps/grubbery/helper/status')
       .then(function(r) { return r.ok ? r.json() : null; })
-      .then(function(st) { if (st) applyHelperStatus(st); })
-      .catch(function() {});
+      .then(function(st) {
+        if (st) applyHelperStatus(st);
+        else { helperStatusLoaded = true; if (helperModalOpen()) renderHelperBody(); }
+      })
+      .catch(function() { helperStatusLoaded = true; if (helperModalOpen()) renderHelperBody(); });
   }
 
   function refreshArmillaryBalanceLive() {
@@ -1979,7 +1985,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
     });
     if (!helperTurns.length && !helperBusy) {
-      if (helperNeedsTopup()) {
+      if (!helperStatusLoaded) {
+        var chk = document.createElement('div');
+        chk.className = 'helper-loading';
+        chk.innerHTML = '<div class="spinner"></div><span>Checking Armillary status\u2026</span>';
+        body.appendChild(chk);
+      } else if (helperNeedsTopup()) {
         var note = document.createElement('div');
         note.className = 'helper-empty-note';
         note.textContent = 'Your Armillary balance is ' + (helperStatus.balance_text || '$0.00') +
@@ -2058,9 +2069,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   function openAskJake(question) {
     var q = helperUtil.stripQuestionPrefix(question || '');
-    if (q) { openHelper(q); return; }
-    if (helperBusy) return;
-    if (helperNeedsTopup()) { openHelperTopup(''); return; }
+    if (helperBusy) {
+      var openBack = document.getElementById('helper-backdrop');
+      if (openBack) openBack.classList.add('open');
+      return;
+    }
+    if (helperNeedsTopup()) { openHelperTopup(q); return; }
+    if (q && helperStatus.ready) { openHelper(q); return; }
     helperTurns = [];
     helperLastModel = '';
     var back = document.getElementById('helper-backdrop');
@@ -2068,8 +2083,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     updateHelperBalanceUI();
     renderHelperBody();
     var fInp = document.getElementById('helper-followup');
-    if (fInp && !fInp.disabled && fInp.focus) fInp.focus();
-    else focusHelperModal(false);
+    if (fInp) {
+      if (q) fInp.value = q;
+      if (!fInp.disabled && fInp.focus) fInp.focus();
+      else focusHelperModal(false);
+    } else {
+      focusHelperModal(false);
+    }
   }
 
   function openHelperTopup(pendingQuestion) {
@@ -4315,6 +4335,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var t = e && e.detail && e.detail.theme;
       if (t === 'dark' || t === 'light') {
         prefs.theme = t;
+        applyTheme(t, true);
       }
     });
   }
@@ -4362,8 +4383,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     el.dataset.daily = opts.id;
     if (isLink) {
       el.href = opts.href;
-      el.target = '_blank';
-      el.rel = 'noopener';
+      if (/^https?:/i.test(opts.href)) {
+        el.target = '_blank';
+        el.rel = 'noopener';
+      }
     } else {
       el.type = 'button';
       if (opts.onClick) el.onclick = opts.onClick;
@@ -4373,7 +4396,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     top.className = 'daily-card-top';
     var ico = document.createElement('span');
     ico.className = 'daily-ico' + (opts.icoClass ? (' ' + opts.icoClass) : '');
-    if (opts.color && !opts.icoClass) ico.style.backgroundColor = opts.color;
+    if (opts.color) ico.style.backgroundColor = opts.color;
     if (opts.image && safeUrl(opts.image)) {
       var img = document.createElement('img');
       img.src = opts.image;
@@ -4412,6 +4435,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return el;
   }
 
+  var dailyActionsSig = '';
   function renderDailyActions() {
     var sec = document.getElementById('daily-actions');
     if (!sec) return;
@@ -4420,8 +4444,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       return;
     }
     sec.classList.remove('is-hidden');
-    sec.innerHTML = '';
     var acts = resolveHomeDailyActions();
+    var nextSig = JSON.stringify(acts);
+    if (nextSig === dailyActionsSig && sec.children && sec.children.length === 3) {
+      return;
+    }
+    dailyActionsSig = nextSig;
+    sec.innerHTML = '';
 
     sec.appendChild(buildDailyCard({
       id: 'ai',
@@ -4439,7 +4468,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       icoClass: 'is-chat',
       svg: DAILY_ICO_CHAT,
       image: acts.chat.image,
-      color: acts.chat.color,
+      color: acts.chat.installed ? acts.chat.color : '',
       label: acts.chat.label,
       subtitle: acts.chat.subtitle,
       badge: acts.chat.installed ? 'Chat' : 'People',
@@ -4452,20 +4481,36 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       icoClass: 'is-dialer',
       svg: DAILY_ICO_PHONE,
       image: acts.dialer.image,
-      color: acts.dialer.color,
+      color: acts.dialer.installed ? acts.dialer.color : '',
       label: acts.dialer.label,
       subtitle: acts.dialer.subtitle,
-      badge: 'Call',
+      badge: acts.dialer.installed ? 'Call' : 'Lookup',
       href: acts.dialer.installed ? acts.dialer.href : '',
       onClick: acts.dialer.installed ? null : function() { openQuickDialer(); }
     }));
   }
 
   var dialerContacts = [];
+  var dialerContactsLoaded = false;
+  var dialerOpener = null;
+  function isValidShipPatp(raw) {
+    if (typeof window !== 'undefined' && window.grubberyTrinity && typeof window.grubberyTrinity.isValidPatp === 'function') {
+      return window.grubberyTrinity.isValidPatp(raw);
+    }
+    var s = String(raw || '').trim().toLowerCase().replace(/^~/, '');
+    return /^[a-z]{3}(?:[a-z]{3}(?:-[a-z]{6})*(?:--[a-z]{6}(?:-[a-z]{6})*)?)?$/.test(s);
+  }
   function renderDialerContacts(filter) {
     var box = document.getElementById('dialer-contacts');
     if (!box) return;
     box.innerHTML = '';
+    if (!dialerContactsLoaded) {
+      var ld = document.createElement('div');
+      ld.className = 'dialer-empty';
+      ld.textContent = 'Loading contacts\u2026';
+      box.appendChild(ld);
+      return;
+    }
     var q = String(filter || '').trim().toLowerCase().replace(/^~/, '');
     var matches = dialerContacts.filter(function(c) {
       if (!q) return true;
@@ -4475,7 +4520,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (!matches.length) {
       var emp = document.createElement('div');
       emp.className = 'dialer-empty';
-      emp.textContent = q ? 'No matching contacts. Press Call to dial this @p directly.' : 'No saved contacts yet. Enter any ~ship above.';
+      emp.textContent = q
+        ? 'No matching contacts. Enter a valid ~ship above to copy its @p.'
+        : 'No saved contacts yet. Enter a valid ~ship above.';
       box.appendChild(emp);
       return;
     }
@@ -4495,41 +4542,68 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       box.appendChild(btn);
     });
   }
-  function startQuickCall(rawShip, nick) {
-    var s = String(rawShip || '').trim();
-    if (!s) return;
-    if (s.charAt(0) !== '~') s = '~' + s;
+  function setDialerStatus(text, isBad, linkHref, linkLabel) {
     var st = document.getElementById('dialer-status');
-    var label = nick ? (nick + ' (' + s + ')') : s;
-    var uri = 'urb://' + s;
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(s).catch(function() {});
+    if (!st) return;
+    if (!text) {
+      st.style.display = 'none';
+      st.className = 'dialer-status';
+      st.textContent = '';
+      return;
     }
-    if (st) {
-      st.style.display = '';
-      st.textContent = 'Ready to call ' + label + '. Ship handle copied (' + uri + '). Open Talon or Contacts to place the call.';
+    st.style.display = '';
+    st.className = 'dialer-status' + (isBad ? ' bad' : '');
+    st.innerHTML = '';
+    st.appendChild(document.createTextNode(text));
+    if (linkHref && safeUrl(linkHref) && linkLabel) {
+      st.appendChild(document.createTextNode(' '));
+      var a = document.createElement('a');
+      a.href = linkHref;
+      a.textContent = linkLabel;
+      st.appendChild(a);
+    }
+  }
+  function startQuickCall(rawShip, nick) {
+    var trimmed = String(rawShip || '').trim().toLowerCase();
+    if (!isValidShipPatp(trimmed)) {
+      setDialerStatus('Enter a valid Urbit @p (for example, ~sampel-palnet).', true);
+      return;
+    }
+    var s = trimmed.charAt(0) === '~' ? trimmed : ('~' + trimmed);
+    var label = nick ? (nick + ' (' + s + ')') : s;
+    var acts = resolveHomeDailyActions();
+    var followHref = acts.chat && acts.chat.href ? acts.chat.href : '/grubbery/contacts';
+    var followLabel = acts.chat && acts.chat.installed ? ('Open ' + acts.chat.label) : 'Open Contacts';
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(s).then(
+        function() { setDialerStatus('Copied ' + label + ' to clipboard.', false, followHref, followLabel); },
+        function() { setDialerStatus('Could not copy ' + label + ' automatically.', true, followHref, followLabel); }
+      );
+    } else {
+      setDialerStatus('Selected ' + label + '.', false, followHref, followLabel);
     }
   }
   function submitQuickDial(e) {
     if (e && e.preventDefault) e.preventDefault();
     var inp = document.getElementById('dialer-input');
     if (!inp) return;
-    var v = inp.value.trim();
-    if (!v) return;
-    startQuickCall(v, '');
+    startQuickCall(inp.value, '');
   }
   function openQuickDialer() {
     var back = document.getElementById('dialer-backdrop');
     if (!back) return;
+    dialerOpener = (typeof document !== 'undefined' && document.activeElement) || null;
     back.classList.add('open');
-    var st = document.getElementById('dialer-status');
-    if (st) { st.style.display = 'none'; st.textContent = ''; }
+    setDialerStatus('');
+    dialerContacts = [];
+    dialerContactsLoaded = false;
     var inp = document.getElementById('dialer-input');
     if (inp) {
       inp.value = '';
       inp.oninput = function() { renderDialerContacts(inp.value); };
       if (inp.focus) inp.focus();
     }
+    renderDialerContacts('');
     fetch('/grubbery/contacts/api/overlays')
       .then(function(r) { return r.ok ? r.json() : {}; })
       .then(function(data) {
@@ -4542,21 +4616,28 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         }).sort(function(a, b) {
           return (a.nick || a.ship).localeCompare(b.nick || b.ship);
         });
+        dialerContactsLoaded = true;
         renderDialerContacts(inp ? inp.value : '');
       })
       .catch(function() {
         dialerContacts = [];
+        dialerContactsLoaded = true;
         renderDialerContacts('');
       });
   }
   function closeDialer(e) {
-    if (e.target === document.getElementById('dialer-backdrop')) closeDialerNow();
+    if (e.target === document.getElementById('dialer-backdrop')) closeDialerNow(true);
   }
-  function closeDialerNow() {
+  function closeDialerNow(restoreFocus) {
     var back = document.getElementById('dialer-backdrop');
     if (back) back.classList.remove('open');
+    if (restoreFocus && dialerOpener && dialerOpener.focus) {
+      dialerOpener.focus();
+    }
+    dialerOpener = null;
   }
 
+  // Runs before loadTiles so modals that fetch their own data open immediately.
   function handleInitialHash() {
     if (typeof location === 'undefined' || !location || !location.hash) return;
     var h = String(location.hash).toLowerCase();
@@ -4570,6 +4651,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (typeof history !== 'undefined' && history && history.replaceState) {
       try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
     }
+  }
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('hashchange', handleInitialHash);
   }
 
   wireTrinityBar();
@@ -4684,7 +4768,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (dialBack && dialBack.classList.contains('open')) {
         if (e.key === 'Escape') {
           e.preventDefault();
-          closeDialerNow();
+          closeDialerNow(true);
         }
         return;
       }

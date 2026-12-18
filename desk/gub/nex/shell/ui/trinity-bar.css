@@ -1,10 +1,10 @@
-/* Grubbery Trinity Top Bar — host tokens and pre-upgrade layout helpers.
+/* Grubbery Trinity Top Bar: host tokens and pre-upgrade layout helpers.
  *
  * Served at /apps/grubbery/trinity-bar.css (and /grubbery/tiles/trinity-bar.css).
  * Companion to /apps/grubbery/trinity-bar.js.
  *
- * Apps (Lattice, Calendar, Permits, Home) may optionally link this stylesheet
- * for shared --gtb-* theme tokens and zero-CLS custom element reservation.
+ * Apps (such as Lattice, Calendar, Permits, and Home) may optionally link this
+ * stylesheet for shared --gtb-* theme tokens and pre-upgrade sizing.
  * The component itself renders inside Shadow DOM and carries complete defaults
  * even if only trinity-bar.js is loaded.
  */
@@ -19,7 +19,7 @@
   --gtb-border-strong: rgba(20, 22, 28, 0.16);
   --gtb-text: #14161c;
   --gtb-text-secondary: #5c6370;
-  --gtb-text-muted: #8a919e;
+  --gtb-text-muted: #5f6673;
   --gtb-accent: #5b46c4;
   --gtb-accent-hover: #4c38b0;
   --gtb-on-accent: #ffffff;
@@ -49,7 +49,7 @@ html[data-theme="dark"] {
   --gtb-border-strong: rgba(255, 255, 255, 0.16);
   --gtb-text: #f0f2f7;
   --gtb-text-secondary: #a1a8b8;
-  --gtb-text-muted: #6f7787;
+  --gtb-text-muted: #929aab;
   --gtb-accent: #9582ff;
   --gtb-accent-hover: #a99aff;
   --gtb-on-accent: #0f1116;
@@ -94,7 +94,7 @@ grubbery-topbar[mode="controls"] {
 
 grubbery-trinity:not(:defined),
 grubbery-topbar[mode="controls"]:not(:defined) {
-  min-width: 132px;
+  min-width: 184px;
   min-height: 36px;
   background: transparent;
   border-bottom: none;

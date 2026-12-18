@@ -1,13 +1,13 @@
-/* Grubbery Trinity Top Bar — shared reusable web component.
+/* Grubbery Trinity Top Bar: shared reusable web component.
  *
  * Served at /apps/grubbery/trinity-bar.js (and /grubbery/tiles/trinity-bar.js).
  * Companion stylesheet (optional): /apps/grubbery/trinity-bar.css.
  *
  * Implements the Google Suite-inspired three-part upper-right "Trinity" pattern:
- *   1. AI ("Ask Jake") trigger  — opens Ask Jake AI assistant (Armillary-backed)
- *   2. 3x3 App Matrix launcher  — searchable 3-column grid of installed apps and utilities
- *   3. Profile / Account        — ship @p, edit profile, keys & permissions, settings,
- *                                 billing & subscriptions, inbox, and light/dark theme toggle
+ *   1. AI ("Ask Jake") trigger: opens Ask Jake AI assistant (Armillary-backed)
+ *   2. 3x3 App Matrix launcher: searchable 3-column grid of installed apps and utilities
+ *   3. Profile / Account: ship @p, edit profile, keys & permissions, settings,
+ *      billing & subscriptions, inbox, and light/dark theme toggle
  *
  * CONTRACT
  *   Custom elements:
@@ -15,14 +15,15 @@
  *     <grubbery-trinity>  Compact upper-right Trinity cluster only (same as mode="controls")
  *
  *   Attributes:
- *     app            App title shown beside the home brand mark (e.g. "Lattice", "Calendar")
- *     app-icon       Optional icon URL for the current app
- *     home-href      Home launcher URL (default "/apps/grubbery")
- *     active-href    Current app href for highlighting in the 3x3 App Matrix
- *     mode           "bar" (default) or "controls" (right-side Trinity controls only)
- *     sticky         Boolean; sticks the bar to top of viewport
- *     theme          Optional "light" or "dark" override
- *     no-auto-fetch  Boolean; skip automatic same-origin fetches (useful for tests/injection)
+ *     app                App title shown beside the home brand mark (e.g. "Lattice", "Calendar")
+ *     app-icon           Optional icon URL for the current app
+ *     home-href          Home launcher URL (default "/apps/grubbery")
+ *     active-href        Current app href for highlighting in the 3x3 App Matrix
+ *     mode               "bar" (default) or "controls" (right-side Trinity controls only)
+ *     sticky             Boolean; sticks the bar to top of viewport
+ *     theme              Optional "light" or "dark" override
+ *     no-document-theme  Boolean; do not write data-theme on host documentElement
+ *     no-auto-fetch      Boolean; skip automatic same-origin fetches (useful for tests/injection)
  *
  *   Slots (in mode="bar"):
  *     left           Replaces the default left brand/identity block
@@ -79,8 +80,15 @@
 
   function safeUrl(u) {
     var s = String(u || '').replace(/[\u0000-\u0020]/g, '');
-    if (!s || s.slice(0, 2) === '//') return false;
+    if (!s || s.slice(0, 2) === '//' || s.indexOf('\\') >= 0) return false;
     return !/^[a-z][a-z0-9+.\-]*:/i.test(s) || /^(https?|mailto):/i.test(s);
+  }
+
+  function isValidPatp(raw) {
+    var s = String(raw || '').trim().toLowerCase();
+    if (!s) return false;
+    if (s.charAt(0) === '~') s = s.slice(1);
+    return /^[a-z]{3}(?:[a-z]{3}(?:-[a-z]{6})*(?:--[a-z]{6}(?:-[a-z]{6})*)?)?$/.test(s);
   }
 
   function webUrl(u) {
@@ -152,11 +160,14 @@
     return 'ok';
   }
 
+  var MAX_TOPUP_MICRO = 10000000000; // $10,000 cap
   function parseDollarsToMicro(text) {
-    var n = parseFloat(String(text == null ? '' : text).replace(/[$,\s]/g, ''));
+    var cleaned = String(text == null ? '' : text).trim().replace(/^\$/, '').replace(/,/g, '').trim();
+    if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) return null;
+    var n = Number(cleaned);
     if (!isFinite(n) || n <= 0) return null;
     var m = Math.round(n * 1000000);
-    return m > 0 ? m : null;
+    return (m > 0 && m <= MAX_TOPUP_MICRO) ? m : null;
   }
 
   function extractTopupPlans(plans) {
@@ -457,7 +468,7 @@
       } : {
         id: 'dialer',
         label: 'Quick Call',
-        subtitle: 'Dial a @p or contact',
+        subtitle: 'Look up or copy a @p',
         href: '',
         image: '',
         color: '#2563eb',
@@ -481,10 +492,10 @@
     return 'light';
   }
 
-  function applyDocumentTheme(theme, persist) {
+  function applyDocumentTheme(theme, persist, syncDoc) {
     var next = theme === 'dark' ? 'dark' : 'light';
     var doc = global.document;
-    if (doc && doc.documentElement) {
+    if (syncDoc !== false && doc && doc.documentElement) {
       if (next === 'dark') doc.documentElement.setAttribute('data-theme', 'dark');
       else doc.documentElement.removeAttribute('data-theme');
     }
@@ -532,7 +543,7 @@
     '  --_border-strong: var(--gtb-border-strong, rgba(20, 22, 28, 0.16));',
     '  --_text: var(--gtb-text, #14161c);',
     '  --_text-secondary: var(--gtb-text-secondary, #5c6370);',
-    '  --_text-muted: var(--gtb-text-muted, #8a919e);',
+    '  --_text-muted: var(--gtb-text-muted, #5f6673);',
     '  --_accent: var(--gtb-accent, #5b46c4);',
     '  --_accent-hover: var(--gtb-accent-hover, #4c38b0);',
     '  --_on-accent: var(--gtb-on-accent, #ffffff);',
@@ -556,32 +567,32 @@
     '  box-sizing: border-box;',
     '  -webkit-font-smoothing: antialiased;',
     '}',
-    ':host([data-theme="dark"]) {',
+    ':host([data-gtb-theme="dark"]) {',
     '  color-scheme: dark;',
-    '  --_bg: var(--gtb-bg, #0f1116);',
-    '  --_surface: var(--gtb-surface, #161922);',
-    '  --_surface-hover: var(--gtb-surface-hover, #1c202b);',
-    '  --_surface-muted: var(--gtb-surface-muted, #1e222e);',
-    '  --_border: var(--gtb-border, rgba(255, 255, 255, 0.09));',
-    '  --_border-strong: var(--gtb-border-strong, rgba(255, 255, 255, 0.16));',
-    '  --_text: var(--gtb-text, #f0f2f7);',
-    '  --_text-secondary: var(--gtb-text-secondary, #a1a8b8);',
-    '  --_text-muted: var(--gtb-text-muted, #6f7787);',
-    '  --_accent: var(--gtb-accent, #9582ff);',
-    '  --_accent-hover: var(--gtb-accent-hover, #a99aff);',
-    '  --_on-accent: var(--gtb-on-accent, #0f1116);',
-    '  --_accent-soft: var(--gtb-accent-soft, rgba(149, 130, 255, 0.15));',
-    '  --_accent-border: var(--gtb-accent-border, rgba(149, 130, 255, 0.32));',
-    '  --_green: var(--gtb-green, #3cd08c);',
-    '  --_green-soft: var(--gtb-green-soft, rgba(60, 208, 140, 0.13));',
-    '  --_amber: var(--gtb-amber, #f5b352);',
-    '  --_on-amber: var(--gtb-on-amber, #14161c);',
-    '  --_amber-soft: var(--gtb-amber-soft, rgba(245, 179, 82, 0.12));',
-    '  --_amber-border: var(--gtb-amber-border, rgba(245, 179, 82, 0.32));',
-    '  --_red: var(--gtb-red, #f87171);',
-    '  --_red-soft: var(--gtb-red-soft, rgba(248, 113, 113, 0.14));',
-    '  --_red-border: var(--gtb-red-border, rgba(248, 113, 113, 0.34));',
-    '  --_shadow: var(--gtb-shadow, 0 18px 44px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35));',
+    '  --_bg: var(--gtb-dark-bg, #0f1116);',
+    '  --_surface: var(--gtb-dark-surface, #161922);',
+    '  --_surface-hover: var(--gtb-dark-surface-hover, #1c202b);',
+    '  --_surface-muted: var(--gtb-dark-surface-muted, #1e222e);',
+    '  --_border: var(--gtb-dark-border, rgba(255, 255, 255, 0.09));',
+    '  --_border-strong: var(--gtb-dark-border-strong, rgba(255, 255, 255, 0.16));',
+    '  --_text: var(--gtb-dark-text, #f0f2f7);',
+    '  --_text-secondary: var(--gtb-dark-text-secondary, #a1a8b8);',
+    '  --_text-muted: var(--gtb-dark-text-muted, #929aab);',
+    '  --_accent: var(--gtb-dark-accent, #9582ff);',
+    '  --_accent-hover: var(--gtb-dark-accent-hover, #a99aff);',
+    '  --_on-accent: var(--gtb-dark-on-accent, #0f1116);',
+    '  --_accent-soft: var(--gtb-dark-accent-soft, rgba(149, 130, 255, 0.15));',
+    '  --_accent-border: var(--gtb-dark-accent-border, rgba(149, 130, 255, 0.32));',
+    '  --_green: var(--gtb-dark-green, #3cd08c);',
+    '  --_green-soft: var(--gtb-dark-green-soft, rgba(60, 208, 140, 0.13));',
+    '  --_amber: var(--gtb-dark-amber, #f5b352);',
+    '  --_on-amber: var(--gtb-dark-on-amber, #14161c);',
+    '  --_amber-soft: var(--gtb-dark-amber-soft, rgba(245, 179, 82, 0.12));',
+    '  --_amber-border: var(--gtb-dark-amber-border, rgba(245, 179, 82, 0.32));',
+    '  --_red: var(--gtb-dark-red, #f87171);',
+    '  --_red-soft: var(--gtb-dark-red-soft, rgba(248, 113, 113, 0.14));',
+    '  --_red-border: var(--gtb-dark-red-border, rgba(248, 113, 113, 0.34));',
+    '  --_shadow: var(--gtb-dark-shadow, 0 18px 44px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35));',
     '}',
     ':host([mode="controls"]) { display: inline-flex; width: auto; }',
     '*, *::before, *::after { box-sizing: border-box; }',
@@ -740,7 +751,7 @@
     '.gtb-m-foot-btn {',
     '  appearance: none; border: 1px solid var(--_border); background: var(--_surface);',
     '  color: var(--_text-secondary); text-decoration: none; border-radius: 8px;',
-    '  padding: 5px 9px; font: inherit; font-size: 11.5px; font-weight: 600;',
+    '  min-height: 32px; padding: 5px 10px; font: inherit; font-size: 11.5px; font-weight: 600;',
     '  display: inline-flex; align-items: center; gap: 5px; cursor: pointer;',
     '}',
     '.gtb-m-foot-btn:hover { background: var(--_surface-muted); color: var(--_text); border-color: var(--_border-strong); }',
@@ -806,7 +817,8 @@
     '.gtb-p-chip {',
     '  appearance: none; border: 1px solid var(--_border); background: var(--_surface-muted);',
     '  color: var(--_text-secondary); text-decoration: none; border-radius: 7px;',
-    '  padding: 3px 8px; font: inherit; font-size: 11px; font-weight: 600; cursor: pointer;',
+    '  min-height: 28px; padding: 4px 9px; font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer;',
+    '  display: inline-flex; align-items: center;',
     '}',
     '.gtb-p-chip:hover { color: var(--_accent); border-color: var(--_accent-border); background: var(--_accent-soft); }',
     '.gtb-p-sep { height: 1px; background: var(--_border); margin: 4px 6px; }',
@@ -818,7 +830,7 @@
     '.gtb-theme-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--_surface-muted); border: 1px solid var(--_border); }',
     '.gtb-theme-opt {',
     '  appearance: none; border: none; background: transparent; color: var(--_text-secondary);',
-    '  font: inherit; font-size: 11.5px; font-weight: 600; padding: 4px 9px; border-radius: 7px;',
+    '  font: inherit; font-size: 11.5px; font-weight: 600; min-height: 30px; padding: 4px 10px; border-radius: 7px;',
     '  display: inline-flex; align-items: center; gap: 4px; cursor: pointer;',
     '}',
     '.gtb-theme-opt.active { background: var(--_surface); color: var(--_text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }',
@@ -927,6 +939,11 @@
     '  .gtb-bar { grid-template-columns: minmax(0, 1fr) auto; gap: 10px 12px; padding: 10px 14px; }',
     '  .gtb-center { grid-column: 1 / -1; order: 3; }',
     '}',
+    '@media (pointer: coarse) {',
+    '  .gtb-btn, .gtb-matrix-btn, .gtb-profile-btn { min-height: 40px; }',
+    '  .gtb-matrix-btn, .gtb-profile-btn { width: 40px; height: 40px; }',
+    '  .gtb-p-chip, .gtb-m-foot-btn, .gtb-theme-opt { min-height: 36px; }',
+    '}',
     '@media (max-width: 640px) {',
     '  .gtb-ai-label { display: none; }',
     '  .gtb-ai-btn { width: 36px; padding: 0; }',
@@ -952,16 +969,16 @@
         '<div class="gtb-center" part="center"><slot name="center"></slot></div>' +
         '<div class="gtb-right" part="right">' +
           '<slot name="right-before"></slot>' +
-          '<div class="gtb-trinity" part="trinity" role="toolbar" aria-label="Ship navigation">' +
-            '<button id="gtb-ai-btn" class="gtb-btn gtb-ai-btn" type="button" part="ai-button" data-trinity="ai" aria-label="Ask Jake" aria-haspopup="dialog" aria-expanded="false" title="Ask Jake (AI Assistant)">' +
+          '<div class="gtb-trinity" part="trinity" role="group" aria-label="Ship navigation">' +
+            '<button id="gtb-ai-btn" class="gtb-btn gtb-ai-btn" type="button" part="ai-button" data-trinity="ai" aria-label="Ask Jake" aria-haspopup="dialog" aria-controls="gtb-ai-panel" aria-expanded="false" title="Ask Jake (AI Assistant)">' +
               ICO_SPARKLE +
               '<span class="gtb-ai-label">Ask Jake</span>' +
               '<span id="gtb-ai-dot" class="gtb-ai-dot" aria-hidden="true"></span>' +
             '</button>' +
-            '<button id="gtb-matrix-btn" class="gtb-btn gtb-matrix-btn" type="button" part="matrix-button" data-trinity="matrix" aria-label="Apps and utilities" aria-haspopup="dialog" aria-expanded="false" title="Apps and utilities">' +
+            '<button id="gtb-matrix-btn" class="gtb-btn gtb-matrix-btn" type="button" part="matrix-button" data-trinity="matrix" aria-label="Apps and utilities" aria-haspopup="dialog" aria-controls="gtb-matrix-pop" aria-expanded="false" title="Apps and utilities">' +
               ICO_MATRIX +
             '</button>' +
-            '<button id="gtb-profile-btn" class="gtb-btn gtb-profile-btn" type="button" part="profile-button" data-trinity="profile" aria-label="Profile and account" aria-haspopup="dialog" aria-expanded="false" title="Profile and account">' +
+            '<button id="gtb-profile-btn" class="gtb-btn gtb-profile-btn" type="button" part="profile-button" data-trinity="profile" aria-label="Profile and account" aria-haspopup="dialog" aria-controls="gtb-profile-pop" aria-expanded="false" title="Profile and account">' +
               '<span id="gtb-avatar-wrap" class="gtb-avatar-wrap">~</span>' +
               '<span id="gtb-profile-pip" class="gtb-pip" aria-hidden="true"></span>' +
             '</button>' +
@@ -970,7 +987,7 @@
       '</div>' +
 
       /* 3x3 App Matrix Popover */
-      '<div id="gtb-matrix-pop" class="gtb-pop" role="dialog" aria-label="Apps and utilities" part="matrix-popover">' +
+      '<div id="gtb-matrix-pop" class="gtb-pop" role="dialog" aria-label="Apps and utilities" part="matrix-popover" tabindex="-1">' +
         '<div class="gtb-m-head">' +
           '<div class="gtb-m-search">' +
             ICO_SEARCH +
@@ -986,7 +1003,7 @@
       '</div>' +
 
       /* Profile / Account Popover */
-      '<div id="gtb-profile-pop" class="gtb-pop" role="dialog" aria-label="Profile and account" part="profile-popover">' +
+      '<div id="gtb-profile-pop" class="gtb-pop" role="dialog" aria-label="Profile and account" part="profile-popover" tabindex="-1">' +
         '<div class="gtb-p-head">' +
           '<div id="gtb-p-avatar" class="gtb-p-avatar">~</div>' +
           '<div class="gtb-p-id">' +
@@ -1115,6 +1132,7 @@
         this._aiBusy = false;
         this._aiSeq = 0;
         this._aiLastModel = '';
+        this._lastAiScrollSig = '';
         this._topupOpen = false;
         this._topupRail = 'stripe';
         this._topupBusy = false;
@@ -1158,16 +1176,27 @@
           }
         };
         this._onThemeSync = (e) => {
+          if (this.getAttribute('theme')) return;
           var t = (e && e.detail && e.detail.theme) || getStoredTheme();
           this._applyShadowTheme(t);
+        };
+        this._onVisibility = () => {
+          if (doc && !doc.hidden && !this.hasAttribute('no-auto-fetch')) {
+            this.refresh();
+          }
         };
         if (doc && doc.addEventListener) {
           doc.addEventListener('pointerdown', this._onDocPointerDown);
           doc.addEventListener('keydown', this._onDocKeyDown);
+          doc.addEventListener('scroll', this._onWinResize, true);
+          doc.addEventListener('visibilitychange', this._onVisibility);
         }
         if (global.addEventListener) {
           global.addEventListener('resize', this._onWinResize);
           global.addEventListener('grubbery-theme-sync', this._onThemeSync);
+        }
+        if (global.visualViewport && global.visualViewport.addEventListener) {
+          global.visualViewport.addEventListener('resize', this._onWinResize);
         }
         if (typeof global.MutationObserver === 'function' && doc && doc.documentElement) {
           this._themeObs = new global.MutationObserver(() => this._syncThemeFromDoc());
@@ -1184,10 +1213,15 @@
         if (doc && doc.removeEventListener) {
           doc.removeEventListener('pointerdown', this._onDocPointerDown);
           doc.removeEventListener('keydown', this._onDocKeyDown);
+          doc.removeEventListener('scroll', this._onWinResize, true);
+          doc.removeEventListener('visibilitychange', this._onVisibility);
         }
         if (global.removeEventListener) {
           global.removeEventListener('resize', this._onWinResize);
           global.removeEventListener('grubbery-theme-sync', this._onThemeSync);
+        }
+        if (global.visualViewport && global.visualViewport.removeEventListener) {
+          global.visualViewport.removeEventListener('resize', this._onWinResize);
         }
         if (this._themeObs) {
           this._themeObs.disconnect();
@@ -1206,7 +1240,7 @@
         return this.shadowRoot ? this.shadowRoot.getElementById(id) : null;
       }
 
-      _clearTimers() {
+      _stopTopupTimers() {
         this._topupSeq++;
         this._topupBusy = false;
         while (this._timers.length) {
@@ -1214,6 +1248,10 @@
           if (typeof global.clearTimeout === 'function') global.clearTimeout(id);
           if (typeof global.clearInterval === 'function') global.clearInterval(id);
         }
+      }
+
+      _clearTimers() {
+        this._stopTopupTimers();
         if (this._copyTimer && typeof global.clearTimeout === 'function') {
           global.clearTimeout(this._copyTimer);
           this._copyTimer = null;
@@ -1234,10 +1272,15 @@
       _syncAttrs() {
         var homeHref = this.getAttribute('home-href') || '/apps/grubbery';
         if (!safeUrl(homeHref)) homeHref = '/apps/grubbery';
+        var baseHome = homeHref.replace(/#.*$/, '');
         var brandLink = this.$('gtb-brand-link');
         if (brandLink) brandLink.href = homeHref;
         var mHome = this.$('gtb-m-home');
         if (mHome) mHome.href = homeHref;
+        var mInstall = this.$('gtb-m-install');
+        if (mInstall) mInstall.href = baseHome + '#install';
+        var pSettings = this.$('gtb-p-settings');
+        if (pSettings) pSettings.href = baseHome + '#settings';
         var appName = this.$('gtb-app-name');
         if (appName) appName.textContent = this.getAttribute('app') || 'Grubbery';
         var iconUrl = this.getAttribute('app-icon') || '/apps/grubbery/icon.svg';
@@ -1253,8 +1296,8 @@
 
       _applyShadowTheme(theme) {
         var dark = theme === 'dark';
-        if (dark) this.setAttribute('data-theme', 'dark');
-        else this.removeAttribute('data-theme');
+        if (dark) this.setAttribute('data-gtb-theme', 'dark');
+        else this.removeAttribute('data-gtb-theme');
         var lBtn = this.$('gtb-theme-light');
         var dBtn = this.$('gtb-theme-dark');
         if (lBtn) {
@@ -1268,14 +1311,15 @@
       }
 
       setTheme(theme, persist) {
-        var next = applyDocumentTheme(theme, persist !== false);
+        var syncDoc = !this.hasAttribute('no-document-theme');
+        var next = applyDocumentTheme(theme, persist !== false, syncDoc);
         this._applyShadowTheme(next);
         this._emit('trinity-theme-change', { theme: next }, false);
         return next;
       }
 
       toggleTheme() {
-        var isDark = this.getAttribute('data-theme') === 'dark';
+        var isDark = this.getAttribute('data-gtb-theme') === 'dark';
         return this.setTheme(isDark ? 'light' : 'dark', true);
       }
 
@@ -1312,16 +1356,19 @@
             .then(function(r) { return r && r.ok ? r.json() : fallback; })
             .catch(function() { return fallback; });
         };
-        var readContactsSelf = function() {
-          return fJson('/~/scry/contacts/v1/self.json', null).then(function(c) {
-            if (c && typeof c === 'object') return c;
-            return fJson('/~/scry/contacts/self.json', null);
+        var readProfile = function() {
+          return fJson('/grubbery/contacts/api/facets', null).then(function(facets) {
+            var pub = (facets && typeof facets === 'object' && facets['/public']) || {};
+            var hasAvatar = !!(profileField(pub, 'avatar') || profileField(pub, 'image') || profileField(pub, 'picture'));
+            if (hasAvatar) return { facets: facets, cself: null };
+            return fJson('/~/scry/contacts/v1/self.json', null).then(function(cself) {
+              return { facets: facets, cself: cself };
+            });
           });
         };
         return Promise.all([
           fJson('/apps/grubbery/profile.json', null),
-          fJson('/grubbery/contacts/api/facets', null),
-          readContactsSelf(),
+          readProfile(),
           fJson('/grubbery/tiles/tiles.json', null),
           fJson('/apps/grubbery/launcher.json', null),
           fJson('/apps/grubbery/helper/status', null),
@@ -1329,9 +1376,11 @@
           fJson('/apps/grubbery/approved.json', null),
           fJson('/grubbery/ball/apps/shell/notifications/inbox.inbox?blot=/json', null)
         ]).then(function(res) {
-          var prof = res[0], facets = res[1], cself = res[2];
-          var tiles = res[3], prefs = res[4], hstat = res[5];
-          var asks = res[6], approved = res[7], inbox = res[8];
+          var prof = res[0];
+          var facets = res[1] ? res[1].facets : null;
+          var cself = res[1] ? res[1].cself : null;
+          var tiles = res[2], prefs = res[3], hstat = res[4];
+          var asks = res[5], approved = res[6], inbox = res[7];
           var patch = {};
           if (prof && typeof prof.ship === 'string') patch.ship = prof.ship;
           var pub = (facets && typeof facets === 'object' && facets['/public']) || {};
@@ -1347,7 +1396,7 @@
           if (prefs && typeof prefs === 'object') {
             patch.prefs = prefs;
             if (!self.getAttribute('theme') && (prefs.theme === 'dark' || prefs.theme === 'light')) {
-              applyDocumentTheme(prefs.theme, false);
+              applyDocumentTheme(prefs.theme, false, !self.hasAttribute('no-document-theme'));
             }
           }
           if (hstat && typeof hstat === 'object') patch.helperStatus = hstat;
@@ -1480,13 +1529,28 @@
         var anchor = this.$(which === 'matrix' ? 'gtb-matrix-btn' : 'gtb-profile-btn');
         if (!pop || !anchor || !anchor.getBoundingClientRect) return;
         var r = anchor.getBoundingClientRect();
-        var vw = global.innerWidth || 1024;
+        var vp = global.visualViewport;
+        var vw = (vp && vp.width) || global.innerWidth || 1024;
+        var vh = (vp && vp.height) || global.innerHeight || 768;
         var pad = 10;
+        var maxW = which === 'matrix' ? 344 : 320;
+        var popW = Math.min(maxW, Math.max(200, Math.floor(vw - pad * 2)));
+        var left = Math.round(r.right - popW);
+        if (left + popW + pad > vw) left = Math.round(vw - pad - popW);
+        if (left < pad) left = pad;
         var top = Math.max(pad, Math.round(r.bottom + 8));
-        var right = Math.max(pad, Math.round(vw - r.right));
+        var maxH = Math.max(180, Math.min(560, Math.round(vh - top - pad)));
+        pop.style.width = popW + 'px';
+        pop.style.left = left + 'px';
+        pop.style.right = 'auto';
         pop.style.top = top + 'px';
-        pop.style.right = right + 'px';
-        pop.style.left = '';
+        pop.style.maxHeight = maxH + 'px';
+      }
+
+      _isCoarsePointer() {
+        try {
+          return !!(typeof global.matchMedia === 'function' && global.matchMedia('(pointer: coarse)').matches);
+        } catch (e) { return false; }
       }
 
       openPanel(which) {
@@ -1509,10 +1573,12 @@
           this._renderMatrix();
           this._positionPopover('matrix');
           var f = this.$('gtb-matrix-filter');
-          if (f && f.focus) f.focus();
+          if (!this._isCoarsePointer() && f && f.focus) f.focus();
+          else if (mPop && mPop.focus) mPop.focus();
         } else if (which === 'profile') {
           this._renderProfile();
           this._positionPopover('profile');
+          if (pPop && pPop.focus) pPop.focus();
         } else if (which === 'ai') {
           this._renderAiModal();
           var inp = this.$('gtb-ai-input');
@@ -1533,6 +1599,7 @@
           this._aiSeq++;
           this._aiBusy = false;
           this._topupOpen = false;
+          this._stopTopupTimers();
         }
         var mPop = this.$('gtb-matrix-pop');
         var pPop = this.$('gtb-profile-pop');
@@ -1560,7 +1627,7 @@
         var allowed = this._emit('trinity-ai-open', {
           prompt: q,
           openTopup: openTopup,
-          status: this._state.helperStatus
+          status: Object.assign({}, this._state.helperStatus)
         }, true);
         if (!allowed) return;
         this.openPanel('ai');
@@ -1572,7 +1639,14 @@
           }
           return;
         }
-        if (q) this._askJakeSend(q);
+        if (q) {
+          if (this._state.helperStatus && this._state.helperStatus.ready) {
+            this._askJakeSend(q);
+          } else {
+            var inp2 = this.$('gtb-ai-input');
+            if (inp2) inp2.value = q;
+          }
+        }
       }
 
       _aiNeedsTopup() {
@@ -1620,7 +1694,7 @@
         btn.classList.toggle('is-muted', !st.ready && !this._aiNeedsTopup());
         btn.title = st.ready
           ? ('Ask Jake (' + (st.free ? 'Free' : (st.balance_text || 'Ready')) + ')')
-          : (this._aiNeedsTopup() ? 'Ask Jake (Armillary balance empty — top up)' : 'Ask Jake');
+          : (this._aiNeedsTopup() ? 'Ask Jake (Armillary balance empty, top up)' : 'Ask Jake');
       }
 
       _fillAvatarBox(el, profile, ship) {
@@ -1662,6 +1736,19 @@
         if (pip) {
           pip.classList.toggle('show', totalAlert > 0);
           pip.classList.toggle('warn', (this._state.pendingCount || 0) > 0);
+        }
+        var pBtn = this.$('gtb-profile-btn');
+        if (pBtn) {
+          var parts = [];
+          if (this._state.pendingCount > 0) {
+            parts.push(this._state.pendingCount + ' permission' + (this._state.pendingCount === 1 ? '' : 's') + ' pending');
+          }
+          if (this._state.unreadInbox > 0) {
+            parts.push(this._state.unreadInbox + ' unread');
+          }
+          pBtn.setAttribute('aria-label', parts.length
+            ? ('Profile and account (' + parts.join(', ') + ')')
+            : 'Profile and account');
         }
         var mInboxCnt = this.$('gtb-m-inbox-cnt');
         if (mInboxCnt) {
@@ -1744,7 +1831,7 @@
               (isActiveTile(t, activeHref) ? ' is-active' : '') +
               (hasHref ? '' : ' is-disabled');
             cell.dataset.tile = t.name || '';
-            cell.title = t.info ? ((t.title || t.name) + ' — ' + t.info) : (t.title || t.name || '');
+            cell.title = t.info ? ((t.title || t.name) + ': ' + t.info) : (t.title || t.name || '');
             if (hasHref) {
               cell.href = t.href;
               if (/^https?:/i.test(t.href)) {
@@ -1880,7 +1967,11 @@
             ld.textContent = st.model ? ('Asking ' + st.model + '\u2026') : 'Thinking\u2026';
             body.appendChild(ld);
           }
-          body.scrollTop = body.scrollHeight;
+          var scrollSig = this._aiTurns.length + ':' + (this._aiBusy ? '1' : '0');
+          if (scrollSig !== this._lastAiScrollSig) {
+            this._lastAiScrollSig = scrollSig;
+            body.scrollTop = body.scrollHeight;
+          }
         }
 
         var inp = this.$('gtb-ai-input');
@@ -1935,6 +2026,10 @@
               });
             }
             this._renderAiModal();
+            if (this._openPanel === 'ai') {
+              var inpAfter = this.$('gtb-ai-input');
+              if (inpAfter && !inpAfter.disabled && inpAfter.focus) inpAfter.focus();
+            }
           })
           .catch(() => {
             if (seq !== this._aiSeq) return;
@@ -1946,6 +2041,10 @@
               error: true
             });
             this._renderAiModal();
+            if (this._openPanel === 'ai') {
+              var inpErr = this.$('gtb-ai-input');
+              if (inpErr && !inpErr.disabled && inpErr.focus) inpErr.focus();
+            }
           });
       }
 
@@ -2044,6 +2143,9 @@
         this._setTopupStatus('Placing ' + amountLabel + ' top-up order\u2026');
         var fail = (msg) => {
           if (seq !== this._topupSeq) return;
+          if (tab && !tab.closed) {
+            try { tab.close(); } catch (e) {}
+          }
           this._topupBusy = false;
           this._renderTopupPresets();
           this._setTopupStatus(msg || 'Could not start checkout.', 'bad');
@@ -2078,7 +2180,7 @@
                     }
                     this._topupBusy = false;
                     this._renderTopupPresets();
-                    if (tab) {
+                    if (tab && !tab.closed) {
                       tab.location.replace(payUrl);
                       this._setTopupStatus('Checkout opened in a new tab.');
                     } else {
@@ -2124,6 +2226,7 @@
     STARTER_PROMPTS: STARTER_PROMPTS,
     escHtml: escHtml,
     safeUrl: safeUrl,
+    isValidPatp: isValidPatp,
     webUrl: webUrl,
     isLightColor: isLightColor,
     parseProfileHex: parseProfileHex,

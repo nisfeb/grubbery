@@ -29,7 +29,13 @@
         <div id="cmd-results" class="cmd-results" role="listbox" aria-label="Search results" style="display:none"></div>
       </div>
       <div class="top-actions">
-        <grubbery-trinity id="trinity-bar" active-href="/apps/grubbery" no-auto-fetch></grubbery-trinity>
+        <grubbery-trinity id="trinity-bar" active-href="/apps/grubbery" no-auto-fetch>
+          <span class="trinity-fallback">
+            <a href="/grubbery/inbox" class="hdr-btn">Inbox</a>
+            <a href="/apps/grubbery/permits" class="hdr-btn">Permissions</a>
+            <button type="button" class="hdr-btn" onclick="openSettings()">Settings</button>
+          </span>
+        </grubbery-trinity>
       </div>
     </header>
     <div id="profile-backdrop" onclick="closeProfile(event)">
@@ -250,8 +256,8 @@
         </div>
         <div id="dialer-body">
           <form id="dialer-form" onsubmit="submitQuickDial(event)">
-            <input id="dialer-input" type="text" placeholder="Enter ~ship or search contacts…" autocomplete="off" spellcheck="false" aria-label="Ship or contact to call">
-            <button class="hdr-btn primary" type="submit">Call</button>
+            <input id="dialer-input" type="text" placeholder="Enter ~ship or search contacts…" autocomplete="off" spellcheck="false" aria-label="Ship @p or contact">
+            <button class="hdr-btn primary" type="submit">Copy @p</button>
           </form>
           <div id="dialer-status" class="dialer-status" style="display:none"></div>
           <div id="dialer-contacts" class="dialer-contacts"></div>

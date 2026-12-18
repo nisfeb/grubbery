@@ -26,7 +26,7 @@ Ship classes are galaxies (8-bit network roots), stars (16-bit routers/sponsors)
 
 **The Shell** (`/apps/grubbery`, also served at `/`) is your home launcher and system control center:
 - **Top bar (Trinity)**: Your ship identity (`@p` and date) sits on the left, the **Command Bar** (`Cmd+K`, `Ctrl+K`, or `/`) sits in the center for instant filtering and Ask Jake queries, and three persistent controls sit in the upper right across Grubbery and shared in-ship apps: **Ask Jake** (AI assistant trigger), the **3x3 App Matrix** (searchable grid of installed apps and utilities like Hawk, Terminal, Obelisk, Explorer, and Forge, plus Home, Inbox, and Install), and **Profile / Account** (avatar, copyable `@p`, edit profile, Keys & Permissions, Settings, Billing & Subscriptions with Armillary balance/top-up, Inbox, and the Light/Dark theme toggle).
-- **Daily Actions**: Prominent home launchpad tiles for **Ask Jake** (AI chat), **Groundwire Chat** (or your installed chat app), and **Quick Call** (dialer).
+- **Daily Actions**: Prominent home launchpad tiles for **Ask Jake** (AI chat), **Groundwire Chat** (or your installed chat app), and **Quick Call** (opens your installed dialer app, or a contact lookup sheet to copy a ship `@p`).
 - **Today (Bento)**: Live summary cards from apps (such as upcoming Calendar events and pending permission requests). Click the chevron on the Today header to collapse or expand it.
 - **Apps and Suites**: App cards. Hover or tap a tile's pin button (or open the tile card) to pin favorites to the top, drag tiles (or use `Alt+Arrow` keys) to reorder, and use a tile's menu (`⋯`) to view details, edit pinned links, hide, move between Apps and Utilities, or uninstall.
 - **Utilities dock**: Infrastructure and system tools grouped in the dark bar below Apps.
@@ -90,7 +90,7 @@ Ships communicate peer-to-peer over **Ames**, Urbit's encrypted ship-to-ship net
 
 ## Ecosystem apps
 
-- **Armillary** (`/apps/armillary`): AI inference gateway and prepaid balance manager on your ship. You can buy prepaid inference from an Armillary vendor (such as `~nisfeb`, topping up by card via Stripe or Bitcoin via BTCPay) or run your own providers (self-hosted or cloud API keys with `own_free` enabled in Provider mode when your ship is set as its own vendor). Armillary manages your inference keys, provider leases, vendor-suggested models, and optional Brave Search proxy, powering AI across Ship Helper, Talon, and Orrery.
+- **Armillary** (`/apps/armillary`): AI inference gateway and prepaid balance manager on your ship. You can buy prepaid inference from an Armillary vendor (such as `~nisfeb`, topping up by card via Stripe or Bitcoin via BTCPay) or run your own providers (self-hosted or cloud API keys with `own_free` enabled in Provider mode when your ship is set as its own vendor). Armillary manages your inference keys, provider leases, vendor-suggested models, and optional Brave Search proxy, powering AI across Ask Jake, Talon, and Orrery.
 - **Lattice** (`/apps/lattice/rune`): Personal wiki, notes, persistent AI memory store, and decentralized publishing. Share pages or folders with usergroups or `/public`, and read `urb://` links published by other ships.
 - **Orrery** (`/apps/orrery`): Personal daily digest and situational awareness across your mail, calendar, messages, and feeds, powered by Armillary.
 - **Auspex** (`/apps/auspex`): End-to-end cryptographically signed email client on your ship (supports standard IMAP/SMTP accounts alongside verified ship mail).
