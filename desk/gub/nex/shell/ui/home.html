@@ -252,15 +252,15 @@
       <div id="dialer-panel" role="dialog" aria-modal="true" aria-labelledby="dialer-title" tabindex="-1">
         <div id="dialer-head">
           <span id="dialer-title">Quick Call</span>
-          <button class="hdr-btn" type="button" onclick="closeDialerNow()">close</button>
+          <button class="hdr-btn" type="button" onclick="closeDialerNow(true)">close</button>
         </div>
         <div id="dialer-body">
           <form id="dialer-form" onsubmit="submitQuickDial(event)">
             <input id="dialer-input" type="text" placeholder="Enter ~ship or search contacts…" autocomplete="off" spellcheck="false" aria-label="Ship @p or contact">
             <button class="hdr-btn primary" type="submit">Copy @p</button>
           </form>
-          <div id="dialer-status" class="dialer-status" style="display:none"></div>
-          <div id="dialer-contacts" class="dialer-contacts"></div>
+          <div id="dialer-status" class="dialer-status" role="status" aria-live="polite" style="display:none"></div>
+          <div id="dialer-contacts" class="dialer-contacts" aria-live="polite"></div>
         </div>
       </div>
     </div>

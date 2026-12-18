@@ -356,7 +356,8 @@
     if (!th || !ah) return false;
     if (th === ah) return true;
     if (th === '/' || th === '/apps/grubbery' || th === '/grubbery/tiles') return false;
-    return ah.indexOf(th + '/') === 0;
+    if (ah === '/' || ah === '/apps/grubbery' || ah === '/grubbery/tiles') return false;
+    return ah.indexOf(th + '/') === 0 || th.indexOf(ah + '/') === 0;
   }
 
   function bareSlugOf(name) {
@@ -566,6 +567,33 @@
     '  color: var(--_text);',
     '  box-sizing: border-box;',
     '  -webkit-font-smoothing: antialiased;',
+    '}',
+    ':host([data-gtb-theme="light"]) {',
+    '  color-scheme: light;',
+    '  --_bg: var(--gtb-light-bg, #f5f4f0);',
+    '  --_surface: var(--gtb-light-surface, #ffffff);',
+    '  --_surface-hover: var(--gtb-light-surface-hover, #faf9f6);',
+    '  --_surface-muted: var(--gtb-light-surface-muted, #f2f1ec);',
+    '  --_border: var(--gtb-light-border, rgba(20, 22, 28, 0.09));',
+    '  --_border-strong: var(--gtb-light-border-strong, rgba(20, 22, 28, 0.16));',
+    '  --_text: var(--gtb-light-text, #14161c);',
+    '  --_text-secondary: var(--gtb-light-text-secondary, #5c6370);',
+    '  --_text-muted: var(--gtb-light-text-muted, #5f6673);',
+    '  --_accent: var(--gtb-light-accent, #5b46c4);',
+    '  --_accent-hover: var(--gtb-light-accent-hover, #4c38b0);',
+    '  --_on-accent: var(--gtb-light-on-accent, #ffffff);',
+    '  --_accent-soft: var(--gtb-light-accent-soft, rgba(91, 70, 196, 0.09));',
+    '  --_accent-border: var(--gtb-light-accent-border, rgba(91, 70, 196, 0.24));',
+    '  --_green: var(--gtb-light-green, #176b46);',
+    '  --_green-soft: var(--gtb-light-green-soft, rgba(23, 107, 70, 0.11));',
+    '  --_amber: var(--gtb-light-amber, #9a5506);',
+    '  --_on-amber: var(--gtb-light-on-amber, #ffffff);',
+    '  --_amber-soft: var(--gtb-light-amber-soft, #fef7eb);',
+    '  --_amber-border: var(--gtb-light-amber-border, rgba(204, 134, 38, 0.34));',
+    '  --_red: var(--gtb-light-red, #c23b2b);',
+    '  --_red-soft: var(--gtb-light-red-soft, #fef2f2);',
+    '  --_red-border: var(--gtb-light-red-border, rgba(194, 59, 43, 0.28));',
+    '  --_shadow: var(--gtb-light-shadow, 0 14px 36px rgba(20, 22, 28, 0.14), 0 2px 6px rgba(20, 22, 28, 0.06));',
     '}',
     ':host([data-gtb-theme="dark"]) {',
     '  color-scheme: dark;',
@@ -948,6 +976,9 @@
     '  .gtb-ai-label { display: none; }',
     '  .gtb-ai-btn { width: 36px; padding: 0; }',
     '  .gtb-ai-dot { position: absolute; top: 5px; right: 5px; }',
+    '}',
+    '@media (pointer: coarse) and (max-width: 640px) {',
+    '  .gtb-ai-btn { width: 40px; height: 40px; }',
     '}'
   ].join('\n');
 
@@ -1079,9 +1110,9 @@
               '<label class="gtb-tu-amt"><span>$</span><input id="gtb-tu-input" type="text" inputmode="decimal" placeholder="Other amount" autocomplete="off" aria-label="Top up amount in US dollars"></label>' +
               '<button id="gtb-tu-go" class="gtb-hdr-btn primary" type="submit">Pay</button>' +
             '</form>' +
-            '<div id="gtb-tu-status" class="gtb-tu-status" style="display:none"></div>' +
+            '<div id="gtb-tu-status" class="gtb-tu-status" role="status" aria-live="polite" style="display:none"></div>' +
           '</div>' +
-          '<div id="gtb-ai-body" class="gtb-ai-body"></div>' +
+          '<div id="gtb-ai-body" class="gtb-ai-body" aria-live="polite"></div>' +
           '<div class="gtb-ai-foot">' +
             '<form id="gtb-ai-form" class="gtb-ai-form">' +
               '<input id="gtb-ai-input" type="text" placeholder="Ask Jake anything about your ship\u2026" autocomplete="off" maxlength="2000" aria-label="Ask Jake">' +
@@ -1132,12 +1163,15 @@
         this._aiBusy = false;
         this._aiSeq = 0;
         this._aiLastModel = '';
-        this._lastAiScrollSig = '';
+        this._aiBodySig = '';
+        this._matrixSig = '';
+        this._refreshSeq = 0;
         this._topupOpen = false;
         this._topupRail = 'stripe';
         this._topupBusy = false;
         this._topupPlans = null;
         this._topupSeq = 0;
+        this._pendingTopupTab = null;
         this._timers = [];
         this._themeObs = null;
         this._copyTimer = null;
@@ -1243,6 +1277,10 @@
       _stopTopupTimers() {
         this._topupSeq++;
         this._topupBusy = false;
+        if (this._pendingTopupTab && !this._pendingTopupTab.closed) {
+          try { this._pendingTopupTab.close(); } catch (e) {}
+        }
+        this._pendingTopupTab = null;
         while (this._timers.length) {
           var id = this._timers.pop();
           if (typeof global.clearTimeout === 'function') global.clearTimeout(id);
@@ -1296,8 +1334,7 @@
 
       _applyShadowTheme(theme) {
         var dark = theme === 'dark';
-        if (dark) this.setAttribute('data-gtb-theme', 'dark');
-        else this.removeAttribute('data-gtb-theme');
+        this.setAttribute('data-gtb-theme', dark ? 'dark' : 'light');
         var lBtn = this.$('gtb-theme-light');
         var dBtn = this.$('gtb-theme-dark');
         if (lBtn) {
@@ -1332,7 +1369,7 @@
         if (Array.isArray(patch.tiles)) this._state.tiles = patch.tiles;
         if (patch.prefs && typeof patch.prefs === 'object') {
           this._state.prefs = patch.prefs;
-          if (patch.prefs.theme === 'dark' || patch.prefs.theme === 'light') {
+          if (!this.getAttribute('theme') && (patch.prefs.theme === 'dark' || patch.prefs.theme === 'light')) {
             this._applyShadowTheme(patch.prefs.theme);
           }
         }
@@ -1351,6 +1388,7 @@
       refresh() {
         if (typeof global.fetch !== 'function') return Promise.resolve();
         var self = this;
+        var reqSeq = ++this._refreshSeq;
         var fJson = function(url, fallback) {
           return global.fetch(url)
             .then(function(r) { return r && r.ok ? r.json() : fallback; })
@@ -1376,6 +1414,7 @@
           fJson('/apps/grubbery/approved.json', null),
           fJson('/grubbery/ball/apps/shell/notifications/inbox.inbox?blot=/json', null)
         ]).then(function(res) {
+          if (reqSeq !== self._refreshSeq) return;
           var prof = res[0];
           var facets = res[1] ? res[1].facets : null;
           var cself = res[1] ? res[1].cself : null;
@@ -1701,6 +1740,10 @@
         if (!el) return;
         var color = parseProfileHex((profile && profile.color) || '');
         var init = avatarInitial(profile, ship);
+        var avatar = (profile && profile.avatar) || '';
+        var sig = avatar + '\u0000' + color + '\u0000' + init;
+        if (el._gtbAvatarSig === sig) return;
+        el._gtbAvatarSig = sig;
         el.innerHTML = '';
         if (color) {
           el.style.backgroundColor = color;
@@ -1709,7 +1752,6 @@
           el.style.backgroundColor = '';
           el.style.color = '';
         }
-        var avatar = (profile && profile.avatar) || '';
         if (avatar && safeUrl(avatar) && global.document && global.document.createElement) {
           var img = global.document.createElement('img');
           img.referrerPolicy = 'no-referrer';
@@ -1807,12 +1849,19 @@
       _renderMatrix() {
         var body = this.$('gtb-matrix-body');
         if (!body || !global.document || !global.document.createElement) return;
-        body.innerHTML = '';
 
         var activeHref = this.getAttribute('active-href') ||
           ((global.location && global.location.pathname) || '');
         var groups = partitionMatrixTiles(this._state.tiles, this._state.prefs, this._matrixFilter);
         var pend = this._state.pendingAsks || {};
+        var sigParts = [activeHref, this._matrixFilter.trim()];
+        groups.apps.concat(groups.utilities).forEach(function(t) {
+          sigParts.push([t.name, t.title, t.info, t.href, t.image, t.color, t.kind, t.root && pend[t.root] ? '1' : '0'].join('\u0001'));
+        });
+        var nextSig = sigParts.join('\u0000');
+        if (nextSig === this._matrixSig && body.children && body.children.length > 0) return;
+        this._matrixSig = nextSig;
+        body.innerHTML = '';
 
         var renderSection = (label, list) => {
           if (!list.length) return;
@@ -1907,69 +1956,76 @@
 
         var body = this.$('gtb-ai-body');
         if (body && global.document && global.document.createElement) {
-          body.innerHTML = '';
-          if (!this._aiTurns.length && !this._aiBusy) {
-            if (this._aiNeedsTopup()) {
-              var note = global.document.createElement('div');
-              note.className = 'gtb-ai-note';
-              note.textContent = 'Your Armillary balance is ' + (st.balance_text || '$0.00') + '. Top up above to chat with Jake.';
-              body.appendChild(note);
-            } else if (!st.configured) {
-              var unc = global.document.createElement('div');
-              unc.className = 'gtb-ai-note';
-              unc.textContent = 'Armillary is not configured on this ship yet. Open Armillary to connect a vendor or model provider.';
-              body.appendChild(unc);
-            } else {
-              var wel = global.document.createElement('div');
-              wel.className = 'gtb-ai-welcome';
-              var wp = global.document.createElement('p');
-              wp.textContent = 'Ask Jake about your ship, apps, permissions, usergroups, or settings.';
-              wel.appendChild(wp);
-              var chips = global.document.createElement('div');
-              chips.className = 'gtb-starters';
-              STARTER_PROMPTS.forEach((promptText) => {
-                var b = global.document.createElement('button');
-                b.type = 'button';
-                b.className = 'gtb-starter';
-                b.textContent = promptText;
-                b.addEventListener('click', () => this._askJakeSend(promptText));
-                chips.appendChild(b);
-              });
-              wel.appendChild(chips);
-              body.appendChild(wel);
-            }
-          }
-          this._aiTurns.forEach((t) => {
-            var d = global.document.createElement('div');
-            if (t.role === 'user') {
-              d.className = 'gtb-turn-q';
-              d.textContent = t.content;
-            } else if (t.error) {
-              d.className = 'gtb-ai-err';
-              d.textContent = t.content;
-              if (t.emptyBalance) {
-                var tb = global.document.createElement('button');
-                tb.type = 'button';
-                tb.className = 'gtb-hdr-btn primary';
-                tb.textContent = 'Top up now';
-                tb.addEventListener('click', () => this._toggleTopup(true));
-                d.appendChild(tb);
-              }
-            } else {
-              d.className = 'gtb-turn-a';
-              d.innerHTML = renderMarkdown(t.content);
-            }
-            body.appendChild(d);
+          var aiSig = JSON.stringify({
+            turns: this._aiTurns,
+            busy: this._aiBusy,
+            configured: !!st.configured,
+            needsTopup: this._aiNeedsTopup(),
+            bal: st.balance_text || '',
+            model: st.model || ''
           });
-          if (this._aiBusy) {
-            var ld = global.document.createElement('div');
-            ld.className = 'gtb-turn-a';
-            ld.textContent = st.model ? ('Asking ' + st.model + '\u2026') : 'Thinking\u2026';
-            body.appendChild(ld);
-          }
-          var scrollSig = this._aiTurns.length + ':' + (this._aiBusy ? '1' : '0');
-          if (scrollSig !== this._lastAiScrollSig) {
-            this._lastAiScrollSig = scrollSig;
+          if (aiSig !== this._aiBodySig || !body.children || !body.children.length) {
+            this._aiBodySig = aiSig;
+            body.innerHTML = '';
+            if (!this._aiTurns.length && !this._aiBusy) {
+              if (this._aiNeedsTopup()) {
+                var note = global.document.createElement('div');
+                note.className = 'gtb-ai-note';
+                note.textContent = 'Your Armillary balance is ' + (st.balance_text || '$0.00') + '. Top up above to chat with Jake.';
+                body.appendChild(note);
+              } else if (!st.configured) {
+                var unc = global.document.createElement('div');
+                unc.className = 'gtb-ai-note';
+                unc.textContent = 'Armillary is not configured on this ship yet. Open Armillary to connect a vendor or model provider.';
+                body.appendChild(unc);
+              } else {
+                var wel = global.document.createElement('div');
+                wel.className = 'gtb-ai-welcome';
+                var wp = global.document.createElement('p');
+                wp.textContent = 'Ask Jake about your ship, apps, permissions, usergroups, or settings.';
+                wel.appendChild(wp);
+                var chips = global.document.createElement('div');
+                chips.className = 'gtb-starters';
+                STARTER_PROMPTS.forEach((promptText) => {
+                  var b = global.document.createElement('button');
+                  b.type = 'button';
+                  b.className = 'gtb-starter';
+                  b.textContent = promptText;
+                  b.addEventListener('click', () => this._askJakeSend(promptText));
+                  chips.appendChild(b);
+                });
+                wel.appendChild(chips);
+                body.appendChild(wel);
+              }
+            }
+            this._aiTurns.forEach((t) => {
+              var d = global.document.createElement('div');
+              if (t.role === 'user') {
+                d.className = 'gtb-turn-q';
+                d.textContent = t.content;
+              } else if (t.error) {
+                d.className = 'gtb-ai-err';
+                d.textContent = t.content;
+                if (t.emptyBalance) {
+                  var tb = global.document.createElement('button');
+                  tb.type = 'button';
+                  tb.className = 'gtb-hdr-btn primary';
+                  tb.textContent = 'Top up now';
+                  tb.addEventListener('click', () => this._toggleTopup(true));
+                  d.appendChild(tb);
+                }
+              } else {
+                d.className = 'gtb-turn-a';
+                d.innerHTML = renderMarkdown(t.content);
+              }
+              body.appendChild(d);
+            });
+            if (this._aiBusy) {
+              var ld = global.document.createElement('div');
+              ld.className = 'gtb-turn-a';
+              ld.textContent = st.model ? ('Asking ' + st.model + '\u2026') : 'Thinking\u2026';
+              body.appendChild(ld);
+            }
             body.scrollTop = body.scrollHeight;
           }
         }
@@ -2140,9 +2196,11 @@
             if (tab) { tab.opener = null; tab.document.title = 'Armillary Checkout'; }
           }
         } catch (e) { tab = null; }
+        this._pendingTopupTab = tab;
         this._setTopupStatus('Placing ' + amountLabel + ' top-up order\u2026');
         var fail = (msg) => {
           if (seq !== this._topupSeq) return;
+          if (this._pendingTopupTab === tab) this._pendingTopupTab = null;
           if (tab && !tab.closed) {
             try { tab.close(); } catch (e) {}
           }
@@ -2178,6 +2236,7 @@
                       fail('Vendor refused checkout: ' + (p.note || p.status || 'unavailable'));
                       return;
                     }
+                    if (this._pendingTopupTab === tab) this._pendingTopupTab = null;
                     this._topupBusy = false;
                     this._renderTopupPresets();
                     if (tab && !tab.closed) {

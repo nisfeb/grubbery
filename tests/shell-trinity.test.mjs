@@ -401,11 +401,13 @@ test('Trinity pure helpers partition the 3x3 App Matrix, match active apps, sani
   const hiddenMatch = T.partitionMatrixTiles(tiles, {}, 'secret');
   assert.deepEqual(Array.from(hiddenMatch.apps.map((t) => t.name)), ['secret']);
 
-  // Active tile matching handles subpaths without false-matching /apps/grubbery on /apps/grubbery/permits
+  // Active tile matching handles subpaths in either direction without false-matching /apps/grubbery on /apps/grubbery/permits
   assert.equal(T.isActiveTile({ href: '/apps/lattice' }, '/apps/lattice/rune/home'), true);
+  assert.equal(T.isActiveTile({ href: '/apps/lattice/rune' }, '/apps/lattice'), true);
   assert.equal(T.isActiveTile({ href: '/apps/calendar' }, '/apps/calendar'), true);
   assert.equal(T.isActiveTile({ href: '/apps/grubbery' }, '/apps/grubbery'), true);
   assert.equal(T.isActiveTile({ href: '/apps/grubbery' }, '/apps/grubbery/permits'), false);
+  assert.equal(T.isActiveTile({ href: '/' }, '/apps/lattice'), false);
 
   // URL, patp, dollar-amount, and Markdown XSS hardening
   assert.equal(T.safeUrl('/apps/lattice'), true);
@@ -597,6 +599,47 @@ test('<grubbery-topbar> renders the three-part Trinity controls, 3x3 App Matrix,
   assert.equal(intercepted, true);
   assert.equal(tri.$('gtb-ai-back').classList.contains('open'), false, 'preventDefault lets host app handle Ask Jake');
 
+  // Repeated setData() with identical data preserves avatar, matrix cells, and AI body nodes (no flicker/focus drop)
+  bar.setData({ profile: { nickname: 'Alice', color: '#5b46c4', avatar: '/apps/grubbery/avatar.png' } });
+  const avatarImgBefore = bar.$('gtb-avatar-wrap').children[0];
+  assert.equal(avatarImgBefore.tagName, 'IMG');
+  bar.$('gtb-matrix-filter').value = '';
+  bar.$('gtb-matrix-btn').click();
+  const matrixCellBefore = bar.$('gtb-matrix-body').querySelectorAll('.gtb-m-cell')[0];
+  bar.setData({
+    profile: { nickname: 'Alice', color: '#5b46c4', avatar: '/apps/grubbery/avatar.png' },
+    tiles: bar._state.tiles
+  });
+  assert.equal(bar.$('gtb-avatar-wrap').children[0], avatarImgBefore, 'avatar <img> is preserved across identical setData');
+  assert.equal(bar.$('gtb-matrix-body').querySelectorAll('.gtb-m-cell')[0], matrixCellBefore, 'matrix cells are preserved across identical setData');
+
+  // Closing Ask Jake modal mid-checkout closes any pending pre-opened checkout tab
+  let resolveCheckout;
+  const pendingTab = { closed: false, document: {}, close() { this.closed = true; }, location: { replace() {} } };
+  env.sandbox.open = () => pendingTab;
+  env.sandbox.fetch = () => new Promise((r) => { resolveCheckout = r; });
+  bar.$('gtb-ai-btn').click();
+  const aiBodyFirstBefore = bar.$('gtb-ai-body').children[0];
+  bar.setData({ helperStatus: bar._state.helperStatus });
+  assert.equal(bar.$('gtb-ai-body').children[0], aiBodyFirstBefore, 'AI modal body is preserved across identical setData');
+  bar._startTopup({ rail: 'stripe', amount: 5000000 }, '$5.00');
+  assert.equal(pendingTab.closed, false);
+  bar.closePanels(false);
+  assert.equal(pendingTab.closed, true, 'closing Ask Jake modal mid-checkout closes pre-opened blank tab');
+  resolveCheckout({ ok: true, status: 200, json: () => Promise.resolve({ url: 'https://checkout.stripe.com/x' }) });
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Explicit theme="light" attribute is respected even when prefs.theme is dark
+  const forcedLight = env.document.createElement('grubbery-trinity');
+  forcedLight.setAttribute('no-auto-fetch', '');
+  forcedLight.setAttribute('no-document-theme', '');
+  forcedLight.setAttribute('theme', 'light');
+  forcedLight.connectedCallback();
+  assert.equal(forcedLight.getAttribute('data-gtb-theme'), 'light');
+  forcedLight.setData({ prefs: { theme: 'dark' } });
+  assert.equal(forcedLight.getAttribute('data-gtb-theme'), 'light', 'explicit theme="light" is not overridden by prefs.theme');
+  forcedLight.disconnectedCallback();
+
   // Top-up failure closes pre-opened blank tab cleanly
   const fakeTab = { closed: false, document: {}, close() { this.closed = true; }, location: { replace() {} } };
   env.sandbox.open = () => fakeTab;
@@ -738,9 +781,21 @@ test('Home surface renders prominent Daily Actions, wires Trinity events, Quick 
   // Let initial startup fetches settle before driving tile state
   await new Promise((r) => setTimeout(r, 15));
 
-  // Daily Actions renders 3 prominent cards (AI, Chat, Dialer)
+  // Daily Actions renders 3 prominent cards (AI, Chat, Dialer) using valid phrasing children inside <button>
+  vm.runInContext(`
+    // Simulate opening #ask before helper status resolves, then arriving asynchronously
+    helperStatusLoaded = false;
+    openAskJake('');
+  `, sandbox);
+  assert.equal(byId.get('helper-backdrop').classList.contains('open'), true);
+  assert.match(byId.get('helper-body').children[0].innerHTML, /Checking Armillary status/);
   vm.runInContext(`
     applyHelperStatus({ ready: true, configured: true, funded: true, free: true, balance_micro: 0, balance_text: 'Free (self-hosted)', mode: 'proxy', vendor: '~bus', model: 'qwen' });
+  `, sandbox);
+  assert.doesNotMatch(byId.get('helper-body').children[0].innerHTML, /Checking Armillary status/, 'async helperStatus re-renders open modal out of loading spinner');
+  assert.match(byId.get('helper-body').textContent, /Ask Jake/);
+  vm.runInContext(`
+    closeHelperNow();
     renderTiles([
       { name: 'talk', title: 'Groundwire Chat', info: 'Ship chat', kind: 'app', href: '/apps/talk', color: '#176b46' }
     ]);
@@ -748,6 +803,8 @@ test('Home surface renders prominent Daily Actions, wires Trinity events, Quick 
   const daily = byId.get('daily-actions');
   assert.equal(daily.children.length, 3);
   assert.equal(daily.children[0].dataset.daily, 'ai');
+  assert.equal(daily.children[0].tagName, 'button');
+  assert.ok(daily.children[0].children.every((c) => c.tagName !== 'div'), 'daily action button contains phrasing spans, not divs');
   assert.equal(daily.children[1].dataset.daily, 'chat');
   assert.equal(daily.children[1].href, '/apps/talk');
   assert.equal(daily.children[2].dataset.daily, 'dialer');

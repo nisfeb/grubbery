@@ -1922,6 +1922,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     syncCmdBarHelperUI();
     updateHelperBalanceUI();
     if (cmdQuery) renderCmdResults();
+    if (helperModalOpen() && !helperTurns.length && !helperBusy) renderHelperBody();
     if (typeof renderDailyActions === 'function') renderDailyActions();
     if (typeof syncTrinityBar === 'function') syncTrinityBar();
   }
@@ -1931,9 +1932,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       .then(function(r) { return r.ok ? r.json() : null; })
       .then(function(st) {
         if (st) applyHelperStatus(st);
-        else { helperStatusLoaded = true; if (helperModalOpen()) renderHelperBody(); }
+        else { helperStatusLoaded = true; if (helperModalOpen() && !helperTurns.length && !helperBusy) renderHelperBody(); }
       })
-      .catch(function() { helperStatusLoaded = true; if (helperModalOpen()) renderHelperBody(); });
+      .catch(function() { helperStatusLoaded = true; if (helperModalOpen() && !helperTurns.length && !helperBusy) renderHelperBody(); });
   }
 
   function refreshArmillaryBalanceLive() {
@@ -1951,6 +1952,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           syncCmdBarHelperUI();
           updateHelperBalanceUI();
           if (cmdQuery) renderCmdResults();
+          if (helperModalOpen() && !helperTurns.length && !helperBusy) renderHelperBody();
           if (typeof renderDailyActions === 'function') renderDailyActions();
           if (typeof syncTrinityBar === 'function') syncTrinityBar();
         }
@@ -4392,7 +4394,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (opts.onClick) el.onclick = opts.onClick;
     }
 
-    var top = document.createElement('div');
+    var top = document.createElement('span');
     top.className = 'daily-card-top';
     var ico = document.createElement('span');
     ico.className = 'daily-ico' + (opts.icoClass ? (' ' + opts.icoClass) : '');
@@ -4419,14 +4421,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     el.appendChild(top);
 
-    var body = document.createElement('div');
+    var body = document.createElement('span');
     body.className = 'daily-body';
-    var ttl = document.createElement('div');
+    var ttl = document.createElement('span');
     ttl.className = 'daily-title';
     ttl.textContent = opts.label || '';
     body.appendChild(ttl);
     if (opts.subtitle) {
-      var sub = document.createElement('div');
+      var sub = document.createElement('span');
       sub.className = 'daily-sub';
       sub.textContent = opts.subtitle;
       body.appendChild(sub);
@@ -4493,6 +4495,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var dialerContacts = [];
   var dialerContactsLoaded = false;
   var dialerOpener = null;
+  var dialerFetchSeq = 0;
   function isValidShipPatp(raw) {
     if (typeof window !== 'undefined' && window.grubberyTrinity && typeof window.grubberyTrinity.isValidPatp === 'function') {
       return window.grubberyTrinity.isValidPatp(raw);
@@ -4604,9 +4607,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (inp.focus) inp.focus();
     }
     renderDialerContacts('');
+    var seq = ++dialerFetchSeq;
     fetch('/grubbery/contacts/api/overlays')
       .then(function(r) { return r.ok ? r.json() : {}; })
       .then(function(data) {
+        if (seq !== dialerFetchSeq) return;
         data = data || {};
         dialerContacts = Object.keys(data).map(function(ship) {
           var f = data[ship] || {};
@@ -4620,6 +4625,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         renderDialerContacts(inp ? inp.value : '');
       })
       .catch(function() {
+        if (seq !== dialerFetchSeq) return;
         dialerContacts = [];
         dialerContactsLoaded = true;
         renderDialerContacts('');
