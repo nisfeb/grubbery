@@ -121,15 +121,33 @@
     (eval-armillary:helper inf-ok view-empty vend ~ ~ ~ `&)
   =/  s-live-free-off=armillary-state:helper
     (eval-armillary:helper inf-free view-empty vend ~ ~ ~ `|)
-  =/  sj=json  (status-json:helper s-ok)
+  =/  sj=json  (status-json-with-name:helper s-ok 'Jake')
+  =/  inf-http=json
+    %-  jobj
+    :~  ['mode' s+'lease']
+        ['base_url' s+'http://evil.example/v1']
+        ['key' s+'sk-secret']
+        ['free' b+|]
+        ['suggested' (jobj ~[['models' (jobj ~[['default' s+'m1']])]])]
+    ==
+  =/  s-http=armillary-state:helper  (eval-armillary:helper inf-http view-funded vend ~ ~ ~ ~)
   ;:  weld
     (expect-eq:test !>(%.y) !>(ready.s-ok))
     (expect-eq:test !>('$4.82') !>(balance-text.s-ok))
     (expect-eq:test !>('~nisfeb') !>(vendor.s-ok))
-    ::  status-json never leaks key or base_url
+    ::  status-json never leaks key or base_url, and reports upstream streaming truthfully
     (expect-eq:test !>(`json`~) !>((gj:helper sj 'key')))
     (expect-eq:test !>(`json`~) !>((gj:helper sj 'base_url')))
     (expect-eq:test !>(`json`b+&) !>((gj:helper sj 'ready')))
+    (expect-eq:test !>(`json`b+|) !>((gj:helper sj 'streaming')))
+    ::  cleartext non-localhost URL is refused so Bearer keys stay over TLS
+    (expect-eq:test !>(%.n) !>(configured.s-http))
+    (expect-eq:test !>(%.n) !>(ready.s-http))
+    ::  zero and negative balances count as low balance when configured and paid
+    (expect-eq:test !>(%.y) !>((is-low-balance:helper s-empty)))
+    (expect-eq:test !>(%.y) !>((is-low-balance:helper s-empty(balance -500))))
+    (expect-eq:test !>(%.n) !>((is-low-balance:helper s-free)))
+    (expect-eq:test !>(%.n) !>((is-low-balance:helper s-none)))
     ::  unfunded => configured=y, funded=n, ready=n
     (expect-eq:test !>(%.y) !>(configured.s-empty))
     (expect-eq:test !>(%.n) !>(funded.s-empty))
@@ -179,7 +197,7 @@
         'off (updates install immediately)'
         arm
     ==
-  =/  full=tape  (trip (build-system-prompt:helper 'Base guide.' ctx))
+  =/  full=tape  (trip (build-system-prompt-named:helper 'Base guide.' 'Jake' ctx))
   ;:  weld
     (expect:test !>(?=(^ (find "Base guide." full))))
     (expect:test !>(?=(^ (find "Current Ship Snapshot" full))))
@@ -228,9 +246,137 @@
     (expect-eq:test !>(`json`~) !>((gj:helper body 'temperature')))
     (expect-eq:test !>(`json`s+'stub/alpha') !>((gj:helper body 'model')))
     (expect-eq:test !>(4) !>((lent (ga:helper body 'messages'))))
-    (expect-eq:test !>(`(each [answer=@t model=@t truncated=?] @t)`[%& 'Click Install (+).' 'stub/alpha' |]) !>((parse-chat-reply:helper ok-raw)))
-    (expect-eq:test !>(`(each [answer=@t model=@t truncated=?] @t)`[%& 'Partial...' 'stub/alpha' &]) !>((parse-chat-reply:helper cut-raw)))
-    (expect-eq:test !>(`(each [answer=@t model=@t truncated=?] @t)`[%& (crip "Line 1\0aLine 2") 'stub/alpha' |]) !>((parse-chat-reply:helper arr-raw)))
-    (expect-eq:test !>(`(each [answer=@t model=@t truncated=?] @t)`[%| 'balance: empty']) !>((parse-chat-reply:helper err-raw)))
+    (expect-eq:test !>(`(each [answer=@t model=@t truncated=? usage=(unit chat-usage:helper)] @t)`[%& 'Click Install (+).' 'stub/alpha' | ~]) !>((parse-chat-reply-full:helper ok-raw)))
+    (expect-eq:test !>(`(each [answer=@t model=@t truncated=? usage=(unit chat-usage:helper)] @t)`[%& 'Partial...' 'stub/alpha' & ~]) !>((parse-chat-reply-full:helper cut-raw)))
+    (expect-eq:test !>(`(each [answer=@t model=@t truncated=? usage=(unit chat-usage:helper)] @t)`[%& (crip "Line 1\0aLine 2") 'stub/alpha' | ~]) !>((parse-chat-reply-full:helper arr-raw)))
+    (expect-eq:test !>(`(each [answer=@t model=@t truncated=? usage=(unit chat-usage:helper)] @t)`[%| 'balance: empty']) !>((parse-chat-reply-full:helper err-raw)))
+  ==
+::  +test-assistant-name-and-status: configurable name, low balance, stream mode
+::
+++  test-assistant-name-and-status
+  |.  ^-  tang
+  =/  inf-lease=json
+    %-  jobj
+    :~  ['mode' s+'lease']
+        ['base_url' s+'https://openrouter.ai/api/v1']
+        ['key' s+'sk-or-secret']
+        ['free' b+|]
+        ['suggested' (jobj ~[['models' (jobj ~[['assistant' s+'anthropic/claude-sonnet']])]])]
+    ==
+  =/  view-low=json   (jobj ~[['balance' n+'500000'] ['closed' b+|]])
+  =/  view-ok=json    (jobj ~[['balance' n+'2500000'] ['closed' b+|]])
+  =/  vend=json       (jobj ~[['ship' s+'~nisfeb']])
+  =/  s-low=armillary-state:helper  (eval-armillary:helper inf-lease view-low vend ~ ~ ~ ~)
+  =/  s-ok=armillary-state:helper   (eval-armillary:helper inf-lease view-ok vend ~ ~ ~ ~)
+  =/  sj=json  (status-json-with-name:helper s-low '  Scout [admin]  ')
+  =/  ctx=ship-context:helper
+    [~mun 'groundwire' ~ ~ ~ ~ 'off' s-ok]
+  =/  named-prompt=tape
+    (trip (build-system-prompt-named:helper 'You are {{ASSISTANT_NAME}}. Ask {{ASSISTANT_NAME}}.' 'Nova' ctx))
+  ;:  weld
+    (expect-eq:test !>('Jake') !>((clean-assistant-name:helper '')))
+    (expect-eq:test !>('Jake') !>((clean-assistant-name:helper '   ')))
+    (expect-eq:test !>('Scout admin') !>((clean-assistant-name:helper '  Scout [admin]  ')))
+    (expect-eq:test !>('Nova') !>((clean-assistant-name:helper '{{Nova}}')))
+    (expect-eq:test !>(%.y) !>((is-low-balance:helper s-low)))
+    (expect-eq:test !>(%.n) !>((is-low-balance:helper s-ok)))
+    (expect-eq:test !>(%.y) !>((supports-upstream-stream:helper s-ok)))
+    (expect-eq:test !>(`json`s+'Scout admin') !>((gj:helper sj 'assistant_name')))
+    (expect-eq:test !>(`json`b+&) !>((gj:helper sj 'low_balance')))
+    (expect-eq:test !>(`json`b+&) !>((gj:helper sj 'streaming')))
+    (expect-eq:test !>(`json`s+'/apps/armillary/api/checkout') !>((gj:helper sj 'topup_endpoint')))
+    (expect-eq:test !>(`json`~) !>((gj:helper sj 'key')))
+    (expect-eq:test !>(`json`~) !>((gj:helper sj 'base_url')))
+    (expect:test !>(?=(^ (find "You are Nova. Ask Nova." named-prompt))))
+  ==
+::  +test-streaming-sse-and-usage: incremental SSE parsing, usage, UTF-8 chunking
+::
+++  test-streaming-sse-and-usage
+  |.  ^-  tang
+  =/  sbody=json  (build-stream-chat-body:helper 'stub/alpha' 'sys' ~ 'hi')
+  =/  with-usage=@t
+    '{"model":"stub/alpha","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Done."}}],"usage":{"prompt_tokens":120,"completion_tokens":45,"total_tokens":165}}'
+  =/  full-rep=(each [answer=@t model=@t truncated=? usage=(unit chat-usage:helper)] @t)
+    (parse-chat-reply-full:helper with-usage)
+  ::  Split an SSE stream across two chunks mid-line AND include comment + usage + [DONE]
+  =/  c1=@t
+    (rap 3 ': OPENROUTER PROCESSING' `@t`10 'data: {"model":"m1","choices":[{"delta":{"content":"Hel' ~)
+  =/  c2=@t
+    (rap 3 'lo "}}]}' `@t`13 `@t`10 'data: {"choices":[{"delta":{"content":"world!"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}' `@t`10 'data: [DONE]' `@t`10 ~)
+  =/  p1=[rest=@t deltas=(list sse-delta:helper)]  (parse-sse-chunk:helper '' c1)
+  =/  p2=[rest=@t deltas=(list sse-delta:helper)]  (parse-sse-chunk:helper rest.p1 c2)
+  =/  all-ds=(list sse-delta:helper)  (weld deltas.p1 deltas.p2)
+  ::  UTF-8 chunking preserves multibyte characters and reassembles identically
+  =/  em=@t  (crip (tufa ~[`@c`0x2014]))
+  =/  long-txt=@t
+    (rap 3 'Groundwire ships connect over Ames ' em ' add friends in Contacts and approve permissions in Permits.' ~)
+  =/  chunks=(list @t)  (chunk-text-utf8:helper long-txt 24)
+  ::  CRLF split across chunks + lone CR + multibyte UTF-8 split across chunks
+  =/  sp1=@t
+    (rap 3 'data: {"choices":[{"delta":{"content":"a' `@t`0xe2 ~)
+  =/  sp2=@t
+    (rap 3 `@t`0x80 `@t`0x94 'b"}}]}' `@t`13 ~)
+  =/  sp3=@t
+    (rap 3 `@t`10 'data: {"error":{"code":429}}' `@t`13 'data: {"choices":[{"finish_reason":"content_filter"}]}' `@t`10 ~)
+  =/  q1=[rest=@t deltas=(list sse-delta:helper)]  (parse-sse-chunk:helper '' sp1)
+  =/  q2=[rest=@t deltas=(list sse-delta:helper)]  (parse-sse-chunk:helper rest.q1 sp2)
+  =/  q3=[rest=@t deltas=(list sse-delta:helper)]  (parse-sse-chunk:helper rest.q2 sp3)
+  =/  split-ds=(list sse-delta:helper)  :(weld deltas.q1 deltas.q2 deltas.q3)
+  =/  ab-em=@t  (rap 3 'a' em 'b' ~)
+  ::  Iris %finished tail flushing (M1): progress consumed prefix, full-file has trailing delta + usage
+  =/  prog-part=@t  (rap 3 'data: {"choices":[{"delta":{"content":"Hi"}}]}' `@t`10 'data: {"choices":[{"del' ~)
+  =/  fin-tail=@t   (rap 3 'ta":{"content":" there"}}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}' `@t`10 'data: [DONE]' ~)
+  =/  full-sse=@t   (cat 3 prog-part fin-tail)
+  =/  pr=[rest=@t deltas=(list sse-delta:helper)]  (parse-sse-chunk:helper '' prog-part)
+  =/  tail-ds=(list sse-delta:helper)
+    (sse-finished-deltas:helper rest.pr (met 3 prog-part) (met 3 full-sse) full-sse)
+  ::  Malformed UTF-8 falls back cleanly to a single chunk without crashing
+  =/  bad-utf8=@t  (rap 3 'ok' `@t`0xff 'end' ~)
+  ;:  weld
+    (expect-eq:test !>(`json`b+&) !>((gj:helper sbody 'stream')))
+    (expect-eq:test !>(`json`b+&) !>((gj:helper (gj:helper sbody 'stream_options') 'include_usage')))
+    (expect-eq:test !>(`json`~) !>((gj:helper sbody 'temperature')))
+    (expect-eq:test !>(`(each [answer=@t model=@t truncated=? usage=(unit chat-usage:helper)] @t)`[%& 'Done.' 'stub/alpha' | `[120 45 165]]) !>(full-rep))
+    (expect-eq:test !>(~) !>(deltas.p1))
+    (expect-eq:test !>('') !>(rest.p2))
+    (expect-eq:test !>(`(list sse-delta:helper)`~[[%model 'm1'] [%text 'Hello '] [%text 'world!'] [%finish 'stop'] [%usage [10 5 15]] [%done ~]]) !>(all-ds))
+    (expect:test !>((gth (lent chunks) 2)))
+    (expect-eq:test !>(long-txt) !>((rap 3 chunks)))
+    (expect-eq:test !>(`(list sse-delta:helper)`~[[%text ab-em] [%error 'provider error'] [%finish 'content_filter']]) !>(split-ds))
+    (expect-eq:test !>(`(list sse-delta:helper)`~[[%text 'Hi']]) !>(deltas.pr))
+    (expect-eq:test !>(`(list sse-delta:helper)`~[[%text ' there'] [%usage [3 2 5]] [%done ~]]) !>(tail-ds))
+    (expect-eq:test !>(`(list @t)`~[bad-utf8]) !>((chunk-text-utf8:helper bad-utf8 4)))
+    (expect-eq:test !>(%.y) !>((is-truncated-finish:helper 'length')))
+    (expect-eq:test !>(%.y) !>((is-truncated-finish:helper 'content_filter')))
+    (expect-eq:test !>(%.y) !>((is-truncated-finish:helper 'error')))
+    (expect-eq:test !>(%.n) !>((is-truncated-finish:helper 'stop')))
+  ==
+::  +test-security-guards: upstream URL scheme, JSON content-type, same-origin
+::
+++  test-security-guards
+  |.  ^-  tang
+  ;:  weld
+    (expect-eq:test !>(%.y) !>((safe-upstream-url:helper 'https://openrouter.ai/api/v1')))
+    (expect-eq:test !>(%.y) !>((safe-upstream-url:helper 'http://localhost:8080/v1')))
+    (expect-eq:test !>(%.y) !>((safe-upstream-url:helper 'http://127.0.0.1:8080/v1')))
+    (expect-eq:test !>(%.y) !>((safe-upstream-url:helper 'http://[::1]:8080/v1')))
+    (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'http://evil.example/v1')))
+    (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'http://localhost.evil.example/v1')))
+    (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'http://localhost:1@evil.example/v1')))
+    (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'http://localhost:evil/v1')))
+    (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'https://user@openrouter.ai/v1')))
+    (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'https://openrouter.ai/v1 bad')))
+    (expect-eq:test !>(%.n) !>((safe-upstream-url:helper '')))
+    (expect-eq:test !>(%.y) !>((is-json-content-type:helper ~[['Content-Type' 'application/json; charset=utf-8']])))
+    (expect-eq:test !>(%.y) !>((is-json-content-type:helper ~[['content-type' 'application/json']])))
+    (expect-eq:test !>(%.n) !>((is-json-content-type:helper ~[['content-type' 'text/plain']])))
+    (expect-eq:test !>(%.n) !>((is-json-content-type:helper ~)))
+    (expect-eq:test !>(%.y) !>((check-same-origin:helper ~[['host' 'ship.local:8080']])))
+    (expect-eq:test !>(%.y) !>((check-same-origin:helper ~[['host' 'ship.local:8080'] ['origin' 'https://ship.local:8080']])))
+    (expect-eq:test !>(%.y) !>((check-same-origin:helper ~[['host' '127.0.0.1:8080'] ['x-forwarded-host' 'ship.example, proxy.internal'] ['origin' 'https://ship.example']])))
+    (expect-eq:test !>(%.n) !>((check-same-origin:helper ~[['host' 'ship.local:8080'] ['origin' 'https://evil.example']])))
+    (expect-eq:test !>(%.n) !>((check-same-origin:helper ~[['host' 'ship.local:8080'] ['origin' 'null']])))
+    (expect-eq:test !>(%.n) !>((check-same-origin:helper ~[['origin' 'https://ship.local']])))
+    (expect-eq:test !>(`@ud`4) !>((met 3 (trim-utf8:helper (rap 3 ~['abc' `@t`0xff 'defgh']) 4))))
   ==
 --

@@ -1,57 +1,243 @@
 var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell's own root
-  // inbox bell: landscape-style notifications panel over the tiles
+  // inbox bell: prioritized notifications panel and home Inbox card
   var NBALL = 'apps/shell/notifications';
   var PS = window.grubberyPermitSummary;
   var bellNotes = [];
   var bellAdvOpen = {};
   var bellAckNote = '';
+  var bellFetchSeq = 0;
+  var bellRefreshTimer = null;
+  var bellLastFocus = null;
+  var bellPendingAcks = {};
+  var bellPendingClears = {};
+  var BELL_PENDING_TTL_MS = 8000;
+  var INBOX_DISMISSED_KEY = 'grubbery-inbox-dismissed';
 
-  // Pending permission requests belong in the bell too. An app that has asked
-  // for roads and not been answered is exactly the thing this panel exists to
-  // draw the user to. The bell reads the permissions caches directly and
-  // lists each unanswered ask as a manual-grant card that opens the
-  // permissions page on that app, in its own section above regular inbox
-  // notes. They are not dismissed by "Mark all as read"; they resolve only
-  // when you review and approve (or freeze) them.
+  function loadInboxDismissed() {
+    try {
+      if (typeof sessionStorage === 'undefined') return {};
+      var raw = sessionStorage.getItem(INBOX_DISMISSED_KEY);
+      if (!raw) return {};
+      var parsed = JSON.parse(raw);
+      return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+    } catch (e) { return {}; }
+  }
+  function saveInboxDismissed() {
+    try {
+      if (typeof sessionStorage === 'undefined') return;
+      var keys = Object.keys(inboxDismissed);
+      if (!keys.length) sessionStorage.removeItem(INBOX_DISMISSED_KEY);
+      else sessionStorage.setItem(INBOX_DISMISSED_KEY, JSON.stringify(inboxDismissed));
+    } catch (e) {}
+  }
+  var inboxDismissed = loadInboxDismissed();
+
+  var inboxUtil = window.grubberyInboxUtil || {
+    SVGS: { inbox: '', check: '', clear: '', close: '', app: '', dm: '', permission: '', system: '' },
+    safeUrl: function(u) {
+      var s = String(u || '').replace(/[\u0000-\u0020]/g, '');
+      if (!s || s.slice(0, 2) === '//' || s.indexOf('\\') >= 0) return false;
+      return !/^[a-z][a-z0-9+.\-]*:/i.test(s) || /^(https?|mailto):/i.test(s);
+    },
+    safeLocalUrl: function(u) {
+      return /^\/(?![/\\])/.test(String(u || '').replace(/[\u0000-\u0020]/g, ''));
+    },
+    safeNoteUrl: function(n, kind) {
+      var u = (n && n.metadata && n.metadata.url) || '';
+      if (!u || typeof u !== 'string') return '';
+      if (kind === 'permission') return this.safeLocalUrl(u) ? u : '';
+      return this.safeUrl(u) ? u : '';
+    },
+    ago: function(ms) {
+      if (!ms || typeof ms !== 'number') return '';
+      var s = Math.floor((Date.now() - ms) / 1000);
+      if (s < 60) return 'now';
+      if (s < 3600) return Math.floor(s / 60) + 'm';
+      if (s < 86400) return Math.floor(s / 3600) + 'h';
+      return Math.floor(s / 86400) + 'd';
+    },
+    classify: function(n) { return (n && n.ask) ? 'permission' : 'app'; },
+    priorityRank: function(n) { return (n && n.ask) ? 3 : 1; },
+    compareNotes: function(a, b) {
+      var ra = (a && a.mack != null) ? 1 : 0, rb = (b && b.mack != null) ? 1 : 0;
+      if (ra !== rb) return ra - rb;
+      return ((b && b.created_ms) || 0) - ((a && a.created_ms) || 0);
+    },
+    dedupeDashboardUnread: function(unread) { return unread || []; },
+    resolveApp: function(n) {
+      var nm = String((n && n.app) || 'Notification');
+      return { name: nm, image: '', color: '', kind: (n && n.ask) ? 'permission' : 'app', svgKind: 'app', initial: (nm.charAt(0) || '?').toUpperCase(), tile: null };
+    },
+    formatCopy: function(n, kind, appInfo) {
+      var md = (n && n.metadata) || {};
+      return {
+        title: md.title || (appInfo && appInfo.name) || 'Notification',
+        subtitle: md.body || '',
+        badge: '',
+        time: (n && !n.ask && n.created_ms) ? this.ago(n.created_ms) : ''
+      };
+    },
+    createIconEl: function(doc, appInfo, kind) {
+      var el = doc.createElement('span');
+      el.className = 'inbox-icon kind-' + (kind || 'app');
+      el.setAttribute('aria-hidden', 'true');
+      return el;
+    }
+  };
+  var INBOX_SVGS = inboxUtil.SVGS;
+
+  function getTilesForInbox() {
+    return (typeof allTiles !== 'undefined' && Array.isArray(allTiles)) ? allTiles : [];
+  }
+
+  function isBellOpen() {
+    var bd = document.getElementById('bell-backdrop');
+    return !!(bd && bd.classList && bd.classList.contains('open'));
+  }
+
+  function pruneBellPending() {
+    var now = Date.now();
+    Object.keys(bellPendingAcks).forEach(function(id) {
+      if (now - bellPendingAcks[id] > BELL_PENDING_TTL_MS) delete bellPendingAcks[id];
+    });
+    Object.keys(bellPendingClears).forEach(function(id) {
+      if (now - bellPendingClears[id] > BELL_PENDING_TTL_MS) delete bellPendingClears[id];
+    });
+  }
+
+  function applyBellPending(notes) {
+    pruneBellPending();
+    return notes.filter(function(n) {
+      return n && !bellPendingClears[n.id];
+    }).map(function(n) {
+      if (bellPendingAcks[n.id] && n.mack == null) {
+        return Object.assign({}, n, { mack: bellPendingAcks[n.id] });
+      }
+      return n;
+    });
+  }
+
+  function focusSiblingRow(containerId, selector, fallbackIndex) {
+    var box = document.getElementById(containerId);
+    if (!box || !box.querySelectorAll) return;
+    var rows = box.querySelectorAll(selector);
+    if (rows.length) {
+      var idx = Math.min(Math.max(0, fallbackIndex || 0), rows.length - 1);
+      var btn = rows[idx].querySelector ? rows[idx].querySelector('button, a') : null;
+      if (btn && typeof btn.focus === 'function') btn.focus();
+      return;
+    }
+    var panel = containerId === 'bell-notes' ? document.getElementById('bell-panel') : null;
+    if (panel && typeof panel.focus === 'function') panel.focus();
+  }
+
+  // Pending permission requests belong in the inbox too. The shell reads the
+  // permissions caches directly and lists each unanswered ask as a manual
+  // review item below incoming DMs. They are not dismissed by "Mark all as
+  // read"; they resolve only when reviewed and approved or frozen.
   function sameRoads(a, b) { return PS.sameRoads(a, b); }
   function roadsOf(x) { return (x || []).map(PS.roadOf); }
   // the asks nobody has ruled on: never approved, or approved against a
   // different declaration than the one standing now. The bell counts these
   // and the tiles warn on them, so the test lives in one place.
-  function unansweredAsks() {
+  function unansweredAsksResult() {
     return Promise.all([
-      fetch('/apps/grubbery/asks.json').then(function(r) { return r.json(); }).catch(function() { return []; }),
-      fetch('/apps/grubbery/approved.json').then(function(r) { return r.json(); }).catch(function() { return {}; })
+      fetch('/apps/grubbery/asks.json').then(function(r) {
+        if (!r || r.ok === false) throw new Error('asks');
+        return r.json();
+      }),
+      fetch('/apps/grubbery/approved.json').then(function(r) {
+        if (!r || r.ok === false) throw new Error('approved');
+        return r.json();
+      })
     ]).then(function(res) {
-      var asks = res[0] || [], approved = res[1] || {};
-      return asks.filter(function(a) { return PS.isAskPending(a, approved[a.app]); });
+      var asks = Array.isArray(res[0]) ? res[0] : [];
+      var approved = (res[1] && typeof res[1] === 'object') ? res[1] : {};
+      return {
+        ok: true,
+        items: asks.filter(function(a) { return PS.isAskPending(a, approved[a.app]); })
+      };
+    }).catch(function() {
+      return { ok: false, items: [] };
+    });
+  }
+  function unansweredAsks() {
+    return unansweredAsksResult().then(function(r) { return r.items; });
+  }
+  function pendingAsksResult() {
+    return unansweredAsksResult().then(function(res) {
+      if (!res.ok) return { ok: false, items: [] };
+      return {
+        ok: true,
+        items: res.items.map(function(a) {
+          var sum = PS.summarizeAsk(a);
+          return { id: 'ask:' + a.app, app: PS.displayAppName(a.app), created_ms: 0, mack: null, ask: true,
+                   askData: a, summary: sum,
+                   metadata: { title: 'This app wants to do these things:',
+                               body: '',
+                               url: '/apps/grubbery/permits?app=' + encodeURIComponent(a.app) } };
+        })
+      };
     });
   }
   function pendingAsks() {
-    return unansweredAsks().then(function(asks) {
-      return asks.map(function(a) {
-        var sum = PS.summarizeAsk(a);
-        return { id: 'ask:' + a.app, app: PS.displayAppName(a.app), created_ms: 0, mack: null, ask: true,
-                 askData: a, summary: sum,
-                 metadata: { title: 'This app wants to do these things:',
-                             body: '',
-                             url: '/apps/grubbery/permits?app=' + encodeURIComponent(a.app) } };
-      });
-    });
+    return pendingAsksResult().then(function(r) { return r.items; });
   }
   function bellFetch() {
-    return Promise.all([
-      fetch('/grubbery/ball/' + NBALL + '/inbox.inbox?blot=/json').then(function(r) { return r.json(); }).catch(function() { return []; }),
-      pendingAsks()
-    ]).then(function(res) { bellNotes = (res[1] || []).concat(res[0] || []); bellBadge(); })
-      .catch(function() {});
+    var seq = ++bellFetchSeq;
+    var inboxReq = fetch('/grubbery/ball/' + NBALL + '/inbox.inbox?blot=/json')
+      .then(function(r) {
+        if (!r || r.ok === false) throw new Error('inbox');
+        return r.json();
+      })
+      .then(function(data) {
+        return { ok: Array.isArray(data), items: Array.isArray(data) ? data : [] };
+      })
+      .catch(function() {
+        return { ok: false, items: [] };
+      });
+    return Promise.all([inboxReq, pendingAsksResult()]).then(function(res) {
+      if (seq !== bellFetchSeq) return;
+      var inboxRes = res[0];
+      var asksRes = res[1];
+      if (!inboxRes.ok && !asksRes.ok) return;
+      var nextNotes = inboxRes.ok
+        ? applyBellPending(inboxRes.items)
+        : bellNotes.filter(function(x) { return x && !x.ask; });
+      var nextAsks = asksRes.ok
+        ? asksRes.items
+        : bellNotes.filter(function(x) { return x && !!x.ask; });
+      bellNotes = nextAsks.concat(nextNotes);
+      // Only prune dismissed IDs when both fetches succeeded so transient errors never drop dismissals.
+      if (inboxRes.ok && asksRes.ok) {
+        var liveIds = {};
+        bellNotes.forEach(function(item) { if (item && item.id) liveIds[item.id] = true; });
+        var pruned = false;
+        Object.keys(inboxDismissed).forEach(function(k) {
+          if (!liveIds[k]) { delete inboxDismissed[k]; pruned = true; }
+        });
+        if (pruned) saveInboxDismissed();
+      }
+      bellBadge();
+    }).catch(function() {});
+  }
+  function scheduleBellRefresh() {
+    if (bellRefreshTimer) clearTimeout(bellRefreshTimer);
+    bellRefreshTimer = setTimeout(function() {
+      bellRefreshTimer = null;
+      bellFetch().then(function() { if (isBellOpen()) bellRender(); });
+    }, 350);
   }
   // asks change when a user grants or an app installs; keep the pip honest
-  setInterval(function() { bellFetch().then(function() { if (document.getElementById('bell-backdrop').classList.contains('open')) bellRender(); }); }, 60000);
+  setInterval(function() { bellFetch().then(function() { if (isBellOpen()) bellRender(); }); }, 60000);
 
   function bellBadge() {
-    var n = bellNotes.filter(function(x) { return x.mack == null; }).length;
-    var hasAsks = bellNotes.some(function(x) { return x.ask; });
+    var asks = bellNotes.filter(function(x) { return !!x.ask; });
+    var rawUnread = bellNotes.filter(function(x) { return !x.ask && x.mack == null; });
+    var visibleUnread = inboxUtil.dedupeDashboardUnread(rawUnread, asks, PS);
+    var n = asks.length + visibleUnread.length;
+    var hasAsks = asks.length > 0;
+    var hasDms = visibleUnread.some(function(x) { return inboxUtil.classify(x) === 'dm'; });
     var c = document.getElementById('bell-count');
     if (c) {
       c.textContent = n > 99 ? '99+' : n;
@@ -61,17 +247,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (bell) {
       bell.classList.toggle('live', n > 0);
       bell.classList.toggle('has-asks', hasAsks);
+      bell.classList.toggle('has-dms', hasDms);
     }
     if (typeof renderBento === 'function') renderBento();
+    if (typeof syncTrinityBar === 'function') syncTrinityBar();
   }
 
-  function bellAgo(ms) {
-    var s = Math.floor((Date.now() - ms) / 1000);
-    if (s < 60) return 'now';
-    if (s < 3600) return Math.floor(s / 60) + 'm';
-    if (s < 86400) return Math.floor(s / 3600) + 'h';
-    return Math.floor(s / 86400) + 'd';
-  }
+  function bellAgo(ms) { return inboxUtil.ago(ms); }
 
   function bellAdvHTML(a) {
     if (!a) return '';
@@ -109,6 +291,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function renderAskCard(n) {
     var md = n.metadata || {};
     var sum = n.summary || PS.summarizeAsk(n.askData);
+    var appInfo = inboxUtil.resolveApp(n, getTilesForInbox(), PS);
     var advOpen = !!bellAdvOpen[n.id];
     var d = document.createElement('div');
     d.className = 'bn bn-ask';
@@ -125,10 +308,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           var optHTML = it.optional ? '<span class="bn-sum-tag">optional</span>' : '';
           return '<li class="' + cls + '"><span class="bn-sum-dot" aria-hidden="true"></span><span class="bn-sum-text">' + esc(it.label) + sevHTML + optHTML + whyHTML + '</span></li>';
         }).join('') + '</ul>'
-      : '<div class="bn-body">This app does not request any extra permissions.</div>';
+      : '<div class="bn-body">No extra permissions requested.</div>';
     d.innerHTML =
       '<div class="bn-ask-body">' +
         '<div class="bn-ask-top">' +
+          '<span class="bn-ask-icon-slot"></span>' +
           '<span class="bn-app">' + esc(n.app) + '</span>' +
           '<span class="bn-req-badge">Manual approval</span>' +
         '</div>' +
@@ -140,6 +324,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           '<button type="button" class="hdr-btn primary bn-review-btn">Review</button>' +
         '</div>' +
       '</div>';
+    var iconSlot = d.querySelector('.bn-ask-icon-slot');
+    if (iconSlot) {
+      iconSlot.appendChild(inboxUtil.createIconEl(document, appInfo, 'permission', typeof isLightColor === 'function' ? isLightColor : null));
+    }
     var advBtn = d.querySelector('.bn-adv-btn');
     var advPanel = d.querySelector('.bn-adv-panel');
     advBtn.onclick = function(e) {
@@ -159,24 +347,135 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return d;
   }
 
+  function renderBellNoteRow(n, tiles, rowIdx) {
+    var md = n.metadata || {};
+    var acked = n.mack != null;
+    var kind = inboxUtil.classify(n);
+    var appInfo = inboxUtil.resolveApp(n, tiles, PS);
+    var copy = inboxUtil.formatCopy(n, kind, appInfo, PS);
+
+    var d = document.createElement('div');
+    d.className = 'bn' + (acked ? ' acked' : '') + ' kind-' + kind;
+    d.dataset.noteId = String(n.id || '');
+    d.dataset.kind = kind;
+
+    var mainBtn = document.createElement('button');
+    mainBtn.type = 'button';
+    mainBtn.className = 'bn-main';
+    mainBtn.onclick = function() {
+      if (!acked) bellAck(n.id);
+      var targetUrl = inboxUtil.safeNoteUrl ? inboxUtil.safeNoteUrl(n, kind) : (md.url && safeUrl(md.url) ? md.url : '');
+      if (targetUrl) window.open(targetUrl, '_blank', 'noopener');
+    };
+    mainBtn.appendChild(inboxUtil.createIconEl(document, appInfo, kind, typeof isLightColor === 'function' ? isLightColor : null));
+
+    var body = document.createElement('span');
+    body.className = 'bn-content';
+
+    var top = document.createElement('span');
+    top.className = 'bn-top';
+    var appEl = document.createElement('span');
+    appEl.className = 'bn-app' + (kind === 'dm' ? ' is-dm' : '');
+    appEl.textContent = appInfo.name;
+    top.appendChild(appEl);
+    if (copy.badge) {
+      var bdg = document.createElement('span');
+      bdg.className = 'inbox-badge is-' + kind;
+      bdg.textContent = copy.badge;
+      top.appendChild(bdg);
+    }
+    if (copy.time) {
+      var tm = document.createElement('span');
+      tm.className = 'bn-time';
+      tm.textContent = copy.time;
+      top.appendChild(tm);
+    }
+    body.appendChild(top);
+
+    var titleEl = document.createElement('span');
+    titleEl.className = 'bn-title';
+    titleEl.textContent = copy.title;
+    body.appendChild(titleEl);
+
+    if (copy.subtitle) {
+      var subEl = document.createElement('span');
+      subEl.className = 'bn-body';
+      subEl.textContent = copy.subtitle;
+      body.appendChild(subEl);
+    }
+    mainBtn.appendChild(body);
+    d.appendChild(mainBtn);
+
+    var acts = document.createElement('div');
+    acts.className = 'bn-acts';
+    if (!acked) {
+      var readBtn = document.createElement('button');
+      readBtn.type = 'button';
+      readBtn.className = 'inbox-act inbox-act-read';
+      readBtn.dataset.action = 'read';
+      readBtn.title = 'Mark as read';
+      readBtn.setAttribute('aria-label', 'Mark as read: ' + copy.title);
+      readBtn.textContent = 'Mark as read';
+      readBtn.onclick = function(e) {
+        e.stopPropagation();
+        bellAck(n.id);
+        focusSiblingRow('bell-notes', '.bn', rowIdx);
+      };
+      acts.appendChild(readBtn);
+    }
+    var clrBtn = document.createElement('button');
+    clrBtn.type = 'button';
+    clrBtn.className = 'inbox-act inbox-act-clear';
+    clrBtn.dataset.action = 'clear';
+    clrBtn.title = 'Clear';
+    clrBtn.setAttribute('aria-label', 'Clear: ' + copy.title);
+    clrBtn.textContent = 'Clear';
+    clrBtn.onclick = function(e) {
+      e.stopPropagation();
+      bellClear(n.id);
+      focusSiblingRow('bell-notes', '.bn', rowIdx);
+    };
+    acts.appendChild(clrBtn);
+
+    d.appendChild(acts);
+    return d;
+  }
+
   function bellRender() {
     var el = document.getElementById('bell-notes');
+    if (!el) return;
     el.innerHTML = '';
+    var tiles = getTilesForInbox();
     var asks = bellNotes.filter(function(n) { return !!n.ask; })
       .sort(function(a, b) { return String(a.app || '').localeCompare(String(b.app || '')); });
     var notes = bellNotes.filter(function(n) { return !n.ask; })
-      .sort(function(a, b) { return (b.created_ms || 0) - (a.created_ms || 0); });
-    var anyUnacked = notes.some(function(n) { return n.mack == null; });
-    var anyAcked = notes.some(function(n) { return n.mack != null; });
+      .sort(inboxUtil.compareNotes);
+
+    var dedupedUnread = inboxUtil.dedupeDashboardUnread(
+      notes.filter(function(n) { return n.mack == null; }),
+      asks,
+      PS
+    );
+    var unreadDms = dedupedUnread.filter(function(n) { return inboxUtil.classify(n) === 'dm'; });
+    var unreadOther = dedupedUnread.filter(function(n) { return inboxUtil.classify(n) !== 'dm'; });
+    var readNotes = notes.filter(function(n) { return n.mack != null; });
+
+    var anyUnacked = unreadDms.length > 0 || unreadOther.length > 0;
+    var anyAcked = readNotes.length > 0;
     var ackBtn = document.getElementById('bell-ack-all');
-    ackBtn.style.display = anyUnacked ? '' : 'none';
-    ackBtn.title = asks.length
-      ? 'Marks notifications as read. Permission requests require manual review and are not dismissed.'
-      : 'Mark all notifications as read';
+    if (ackBtn) {
+      ackBtn.style.display = anyUnacked ? '' : 'none';
+      ackBtn.title = asks.length
+        ? 'Marks notifications as read. Permission requests require manual review.'
+        : 'Mark all notifications as read';
+    }
     var clrBtn = document.getElementById('bell-clear-read');
     if (clrBtn) clrBtn.style.display = anyAcked ? '' : 'none';
+    var clrAllBtn = document.getElementById('bell-clear-all');
+    if (clrAllBtn) clrAllBtn.style.display = notes.length ? '' : 'none';
+
     if (!asks.length && !notes.length) {
-      el.innerHTML = '<div class="bn-empty">nothing here — a quiet ship</div>';
+      el.innerHTML = '<div class="bn-empty">No notifications</div>';
       return;
     }
     if (bellAckNote && asks.length) {
@@ -185,68 +484,64 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       banner.textContent = bellAckNote;
       el.appendChild(banner);
     }
-    if (asks.length) {
-      var secHead = document.createElement('div');
-      secHead.className = 'bn-sec-head';
-      secHead.innerHTML =
-        '<div class="bn-sec-title">Permission requests <span class="bn-sec-count">' + asks.length + '</span></div>' +
-        '<div class="bn-sec-sub">Manual approval required — these are not dismissed by \u201cMark all as read\u201d and stay until you review and grant (or freeze) them.</div>';
-      el.appendChild(secHead);
-      asks.forEach(function(n) { el.appendChild(renderAskCard(n)); });
+
+    function addSectionHead(title, count, sub, extraCls) {
+      var head = document.createElement('div');
+      head.className = 'bn-sec-head' + (extraCls ? (' ' + extraCls) : '');
+      head.innerHTML =
+        '<div class="bn-sec-title">' + esc(title) +
+          (count != null ? ' <span class="bn-sec-count">' + count + '</span>' : '') +
+        '</div>' +
+        (sub ? '<div class="bn-sec-sub">' + esc(sub) + '</div>' : '');
+      el.appendChild(head);
     }
-    if (notes.length) {
-      if (asks.length) {
-        var noteHead = document.createElement('div');
-        noteHead.className = 'bn-sec-head bn-sec-notes';
-        noteHead.innerHTML = '<div class="bn-sec-title">Notifications</div>';
-        el.appendChild(noteHead);
+
+    var renderedAny = false;
+    var rowIdx = 0;
+    // 1. Incoming DMs / chat messages ALWAYS at the very top
+    if (unreadDms.length) {
+      addSectionHead('Direct messages', unreadDms.length, '', 'bn-sec-dm');
+      unreadDms.forEach(function(n) { el.appendChild(renderBellNoteRow(n, tiles, rowIdx++)); });
+      renderedAny = true;
+    }
+    // 2. Unread app & system notifications
+    if (unreadOther.length) {
+      if (renderedAny || asks.length || readNotes.length) {
+        addSectionHead('Notifications', unreadOther.length, '', renderedAny ? 'bn-sec-notes' : '');
       }
-      notes.forEach(function(n) {
-        var md = n.metadata || {};
-        var acked = n.mack != null;
-        var d = document.createElement('div');
-        d.className = 'bn' + (acked ? ' acked' : '');
-        d.innerHTML =
-          '<div style="min-width:0;flex:1">' +
-            '<span class="bn-app">' + esc(n.app) + '</span> ' +
-            '<span class="bn-time">' + bellAgo(n.created_ms) + '</span>' +
-            '<div class="bn-title">' + esc(md.title || '(untitled)') + '</div>' +
-            (md.body ? '<div class="bn-body">' + esc(md.body) + '</div>' : '') +
-          '</div>';
-        var acts = document.createElement('div');
-        acts.className = 'bn-acts';
-        if (!acked) {
-          var b = document.createElement('button');
-          b.className = 'hdr-btn';
-          b.textContent = 'Mark as read';
-          b.onclick = function(e) { e.stopPropagation(); bellAck(n.id); };
-          acts.appendChild(b);
-        }
-        var t = document.createElement('button');
-        t.className = 'bn-del';
-        t.textContent = '✕';
-        t.title = 'Delete';
-        t.onclick = function(e) { e.stopPropagation(); bellClear(n.id); };
-        acts.appendChild(t);
-        d.appendChild(acts);
-        if (md.url || !acked) {
-          d.style.cursor = 'pointer';
-          d.onclick = function() {
-            if (!acked) bellAck(n.id);
-            if (md.url && safeUrl(md.url)) window.open(md.url, '_blank', 'noopener');
-          };
-        }
-        el.appendChild(d);
-      });
+      unreadOther.forEach(function(n) { el.appendChild(renderBellNoteRow(n, tiles, rowIdx++)); });
+      renderedAny = true;
+    }
+    // 3. Pending permission requests (below DMs & active messages)
+    if (asks.length) {
+      addSectionHead(
+        'Permission requests',
+        asks.length,
+        'Manual approval required. Ignored by \u201cMark all as read\u201d.',
+        renderedAny ? 'bn-sec-notes' : ''
+      );
+      asks.forEach(function(n) { el.appendChild(renderAskCard(n)); rowIdx++; });
+      renderedAny = true;
+    }
+    // 4. Read history at the bottom
+    if (readNotes.length) {
+      if (renderedAny) addSectionHead('Read', readNotes.length, '', 'bn-sec-notes');
+      readNotes.forEach(function(n) { el.appendChild(renderBellNoteRow(n, tiles, rowIdx++)); });
     }
   }
 
   function bellPoke(body, cb) {
-    fetch(API + '/poke/' + NBALL + '/main.sig?blot=/json', {
+    return fetch(API + '/poke/' + NBALL + '/main.sig?blot=/json', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
-    }).catch(function() {}).then(function() { if (cb) cb(); });
+    })
+      .then(function(r) { return !!(r && r.ok !== false); }, function() { return false; })
+      .then(function(ok) {
+        if (!cb) return ok;
+        try { cb(ok); } catch (e) {}
+        return ok;
+      });
   }
 
   // profile: who this ship is. The @p for now; the panel is where a filled-in
@@ -256,6 +551,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function openSettings() {
     setMenu();
     document.getElementById('pref-solo').checked = !prefs['hide-solo-suites'];
+    var nameInp = document.getElementById('pref-assistant-name');
+    if (nameInp) nameInp.value = getAssistantName();
     var resetBtn = document.getElementById('reset-layout-btn');
     if (resetBtn) {
       resetBtn.style.display = (getPinned().length || getOrder().length) ? '' : 'none';
@@ -456,57 +753,294 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     else say('could not copy');
   }
 
+  function activeFocusEl() {
+    if (typeof document === 'undefined') return null;
+    var el = document.activeElement || null;
+    while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+      el = el.shadowRoot.activeElement;
+    }
+    return el;
+  }
+
   function openBell(e) {
     if (e && e.preventDefault) e.preventDefault();
-    document.getElementById('bell-backdrop').classList.add('open');
+    if (isBellOpen()) {
+      bellFetch().then(function() { if (isBellOpen()) bellRender(); });
+      return;
+    }
+    bellLastFocus = activeFocusEl();
+    var bd = document.getElementById('bell-backdrop');
+    if (bd) bd.classList.add('open');
     bellRender();
-    bellFetch().then(bellRender);
+    var panel = document.getElementById('bell-panel');
+    if (panel && typeof panel.focus === 'function') panel.focus();
+    bellFetch().then(function() { if (isBellOpen()) bellRender(); });
   }
   function closeBell(e) {
     if (e.target === document.getElementById('bell-backdrop')) closeBellNow();
   }
   function closeBellNow() {
     bellAckNote = '';
-    document.getElementById('bell-backdrop').classList.remove('open');
+    var bd = document.getElementById('bell-backdrop');
+    if (bd) bd.classList.remove('open');
+    var prev = bellLastFocus;
+    bellLastFocus = null;
+    var stillAttached = prev && (
+      typeof prev.isConnected === 'boolean'
+        ? prev.isConnected
+        : (document.body && typeof document.body.contains === 'function' ? document.body.contains(prev) : true)
+    );
+    if (stillAttached && typeof prev.focus === 'function') {
+      prev.focus();
+    } else {
+      var fallback = document.getElementById('bell') || document.getElementById('trinity-bar');
+      if (fallback && typeof fallback.focus === 'function') fallback.focus();
+    }
+  }
+  function trapDialogFocus(e, panelId) {
+    var panel = document.getElementById(panelId);
+    if (!panel || !panel.querySelectorAll) return;
+    var all = Array.prototype.slice.call(panel.querySelectorAll('button, a, input, textarea, select, [tabindex]'));
+    var focusables = all.filter(function(el) {
+      if (!el || el.disabled || el.hidden) return false;
+      if (el.getAttribute && el.getAttribute('tabindex') === '-1') return false;
+      if (el.style && el.style.display === 'none') return false;
+      var cur = el.parentNode;
+      while (cur && cur !== panel) {
+        if (cur.hidden || (cur.style && cur.style.display === 'none')) return false;
+        cur = cur.parentNode;
+      }
+      return true;
+    });
+    if (!focusables.length) {
+      if (e.preventDefault) e.preventDefault();
+      if (typeof panel.focus === 'function') panel.focus();
+      return;
+    }
+    var first = focusables[0];
+    var last = focusables[focusables.length - 1];
+    var curEl = activeFocusEl();
+    if (e.shiftKey) {
+      if (curEl === first || curEl === panel || focusables.indexOf(curEl) < 0) {
+        if (e.preventDefault) e.preventDefault();
+        if (typeof last.focus === 'function') last.focus();
+      }
+    } else if (curEl === last || focusables.indexOf(curEl) < 0) {
+      if (e.preventDefault) e.preventDefault();
+      if (typeof first.focus === 'function') first.focus();
+    }
+  }
+  function trapBellFocus(e) {
+    if (!e || e.key !== 'Tab' || !isBellOpen() || hasTopOverlayOpen()) return;
+    trapDialogFocus(e, 'bell-panel');
+  }
+  function trapDialerFocus(e) {
+    var back = document.getElementById('dialer-backdrop');
+    if (!e || e.key !== 'Tab' || !back || !back.classList.contains('open')) return;
+    trapDialogFocus(e, 'dialer-panel');
   }
   function bellClear(id) {
-    bellPoke({ action: 'clear', id: id }, function() {
-      setTimeout(function() { bellFetch().then(bellRender); }, 350);
+    ++bellFetchSeq;
+    var idx = -1;
+    var removed = null;
+    for (var i = 0; i < bellNotes.length; i++) {
+      if (bellNotes[i] && bellNotes[i].id === id && !bellNotes[i].ask) {
+        idx = i;
+        removed = bellNotes[i];
+        break;
+      }
+    }
+    bellPendingClears[id] = Date.now();
+    if (idx >= 0) {
+      bellNotes.splice(idx, 1);
+      if (inboxDismissed[id]) { delete inboxDismissed[id]; saveInboxDismissed(); }
+      bellBadge();
+      if (isBellOpen()) bellRender();
+    }
+    bellPoke({ action: 'clear', id: id }, function(ok) {
+      if (!ok) {
+        delete bellPendingClears[id];
+        if (removed && !bellNotes.some(function(x) { return x && x.id === id; })) {
+          bellNotes.splice(Math.min(idx, bellNotes.length), 0, removed);
+          bellBadge();
+          if (isBellOpen()) bellRender();
+        }
+      } else {
+        scheduleBellRefresh();
+      }
     });
   }
 
   function bellAck(id) {
-    bellPoke({ action: 'ack', id: id }, function() {
-      setTimeout(function() { bellFetch().then(bellRender); }, 350);
+    ++bellFetchSeq;
+    var item = null;
+    for (var i = 0; i < bellNotes.length; i++) {
+      if (bellNotes[i] && bellNotes[i].id === id && !bellNotes[i].ask) {
+        item = bellNotes[i];
+        break;
+      }
+    }
+    var prevMack = item ? item.mack : null;
+    var now = Date.now();
+    bellPendingAcks[id] = now;
+    if (item && item.mack == null) {
+      item.mack = now;
+      if (inboxDismissed[id]) { delete inboxDismissed[id]; saveInboxDismissed(); }
+      bellBadge();
+      if (isBellOpen()) bellRender();
+    }
+    bellPoke({ action: 'ack', id: id }, function(ok) {
+      if (!ok) {
+        delete bellPendingAcks[id];
+        for (var j = 0; j < bellNotes.length; j++) {
+          if (bellNotes[j] && bellNotes[j].id === id && !bellNotes[j].ask) {
+            bellNotes[j].mack = prevMack;
+            break;
+          }
+        }
+        bellBadge();
+        if (isBellOpen()) bellRender();
+        bellFetch().then(function() { if (isBellOpen()) bellRender(); });
+      } else {
+        scheduleBellRefresh();
+      }
     });
   }
-  function bellAckAll() {
-    var un = bellNotes.filter(function(n) { return n.mack == null && !n.ask; });
+  function idFilterMap(ids) {
+    if (!Array.isArray(ids)) return null;
+    var map = {};
+    ids.forEach(function(id) { if (id) map[id] = true; });
+    return map;
+  }
+  function bellAckAll(onlyIds) {
+    var allow = idFilterMap(onlyIds);
+    var un = bellNotes.filter(function(n) {
+      return n.mack == null && !n.ask && (!allow || allow[n.id]);
+    });
     var hasAsks = bellNotes.some(function(n) { return !!n.ask; });
     var left = un.length;
     if (!left) return;
-    if (hasAsks) {
-      bellAckNote = 'Notifications marked as read. Permission requests require manual review and stay until approved or frozen.';
-      bellRender();
-    }
+    ++bellFetchSeq;
+    var now = Date.now();
+    var dismissedChanged = false;
     un.forEach(function(n) {
-      bellPoke({ action: 'ack', id: n.id }, function() {
-        if (--left <= 0) setTimeout(function() { bellFetch().then(bellRender); }, 350);
+      n.mack = now;
+      bellPendingAcks[n.id] = now;
+      if (inboxDismissed[n.id]) { delete inboxDismissed[n.id]; dismissedChanged = true; }
+    });
+    if (dismissedChanged) saveInboxDismissed();
+    if (hasAsks) {
+      bellAckNote = 'Marked as read. Permission requests require manual review.';
+    }
+    bellBadge();
+    if (isBellOpen()) bellRender();
+    var anyFailed = false;
+    un.forEach(function(n) {
+      bellPoke({ action: 'ack', id: n.id }, function(ok) {
+        if (!ok) {
+          anyFailed = true;
+          delete bellPendingAcks[n.id];
+        }
+        if (--left <= 0) {
+          if (anyFailed) bellFetch().then(function() { if (isBellOpen()) bellRender(); });
+          else scheduleBellRefresh();
+        }
       });
     });
   }
   function bellClearRead() {
     var read = bellNotes.filter(function(n) { return n.mack != null && !n.ask; });
     if (!read.length) return;
+    ++bellFetchSeq;
+    var removeIds = {};
+    var now = Date.now();
+    var dismissedChanged = false;
+    read.forEach(function(n) {
+      removeIds[n.id] = true;
+      bellPendingClears[n.id] = now;
+      if (inboxDismissed[n.id]) { delete inboxDismissed[n.id]; dismissedChanged = true; }
+    });
+    if (dismissedChanged) saveInboxDismissed();
+    bellNotes = bellNotes.filter(function(n) { return !removeIds[n.id]; });
+    bellBadge();
+    if (isBellOpen()) bellRender();
     var i = 0;
-    function next() {
+    var anyFailed = false;
+    function next(ok) {
+      if (ok === false) {
+        anyFailed = true;
+        if (i > 0) delete bellPendingClears[read[i - 1].id];
+      }
       if (i >= read.length) {
-        setTimeout(function() { bellFetch().then(bellRender); }, 350);
+        if (anyFailed) bellFetch().then(function() { if (isBellOpen()) bellRender(); });
+        else scheduleBellRefresh();
         return;
       }
       bellPoke({ action: 'clear', id: read[i++].id }, next);
     }
     next();
+  }
+  function confirmBellClear(msg) {
+    if (typeof dialog === 'function') return dialog(msg, { ok: 'Clear', danger: true });
+    if (typeof confirm === 'function') return Promise.resolve(!!confirm(msg));
+    return Promise.resolve(true);
+  }
+  function bellClearAll(onlyUnread, onlyIds) {
+    var allow = idFilterMap(onlyIds);
+    var targets = bellNotes.filter(function(n) {
+      return !n.ask && (!onlyUnread || n.mack == null) && (!allow || allow[n.id]);
+    });
+    if (!targets.length) return;
+    var unreadCount = targets.filter(function(n) { return n.mack == null; }).length;
+    var execute = function() {
+      ++bellFetchSeq;
+      var removeIds = {};
+      var now = Date.now();
+      var dismissedChanged = false;
+      targets.forEach(function(n) {
+        removeIds[n.id] = true;
+        bellPendingClears[n.id] = now;
+        if (inboxDismissed[n.id]) { delete inboxDismissed[n.id]; dismissedChanged = true; }
+      });
+      if (dismissedChanged) saveInboxDismissed();
+      bellNotes = bellNotes.filter(function(n) { return !removeIds[n.id]; });
+      bellBadge();
+      if (isBellOpen()) bellRender();
+      var i = 0;
+      var anyFailed = false;
+      function next(ok) {
+        if (ok === false) {
+          anyFailed = true;
+          if (i > 0) delete bellPendingClears[targets[i - 1].id];
+        }
+        if (i >= targets.length) {
+          if (anyFailed) bellFetch().then(function() { if (isBellOpen()) bellRender(); });
+          else scheduleBellRefresh();
+          return;
+        }
+        bellPoke({ action: 'clear', id: targets[i++].id }, next);
+      }
+      next();
+    };
+    if (unreadCount > 0) {
+      var label = onlyUnread
+        ? ('Clear ' + unreadCount + ' unread notification' + (unreadCount === 1 ? '' : 's') + '? This cannot be undone.')
+        : ('Clear all ' + targets.length + ' notifications (' + unreadCount + ' unread)? This cannot be undone.');
+      confirmBellClear(label).then(function(yes) { if (yes) execute(); });
+      return;
+    }
+    execute();
+  }
+  function inboxCloseItem(id) {
+    if (!id) return;
+    inboxDismissed[id] = true;
+    saveInboxDismissed();
+    if (typeof renderBento === 'function') renderBento();
+  }
+  function inboxCloseCard(ids) {
+    (ids || []).forEach(function(id) { if (id) inboxDismissed[id] = true; });
+    saveInboxDismissed();
+    if (typeof renderBento === 'function') renderBento();
   }
   function esc(s) {
     var d = document.createElement('div');
@@ -514,10 +1048,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
   // urls from notifications, tiles and desks are remote: http(s), mailto or relative only
-  function safeUrl(u) {
-    var s = String(u || '').replace(/[\u0000-\u0020]/g, '');
-    return !/^[a-z][a-z0-9+.\-]*:/i.test(s) || /^(https?|mailto):/i.test(s);
-  }
+  function safeUrl(u) { return inboxUtil.safeUrl(u); }
   // widget feeds are fetched directly by the shell: same-origin paths only
   function sameOriginUrl(u) {
     if (!u || typeof u !== 'string') return false;
@@ -858,6 +1389,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       desc.textContent = t.info;
       lbl.appendChild(desc);
     }
+    var wBadge = !(t.root && needsGrant[t.root]) && !t.suspended && widgetData[t.name] && widgetData[t.name].badge;
+    if (wBadge && wBadge.text) {
+      var chip = document.createElement('span');
+      chip.className = 'tile-chip' + toneClass(wBadge.tone);
+      chip.textContent = String(wBadge.text);
+      lbl.appendChild(chip);
+    }
     // an app whose weir.json nobody has ruled on is running sandboxed: show a
     // compact inline status pill inside the label column so it never collides
     // with the pin or menu buttons on any screen size.
@@ -883,13 +1421,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
     var acts = document.createElement('div');
     acts.className = 'tile-actions';
-    var wBadge = !(t.root && needsGrant[t.root]) && widgetData[t.name] && widgetData[t.name].badge;
-    if (wBadge && wBadge.text) {
-      var chip = document.createElement('span');
-      chip.className = 'tile-chip' + toneClass(wBadge.tone);
-      chip.textContent = String(wBadge.text);
-      acts.appendChild(chip);
-    }
     var pinBtn = document.createElement('button');
     pinBtn.type = 'button';
     pinBtn.className = 'tile-pin-btn';
@@ -914,6 +1445,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       e.stopPropagation();
       openTileMenu(d, btn, t.name, { x: e.clientX, y: e.clientY });
     });
+    var tip = (t.title && t.info)
+      ? (t.title + ' \u00b7 ' + t.info)
+      : (t.info || t.title || t.name || '');
     if (t.href && safeUrl(t.href)) {
       var a = document.createElement('a');
       a.className = 'tile-link';
@@ -921,6 +1455,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       a.href = t.href;
       a.target = '_blank';
       a.rel = 'noopener';
+      a.setAttribute('aria-label', t.title || t.name || '');
+      if (tip) a.title = tip;
       a.onclick = function(e) {
         if (Date.now() < suppressClickUntil) {
           e.preventDefault();
@@ -928,6 +1464,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         }
       };
       d.appendChild(a);
+    } else if (tip) {
+      d.title = tip;
     }
     return d;
   }
@@ -952,20 +1490,16 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var cmdQuery = '';
   var pendingWidgetRepaint = false;
 
-  function applyTheme(theme) {
+  function applyTheme(theme, skipBroadcast) {
     var dark = theme === 'dark';
     if (typeof document !== 'undefined' && document.documentElement) {
       if (dark) document.documentElement.setAttribute('data-theme', 'dark');
       else document.documentElement.removeAttribute('data-theme');
     }
     try { localStorage.setItem('grubbery-theme', dark ? 'dark' : 'light'); } catch (e) {}
-  }
-  function toggleTheme() {
-    var isDark = typeof document !== 'undefined' && document.documentElement &&
-      document.documentElement.getAttribute('data-theme') === 'dark';
-    var next = isDark ? 'light' : 'dark';
-    applyTheme(next);
-    savePrefs({ theme: next });
+    if (!skipBroadcast && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      try { window.dispatchEvent(new CustomEvent('grubbery-theme-sync', { detail: { theme: dark ? 'dark' : 'light' } })); } catch (e) {}
+    }
   }
   // Today can be shut, which hands its height to the tile grid -- the
   // only thing that scrolls. The head stays either way, carrying a count
@@ -1166,7 +1700,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       empty.className = 'cmd-res-empty';
       empty.setAttribute('role', 'status');
       empty.textContent = (q === '?' && (ready || needsTopup))
-        ? 'Type a question to ask Ship Helper\u2026'
+        ? ('Type a question to ask ' + getAssistantName() + '\u2026')
         : ('No matching apps or utilities for \u201c' + q + '\u201d');
       box.appendChild(empty);
       if (inp) inp.removeAttribute('aria-activedescendant');
@@ -1299,25 +1833,27 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       hBody.className = 'cmd-res-body';
       var eye = document.createElement('span');
       eye.className = 'cmd-res-eyebrow';
+      var aTitle = getAssistantTitle();
+      var aName = getAssistantName();
       eye.textContent = hItem.mode === 'ask'
-        ? 'Ship Helper'
-        : ('Ship Helper \u00b7 Armillary ' + (helperStatus.balance_text || '$0.00'));
+        ? aTitle
+        : (aTitle + ' \u00b7 Armillary ' + (helperStatus.balance_text || '$0.00'));
       hBody.appendChild(eye);
 
       var hTtl = document.createElement('span');
       hTtl.className = 'cmd-res-title';
       hTtl.textContent = hItem.mode === 'ask'
         ? ('Ask about \u201c' + hItem.query + '\u201d')
-        : 'Top up Armillary to ask Ship Helper';
+        : ('Top up Armillary to ask ' + aName);
       hBody.appendChild(hTtl);
 
       var hSub = document.createElement('span');
       hSub.className = 'cmd-res-sub';
       hSub.textContent = hItem.mode === 'ask'
         ? (hIdx === 0
-            ? 'Press Enter to ask your ship\u2019s system guide via Armillary'
-            : 'Ask your ship\u2019s system guide via Armillary')
-        : 'Your Armillary balance is empty. Add credit to unlock system help.';
+            ? ('Press Enter to open ' + aTitle + ' full-page chat')
+            : ('Open ' + aTitle + ' full-page chat via Armillary'))
+        : 'Your Armillary balance is empty. Add credit to unlock AI chat.';
       hBody.appendChild(hSub);
       btn.appendChild(hBody);
 
@@ -1342,8 +1878,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (inp) inp.setAttribute('aria-activedescendant', 'cmd-opt-' + cmdActiveIdx);
   }
 
-  // -- Ship Helper (Armillary-backed system guide in the command bar) --
+  // -- Ask Jake (full-page streaming AI chat powered by Armillary) --
   var helperUtil = (function() {
+    var trinity = (typeof window !== 'undefined' && window.grubberyTrinity) || null;
+    var LOW_BALANCE_MICRO = (trinity && typeof trinity.LOW_BALANCE_MICRO === 'number')
+      ? trinity.LOW_BALANCE_MICRO
+      : 1000000;
+    var SAFE_TOPUP_ENDPOINT_RE = /^\/apps\/[a-z0-9-]+\/api\/checkout$/;
     function stripQuestionPrefix(raw) {
       var s = String(raw || '').trim();
       if (s.charAt(0) === '?') s = s.slice(1).trim();
@@ -1353,7 +1894,25 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var s = String(raw || '').trim();
       return s.charAt(0) === '?' && stripQuestionPrefix(s).length > 0;
     }
+    function cleanAssistantName(raw) {
+      if (trinity && typeof trinity.cleanAssistantName === 'function') {
+        return trinity.cleanAssistantName(raw);
+      }
+      var s = String(raw == null ? '' : raw)
+        .replace(/[\u0000-\u001f[\]()``{}]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!s) return 'Jake';
+      var chars = Array.from(s);
+      return chars.length > 32 ? chars.slice(0, 32).join('').trim() || 'Jake' : s;
+    }
+    function assistantTitle(name) {
+      return 'Ask ' + cleanAssistantName(name);
+    }
     function formatMicroUsd(micro, free) {
+      if (trinity && typeof trinity.formatMicroUsd === 'function') {
+        return trinity.formatMicroUsd(micro, free);
+      }
       if (free) return 'Free (self-hosted)';
       var n = Number(micro);
       if (!isFinite(n) || n === 0) return '$0.00';
@@ -1371,8 +1930,72 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (st.free) return 'free';
       var n = Number(st.balance_micro);
       if (!isFinite(n) || n <= 0) return 'empty';
-      if (n < 250000) return 'low';
+      if (st.low_balance || n < LOW_BALANCE_MICRO) return 'low';
       return 'ok';
+    }
+    function formatTokenCount(total, estimated) {
+      var n = Math.max(0, Math.round(Number(total) || 0));
+      var pre = (estimated && n > 0) ? '~' : '';
+      if (n >= 1000000) return pre + (n / 1000000).toFixed(1).replace(/\.0$/, '') + 'M tok';
+      if (n >= 1000) return pre + (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k tok';
+      return pre + n + ' tok';
+    }
+    function estimateTokens(text) {
+      var s = String(text || '');
+      if (!s) return 0;
+      return Math.max(1, Math.ceil(s.length / 4));
+    }
+    function parseSseFrames(buffer, chunk) {
+      if (trinity && typeof trinity.parseSseFrames === 'function') {
+        return trinity.parseSseFrames(buffer, chunk);
+      }
+      var combined = String(buffer || '') + String(chunk || '');
+      var normalized = combined.replace(/\r\n/g, '\n');
+      var parts = normalized.split('\n\n');
+      var rest = parts.pop();
+      var events = [];
+      for (var i = 0; i < parts.length; i++) {
+        var block = parts[i];
+        if (!block || !block.trim()) continue;
+        var lines = block.split('\n');
+        var evName = 'message';
+        var dataLines = [];
+        for (var j = 0; j < lines.length; j++) {
+          var ln = lines[j];
+          if (!ln || ln.charAt(0) === ':') continue;
+          if (ln.slice(0, 6) === 'event:') {
+            evName = ln.slice(6).trim() || 'message';
+          } else if (ln.slice(0, 5) === 'data:') {
+            var val = ln.slice(5);
+            if (val.charAt(0) === ' ') val = val.slice(1);
+            dataLines.push(val);
+          }
+        }
+        if (!dataLines.length) continue;
+        var rawData = dataLines.join('\n');
+        var parsed = rawData;
+        try { parsed = JSON.parse(rawData); } catch (e) {}
+        events.push({ event: evName, data: parsed, raw: rawData });
+      }
+      return { rest: rest, events: events };
+    }
+    function safeTopupEndpoint(ep) {
+      if (trinity && typeof trinity.safeTopupEndpoint === 'function') {
+        return trinity.safeTopupEndpoint(ep);
+      }
+      return (typeof ep === 'string' && SAFE_TOPUP_ENDPOINT_RE.test(ep))
+        ? ep
+        : '/apps/armillary/api/checkout';
+    }
+    function safeCheckoutUrl(u) {
+      if (trinity && typeof trinity.safeCheckoutUrl === 'function') {
+        return trinity.safeCheckoutUrl(u);
+      }
+      var s = String(u || '').trim();
+      if (!s || /[\u0000-\u0020]/.test(s)) return '';
+      if (/^https:\/\//i.test(s)) return s;
+      if (/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(s)) return s;
+      return '';
     }
     function escHtml(s) {
       return String(s == null ? '' : s)
@@ -1491,7 +2114,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var list = Array.isArray(turns) ? turns : [];
       for (var i = 0; i < list.length; i++) {
         var t = list[i];
-        if (!t || t.error || t.failed) continue;
+        if (!t || t.error || t.failed || t.streaming) continue;
         if (t.role !== 'user' && t.role !== 'assistant') continue;
         if (!t.content) continue;
         if (out.length && out[out.length - 1].role === t.role) continue;
@@ -1502,10 +2125,18 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       return out.slice(-8);
     }
     return {
+      LOW_BALANCE_MICRO: LOW_BALANCE_MICRO,
       stripQuestionPrefix: stripQuestionPrefix,
       isExplicitQuestion: isExplicitQuestion,
+      cleanAssistantName: cleanAssistantName,
+      assistantTitle: assistantTitle,
       formatMicroUsd: formatMicroUsd,
       balanceTone: balanceTone,
+      formatTokenCount: formatTokenCount,
+      estimateTokens: estimateTokens,
+      parseSseFrames: parseSseFrames,
+      safeTopupEndpoint: safeTopupEndpoint,
+      safeCheckoutUrl: safeCheckoutUrl,
       safeLinkUrl: safeLinkUrl,
       renderMarkdown: renderMarkdown,
       parseDollarsToMicro: parseDollarsToMicro,
@@ -1516,13 +2147,22 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   })();
 
   var helperStatus = {
-    ready: false, configured: false, funded: false, free: false,
-    balance_micro: 0, balance_text: '', mode: 'none', vendor: '', model: ''
+    ready: false, configured: false, funded: false, free: false, low_balance: false,
+    balance_micro: 0, balance_text: '', mode: 'none', vendor: '', model: '',
+    assistant_name: 'Jake', topup_endpoint: '/apps/armillary/api/checkout'
   };
+  var helperServerDefaultName = 'Jake';
+  var helperStatusLoaded = false;
   var helperTurns = [];
   var helperBusy = false;
   var helperReqSeq = 0;
+  var helperAbort = null;
+  var helperStreamReader = null;
+  var helperPaintRaf = null;
   var helperLastModel = '';
+  var helperSessionUsage = { prompt: 0, completion: 0, total: 0, estimated: false, turns: 0 };
+  var helperStreamingEl = null;
+  var helperOpenerEl = null;
   var helperTopupOpen = false;
   var helperTopupRail = 'stripe';
   var helperTopupBusy = false;
@@ -1532,6 +2172,83 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var helperTopupPoll = null;
   var helperPayWatchTimer = null;
   var HELPER_TOPUP_PRESETS = [5000000, 10000000, 25000000];
+  var ASK_SPARKLE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/></svg>';
+  var ASK_STARTERS = [
+    {
+      title: 'How do I find and add friends?',
+      sub: 'Share your @p, add Contacts, and organize Usergroups',
+      prompt: 'How do I find friends, add them to Contacts, and connect on my Groundwire ship?'
+    },
+    {
+      title: 'Troubleshoot my apps and permissions',
+      sub: 'Inspect pending permission requests and suspended apps',
+      prompt: 'Are any of my apps waiting for permissions, suspended, or needing attention right now?'
+    },
+    {
+      title: 'How do I install or publish apps?',
+      sub: 'Install from peers, your Forge, or recommended desks',
+      prompt: 'How do I install new apps on my ship and publish my own desks to friends?'
+    },
+    {
+      title: 'How does my ship work?',
+      sub: 'Explore the shell, Armillary credits, and system utilities',
+      prompt: 'Give me a quick tour of my ship, installed utilities, and how Armillary AI credits work.'
+    }
+  ];
+
+  function getAssistantName() {
+    var fromPrefs = prefs && typeof prefs['assistant-name'] === 'string' && prefs['assistant-name'].trim();
+    var fromStatus = helperStatus && typeof helperStatus.assistant_name === 'string' && helperStatus.assistant_name.trim();
+    return helperUtil.cleanAssistantName(fromPrefs || fromStatus || 'Jake');
+  }
+
+  function getAssistantTitle() {
+    return helperUtil.assistantTitle(getAssistantName());
+  }
+
+  function syncAssistantNameUI() {
+    var name = getAssistantName();
+    var title = getAssistantTitle();
+    var ttlEl = document.getElementById('helper-title');
+    if (ttlEl) ttlEl.textContent = title;
+    var view = document.getElementById('ask-view');
+    if (view) view.setAttribute('aria-label', title);
+    var fInp = document.getElementById('helper-followup');
+    if (fInp) {
+      fInp.placeholder = 'Message ' + name + ' about your ship, friends, or apps\u2026';
+      fInp.setAttribute('aria-label', 'Message ' + name);
+    }
+    var nameInp = document.getElementById('pref-assistant-name');
+    if (nameInp && document.activeElement !== nameInp) nameInp.value = name;
+    syncCmdBarHelperUI();
+    if (cmdQuery) renderCmdResults();
+    if (helperModalOpen() && !helperTurns.length) renderHelperBody();
+    if (typeof renderDailyActions === 'function') renderDailyActions();
+    if (typeof syncTrinityBar === 'function') syncTrinityBar();
+  }
+
+  function saveAssistantName(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    var inp = document.getElementById('pref-assistant-name');
+    if (!inp) return;
+    if (!prefs || typeof prefs !== 'object') prefs = {};
+    var raw = String(inp.value || '').trim();
+    if (!raw) {
+      prefs['assistant-name'] = '';
+      helperStatus.assistant_name = helperServerDefaultName || 'Jake';
+      inp.value = getAssistantName();
+      savePrefs({ 'assistant-name': '' });
+      syncAssistantNameUI();
+      return;
+    }
+    var clean = helperUtil.cleanAssistantName(raw);
+    inp.value = clean;
+    prefs['assistant-name'] = clean;
+    helperStatus.assistant_name = clean;
+    savePrefs({ 'assistant-name': clean });
+    syncAssistantNameUI();
+  }
+
   function helperTabStyle() {
     var dark = typeof document !== 'undefined' && document.documentElement &&
       document.documentElement.getAttribute('data-theme') === 'dark';
@@ -1570,11 +2287,15 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var box = document.getElementById('helper-topup');
     var btn = document.getElementById('helper-topup-btn');
     var canTopup = !!(helperStatus && helperStatus.configured && !helperStatus.free);
+    var tone = helperUtil.balanceTone(helperStatus);
     if (!canTopup) helperTopupOpen = false;
     if (btn) {
       btn.style.display = canTopup ? '' : 'none';
       btn.classList.toggle('active', helperTopupOpen);
       btn.setAttribute('aria-expanded', helperTopupOpen ? 'true' : 'false');
+      if (tone === 'empty') btn.textContent = 'Top up now';
+      else if (tone === 'low') btn.textContent = 'Low \u00b7 Top up';
+      else btn.textContent = 'Top up';
     }
     if (box) box.style.display = (canTopup && helperTopupOpen) ? '' : 'none';
     var go = document.getElementById('helper-topup-go');
@@ -1629,9 +2350,18 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   function toggleHelperTopup(forceOpen) {
     if (!helperStatus || !helperStatus.configured || helperStatus.free) return;
-    helperTopupOpen = (forceOpen === true) ? true : !helperTopupOpen;
+    var wasOpen = helperTopupOpen;
+    if (forceOpen === true) helperTopupOpen = true;
+    else if (forceOpen === false) helperTopupOpen = false;
+    else helperTopupOpen = !helperTopupOpen;
     syncHelperTopupControls();
-    if (!helperTopupOpen) return;
+    if (!helperTopupOpen) {
+      if (wasOpen) {
+        var tuBtn = document.getElementById('helper-topup-btn');
+        if (tuBtn && tuBtn.focus) tuBtn.focus();
+      }
+      return;
+    }
     renderHelperTopupPresets();
     if (helperTopupPlans === null) {
       helperTopupPlans = [];
@@ -1661,6 +2391,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     startHelperTopup({ rail: helperTopupRail, amount: micro }, lbl);
   }
 
+  function getTopupEndpoint() {
+    return helperUtil.safeTopupEndpoint(helperStatus && helperStatus.topup_endpoint);
+  }
+
   function watchHelperPayment(nonce, amountLabel, seq) {
     var started = Date.now();
     var who = (helperStatus && helperStatus.vendor) || 'your vendor';
@@ -1675,11 +2409,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             helperStatus.balance_text = helperUtil.formatMicroUsd(acct.balance, !!acct.free);
             helperStatus.free = !!acct.free;
             helperStatus.funded = !acct.closed && (helperStatus.free || acct.balance > 0);
+            helperStatus.low_balance = !helperStatus.free && helperStatus.configured && acct.balance < helperUtil.LOW_BALANCE_MICRO;
             helperStatus.ready = helperStatus.configured && helperStatus.funded;
             syncCmdBarHelperUI();
             updateHelperBalanceUI();
             if (cmdQuery) renderCmdResults();
             if (helperModalOpen()) renderHelperBody();
+            if (typeof renderDailyActions === 'function') renderDailyActions();
+            if (typeof syncTrinityBar === 'function') syncTrinityBar();
           }
           var row = (acct && acct.checkouts && acct.checkouts[nonce]) || {};
           var age = Date.now() - started;
@@ -1766,7 +2503,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }, 1000);
     tell('Placing top-up order on your ship', false);
     var reqBody = Object.assign({}, body, { wait: false });
-    fetch('/apps/armillary/api/checkout', {
+    var endpoint = getTopupEndpoint();
+    fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(reqBody)
@@ -1784,7 +2522,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         function poll() {
           if (seq !== helperTopupSeq) return;
           polls++;
-          var url = '/apps/armillary/api/checkout/' + encodeURIComponent(nonce) + (polls % 2 ? '' : '?nudge=1');
+          var url = endpoint + '/' + encodeURIComponent(nonce) + (polls % 2 ? '' : '?nudge=1');
           fetch(url)
             .then(function(r) {
               return r.json().catch(function() { return {}; }).then(function(d) {
@@ -1795,13 +2533,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             .then(function(p) {
               if (seq !== helperTopupSeq) return;
               if (p.phase === 'answered') {
-                var payUrl = helperUtil.webUrl(p.url);
+                var payUrl = helperUtil.safeCheckoutUrl(p.url);
                 if (!payUrl || p.status === 'refused' || p.status === 'unavailable') {
                   fail(who + ' refused the checkout: ' + (p.note || p.status || 'unavailable'));
                   return;
                 }
                 if (tab) {
-                  paintTab('Checkout ready, opening it…', false, '');
+                  paintTab('Checkout ready, opening it\u2026', false, '');
                   tab.location.replace(payUrl);
                   setHelperTopupStatus('Checkout opened in a new tab. Waiting for payment confirmation.');
                 } else {
@@ -1832,8 +2570,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
 
   function helperModalOpen() {
-    var hb = document.getElementById('helper-backdrop');
-    return !!(hb && hb.classList.contains('open'));
+    var view = document.getElementById('ask-view');
+    return !!(view && view.classList.contains('open'));
   }
 
   function syncCmdBarHelperUI() {
@@ -1842,20 +2580,21 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var askBtn = document.getElementById('cmd-ask');
     var ready = !!(helperStatus && helperStatus.ready);
     var needsTopup = helperNeedsTopup();
+    var aTitle = getAssistantTitle();
     if (bar) bar.classList.toggle('helper-ready', ready);
     if (inp) {
       inp.placeholder = ready
-        ? 'Jump to app, utility, or ask for help\u2026'
+        ? ('Jump to app, utility, or ask ' + getAssistantName() + '\u2026')
         : 'Jump to app or utility\u2026';
       inp.setAttribute('aria-label', ready
-        ? 'Filter apps and utilities, or ask for help'
+        ? ('Filter apps and utilities, or ' + aTitle)
         : 'Filter apps and utilities');
     }
     if (askBtn) {
       var q = helperUtil.stripQuestionPrefix(cmdQuery);
       if (ready && q) {
         askBtn.textContent = 'Ask';
-        askBtn.title = 'Ask Ship Helper (Shift+Enter)';
+        askBtn.title = aTitle + ' (Shift+Enter)';
         askBtn.style.display = '';
       } else if (needsTopup && q) {
         askBtn.textContent = 'Top up';
@@ -1867,59 +2606,129 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
   }
 
+  function updateTokenMeterUI() {
+    var meter = document.getElementById('ask-token-meter');
+    if (!meter) return;
+    meter.textContent = helperUtil.formatTokenCount(helperSessionUsage.total, helperSessionUsage.estimated);
+    if (helperSessionUsage.turns > 0) {
+      var approx = helperSessionUsage.estimated ? ' (estimated)' : '';
+      meter.title = 'Session tokens' + approx + ': ' +
+        helperSessionUsage.prompt + ' prompt + ' +
+        helperSessionUsage.completion + ' completion = ' +
+        helperSessionUsage.total + ' total across ' +
+        helperSessionUsage.turns + (helperSessionUsage.turns === 1 ? ' turn' : ' turns');
+    } else {
+      meter.title = 'Session token usage';
+    }
+  }
+
+  function recordTurnUsage(usage, promptText, answerText) {
+    if (usage && typeof usage === 'object' && (Number(usage.total_tokens) > 0 || Number(usage.prompt_tokens) > 0 || Number(usage.completion_tokens) > 0)) {
+      var p = Number(usage.prompt_tokens) || 0;
+      var c = Number(usage.completion_tokens) || 0;
+      var tot = Number(usage.total_tokens) || (p + c);
+      helperSessionUsage.prompt += p;
+      helperSessionUsage.completion += c;
+      helperSessionUsage.total += tot;
+      helperSessionUsage.turns += 1;
+    } else {
+      var ep = helperUtil.estimateTokens(promptText);
+      var ec = helperUtil.estimateTokens(answerText);
+      helperSessionUsage.prompt += ep;
+      helperSessionUsage.completion += ec;
+      helperSessionUsage.total += (ep + ec);
+      helperSessionUsage.estimated = true;
+      helperSessionUsage.turns += 1;
+    }
+    updateTokenMeterUI();
+  }
+
   function updateHelperBalanceUI() {
     var pill = document.getElementById('helper-balance');
+    var dockPill = document.getElementById('ask-usage-pill');
+    var chip = document.getElementById('ask-model-chip');
     var meta = document.getElementById('helper-meta');
+    var tone = helperUtil.balanceTone(helperStatus);
+    if (dockPill) {
+      dockPill.className = 'ask-usage-pill' +
+        (tone === 'free' ? ' is-free' : (tone === 'low' ? ' is-low' : (tone === 'empty' ? ' is-empty' : ' is-ok')));
+    }
     if (pill) {
       var hasInfo = !!(helperStatus && (helperStatus.configured || helperStatus.balance_text || helperStatus.free));
       if (hasInfo) {
-        var tone = helperUtil.balanceTone(helperStatus);
         var label = helperStatus.free
-          ? 'Armillary \u00b7 Free'
-          : ('Armillary \u00b7 ' + (helperStatus.balance_text || helperUtil.formatMicroUsd(helperStatus.balance_micro, false)));
+          ? 'Free'
+          : (helperStatus.balance_text || helperUtil.formatMicroUsd(helperStatus.balance_micro, false));
         pill.textContent = label;
-        pill.className = 'helper-balance' +
+        pill.className = 'helper-balance ask-usage-bal' +
           (tone === 'free' ? ' is-free' : (tone === 'low' ? ' is-low' : (tone === 'empty' ? ' is-empty' : '')));
         var detail = helperStatus.free
           ? 'Self-hosted Armillary inference (no charge)'
           : ('Armillary balance' + (helperStatus.vendor ? (' via ' + helperStatus.vendor) : '') + (helperStatus.mode && helperStatus.mode !== 'none' ? (' (' + helperStatus.mode + ')') : ''));
         pill.title = detail + ' (open Armillary)';
         pill.style.display = '';
+      } else if (helperStatusLoaded) {
+        pill.textContent = 'No AI configured';
+        pill.className = 'helper-balance ask-usage-bal is-empty';
+        pill.title = 'Open Armillary to configure AI inference';
+        pill.style.display = '';
       } else {
         pill.style.display = 'none';
       }
     }
-    if (meta) {
-      var mod = helperLastModel || (helperStatus && helperStatus.model) || '';
-      var left = mod ? ('Model: ' + esc(mod)) : 'Powered by Armillary';
-      meta.innerHTML = '<span>' + left + '</span><a href="/apps/armillary" target="_blank" rel="noopener">Manage in Armillary</a>';
+    var mod = helperLastModel || (helperStatus && helperStatus.model) || '';
+    if (chip) {
+      if (mod) {
+        chip.textContent = mod;
+        chip.style.display = '';
+      } else {
+        chip.style.display = 'none';
+      }
     }
+    if (meta) {
+      var left = 'Read-only ship guide' + (mod ? (' \u00b7 ' + esc(mod)) : '');
+      meta.innerHTML = '<span>' + left + '</span><span>Enter to send \u00b7 Shift+Enter for new line</span>';
+    }
+    updateTokenMeterUI();
     syncHelperTopupControls();
   }
 
   function applyHelperStatus(st) {
     if (!st || typeof st !== 'object') return;
+    helperStatusLoaded = true;
+    var balMicro = typeof st.balance_micro === 'number' ? st.balance_micro : 0;
+    var free = !!st.free;
+    var configured = !!st.configured;
+    if (typeof st.assistant_name === 'string' && st.assistant_name.trim()) {
+      helperServerDefaultName = helperUtil.cleanAssistantName(st.assistant_name);
+    }
     helperStatus = {
       ready: !!st.ready,
-      configured: !!st.configured,
+      configured: configured,
       funded: !!st.funded,
-      free: !!st.free,
-      balance_micro: typeof st.balance_micro === 'number' ? st.balance_micro : 0,
+      free: free,
+      low_balance: typeof st.low_balance === 'boolean' ? st.low_balance : (!free && configured && balMicro < helperUtil.LOW_BALANCE_MICRO),
+      balance_micro: balMicro,
       balance_text: typeof st.balance_text === 'string' ? st.balance_text : '',
       mode: typeof st.mode === 'string' ? st.mode : 'none',
       vendor: typeof st.vendor === 'string' ? st.vendor : '',
-      model: typeof st.model === 'string' ? st.model : ''
+      model: typeof st.model === 'string' ? st.model : '',
+      assistant_name: helperServerDefaultName || 'Jake',
+      topup_endpoint: helperUtil.safeTopupEndpoint(st.topup_endpoint)
     };
-    syncCmdBarHelperUI();
+    syncAssistantNameUI();
     updateHelperBalanceUI();
-    if (cmdQuery) renderCmdResults();
+    if (helperModalOpen() && !helperTurns.length && !helperBusy) renderHelperBody();
   }
 
   function loadHelperStatus() {
     return fetch('/apps/grubbery/helper/status')
       .then(function(r) { return r.ok ? r.json() : null; })
-      .then(function(st) { if (st) applyHelperStatus(st); })
-      .catch(function() {});
+      .then(function(st) {
+        if (st) applyHelperStatus(st);
+        else { helperStatusLoaded = true; if (helperModalOpen() && !helperTurns.length && !helperBusy) renderHelperBody(); }
+      })
+      .catch(function() { helperStatusLoaded = true; if (helperModalOpen() && !helperTurns.length && !helperBusy) renderHelperBody(); });
   }
 
   function refreshArmillaryBalanceLive() {
@@ -1933,61 +2742,325 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           helperStatus.balance_text = helperUtil.formatMicroUsd(acct.balance, !!acct.free);
           helperStatus.free = !!acct.free;
           helperStatus.funded = !acct.closed && (helperStatus.free || acct.balance > 0);
+          helperStatus.low_balance = !helperStatus.free && helperStatus.configured && acct.balance < helperUtil.LOW_BALANCE_MICRO;
           helperStatus.ready = helperStatus.configured && helperStatus.funded;
           syncCmdBarHelperUI();
           updateHelperBalanceUI();
           if (cmdQuery) renderCmdResults();
+          if (helperModalOpen() && !helperTurns.length && !helperBusy) renderHelperBody();
+          if (typeof renderDailyActions === 'function') renderDailyActions();
+          if (typeof syncTrinityBar === 'function') syncTrinityBar();
         }
       })
       .catch(function() {});
   }
 
-  function renderHelperBody() {
+  function announceAskStatus(msg) {
+    var el = document.getElementById('ask-live-status');
+    if (el) el.textContent = msg || '';
+  }
+
+  function isAskNearBottom() {
+    var sc = document.getElementById('ask-scroll');
+    if (!sc) return true;
+    return (sc.scrollHeight - sc.scrollTop - sc.clientHeight) < 120;
+  }
+
+  function scrollAskToBottom(force) {
+    var sc = document.getElementById('ask-scroll');
+    if (!sc) return;
+    if (force || isAskNearBottom()) {
+      sc.scrollTop = sc.scrollHeight;
+    }
+  }
+
+  function resizeAskInput() {
+    var inp = document.getElementById('helper-followup');
+    if (!inp || !inp.style) return;
+    inp.style.height = 'auto';
+    if (typeof inp.scrollHeight === 'number' && inp.scrollHeight > 0) {
+      inp.style.height = Math.min(160, Math.max(24, inp.scrollHeight)) + 'px';
+    }
+  }
+
+  function syncComposerControls() {
+    var fInp = document.getElementById('helper-followup');
+    var fBtn = document.getElementById('helper-send');
+    var stopBtn = document.getElementById('ask-stop');
+    var body = document.getElementById('helper-body');
+    if (fInp) fInp.disabled = !helperStatus.ready;
+    if (fBtn) {
+      fBtn.disabled = helperBusy || !helperStatus.ready;
+      fBtn.style.display = helperBusy ? 'none' : '';
+    }
+    if (stopBtn) stopBtn.style.display = helperBusy ? '' : 'none';
+    if (body) body.setAttribute('aria-busy', helperBusy ? 'true' : 'false');
+  }
+
+  function cancelPendingPaint() {
+    if (helperPaintRaf !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(helperPaintRaf);
+    }
+    helperPaintRaf = null;
+  }
+
+  function paintStreamingTurnNow(turn) {
+    if (!helperStreamingEl) {
+      renderHelperBody();
+      return;
+    }
+    var wasNearBottom = isAskNearBottom();
+    if (turn.content) {
+      helperStreamingEl.innerHTML = helperUtil.renderMarkdown(turn.content) +
+        '<span class="ask-cursor" aria-hidden="true"></span>';
+    } else {
+      var mod = turn.model || (helperStatus && helperStatus.model) || '';
+      var label = mod ? ('Streaming from ' + mod + '\u2026') : 'Thinking\u2026';
+      helperStreamingEl.innerHTML = '<div class="helper-loading"><div class="spinner"></div><span>' + esc(label) + '</span></div>';
+    }
+    if (wasNearBottom) scrollAskToBottom(true);
+  }
+
+  function paintStreamingTurn(turn) {
+    if (typeof requestAnimationFrame !== 'function') {
+      paintStreamingTurnNow(turn);
+      return;
+    }
+    if (helperPaintRaf !== null) return;
+    helperPaintRaf = requestAnimationFrame(function() {
+      helperPaintRaf = null;
+      if (turn && turn.streaming) paintStreamingTurnNow(turn);
+    });
+  }
+
+  function renderHelperBody(scrollForce) {
+    cancelPendingPaint();
     var body = document.getElementById('helper-body');
     if (!body) return;
     body.innerHTML = '';
-    helperTurns.forEach(function(t) {
+    helperStreamingEl = null;
+    var aName = getAssistantName();
+    var aTitle = getAssistantTitle();
+
+    helperTurns.forEach(function(t, idx) {
       if (t.role === 'user') {
+        var uWrap = document.createElement('div');
+        uWrap.className = 'ask-turn ask-turn-user';
         var q = document.createElement('div');
         q.className = 'helper-turn-q';
         q.textContent = t.content;
-        body.appendChild(q);
-      } else if (t.error) {
+        uWrap.appendChild(q);
+        body.appendChild(uWrap);
+      } else if (t.error && !t.content) {
         var err = document.createElement('div');
         err.className = 'helper-error';
-        err.innerHTML = '<div>' + esc(t.content) + '</div>' +
-          (t.emptyBalance
-            ? '<div class="helper-error-actions"><button type="button" class="hdr-btn primary" onclick="toggleHelperTopup(true)">Top up now</button><a class="hdr-btn" href="/apps/armillary" target="_blank" rel="noopener">Open Armillary</a></div>'
-            : '');
+        var errMsg = document.createElement('div');
+        errMsg.textContent = t.errorText || t.content;
+        err.appendChild(errMsg);
+        if (t.emptyBalance || t.retryPrompt) {
+          var acts = document.createElement('div');
+          acts.className = 'helper-error-actions';
+          if (t.emptyBalance) {
+            var tu = document.createElement('button');
+            tu.type = 'button';
+            tu.className = 'hdr-btn primary';
+            tu.textContent = 'Top up now';
+            tu.onclick = function() { toggleHelperTopup(true); };
+            acts.appendChild(tu);
+            var armLink = document.createElement('a');
+            armLink.className = 'hdr-btn';
+            armLink.href = '/apps/armillary';
+            armLink.target = '_blank';
+            armLink.rel = 'noopener';
+            armLink.textContent = 'Open Armillary';
+            acts.appendChild(armLink);
+          }
+          if (t.retryPrompt && !helperBusy) {
+            var retryBtn = document.createElement('button');
+            retryBtn.type = 'button';
+            retryBtn.className = 'hdr-btn';
+            retryBtn.textContent = 'Retry';
+            retryBtn.onclick = function() {
+              if (helperBusy || !helperStatus.ready) return;
+              var retryText = t.retryPrompt;
+              if (helperTurns[idx] === t) {
+                helperTurns.splice(idx, 1);
+                if (idx > 0 && helperTurns[idx - 1] && helperTurns[idx - 1].role === 'user' && helperTurns[idx - 1].failed) {
+                  helperTurns.splice(idx - 1, 1);
+                }
+              }
+              askHelper(retryText);
+            };
+            acts.appendChild(retryBtn);
+          }
+          err.appendChild(acts);
+        }
         body.appendChild(err);
       } else {
+        var aRow = document.createElement('div');
+        aRow.className = 'ask-turn ask-turn-assistant';
+
+        var av = document.createElement('span');
+        av.className = 'ask-avatar';
+        av.setAttribute('aria-hidden', 'true');
+        av.innerHTML = ASK_SPARKLE_SVG;
+        aRow.appendChild(av);
+
+        var col = document.createElement('div');
+        col.className = 'ask-turn-body';
+
+        var roleHdr = document.createElement('div');
+        roleHdr.className = 'ask-turn-role';
+        roleHdr.textContent = aName;
+        col.appendChild(roleHdr);
+
         var ans = document.createElement('div');
         ans.className = 'helper-turn-a';
-        ans.innerHTML = helperUtil.renderMarkdown(t.content) +
-          (t.truncated ? '<div class="helper-trunc-note">Response reached the length limit. Ask a follow-up to continue.</div>' : '');
-        body.appendChild(ans);
+        if (t.streaming) {
+          helperStreamingEl = ans;
+          if (t.content) {
+            ans.innerHTML = helperUtil.renderMarkdown(t.content) +
+              '<span class="ask-cursor" aria-hidden="true"></span>';
+          } else {
+            var modLbl = t.model || (helperStatus && helperStatus.model) || '';
+            ans.innerHTML = '<div class="helper-loading"><div class="spinner"></div><span>' +
+              esc(modLbl ? ('Streaming from ' + modLbl + '\u2026') : 'Thinking\u2026') + '</span></div>';
+          }
+        } else {
+          ans.innerHTML = helperUtil.renderMarkdown(t.content) +
+            (t.truncated ? '<div class="helper-trunc-note">Response reached the length limit. Ask a follow-up to continue.</div>' : '') +
+            (t.stopped ? '<div class="helper-trunc-note">Stopped generating.</div>' : '') +
+            (t.errorText ? '<div class="helper-error" style="margin-top:8px"><div>' + esc(t.errorText) + '</div></div>' : '');
+        }
+        col.appendChild(ans);
+
+        if (!t.streaming && t.content) {
+          var foot = document.createElement('div');
+          foot.className = 'ask-turn-foot';
+          var copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.className = 'ask-copy-btn';
+          copyBtn.textContent = 'Copy';
+          copyBtn.onclick = function() {
+            if (navigator && navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(t.content).then(function() {
+                copyBtn.textContent = 'Copied';
+                setTimeout(function() { copyBtn.textContent = 'Copy'; }, 1400);
+              }).catch(function() {});
+            }
+          };
+          foot.appendChild(copyBtn);
+          if (t.model) {
+            var mSpan = document.createElement('span');
+            mSpan.textContent = t.model;
+            foot.appendChild(mSpan);
+          }
+          if (t.usage && t.usage.total_tokens) {
+            var uSpan = document.createElement('span');
+            uSpan.textContent = helperUtil.formatTokenCount(t.usage.total_tokens, false);
+            foot.appendChild(uSpan);
+          }
+          col.appendChild(foot);
+        }
+
+        aRow.appendChild(col);
+        body.appendChild(aRow);
       }
     });
-    if (!helperTurns.length && !helperBusy && helperNeedsTopup()) {
-      var note = document.createElement('div');
-      note.className = 'helper-empty-note';
-      note.textContent = 'Your Armillary balance is ' + (helperStatus.balance_text || '$0.00') +
-        '. Top up above to ask Ship Helper questions.';
-      body.appendChild(note);
+
+    if (!helperTurns.length && !helperBusy) {
+      var wel = document.createElement('div');
+      wel.className = 'ask-welcome';
+
+      var mark = document.createElement('div');
+      mark.className = 'ask-welcome-mark';
+      mark.setAttribute('aria-hidden', 'true');
+      mark.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/></svg>';
+      wel.appendChild(mark);
+
+      var h2 = document.createElement('h2');
+      h2.textContent = aTitle;
+      wel.appendChild(h2);
+
+      var wp = document.createElement('p');
+      wp.textContent = 'Ask ' + aName + ' how to use your Groundwire ship, find friends, manage permissions, or troubleshoot apps.';
+      wel.appendChild(wp);
+
+      if (!helperStatusLoaded) {
+        var chk = document.createElement('div');
+        chk.className = 'helper-loading';
+        var sp = document.createElement('div');
+        sp.className = 'spinner';
+        var stxt = document.createElement('span');
+        stxt.textContent = 'Checking Armillary status\u2026';
+        chk.appendChild(sp);
+        chk.appendChild(stxt);
+        wel.appendChild(chk);
+      } else if (helperNeedsTopup()) {
+        var note = document.createElement('div');
+        note.className = 'helper-empty-note';
+        note.innerHTML = '<div>Your Armillary balance is <strong>' + esc(helperStatus.balance_text || '$0.00') +
+          '</strong>. Add credit to start chatting with ' + esc(aName) + '.</div>' +
+          '<div class="helper-error-actions"><button type="button" class="hdr-btn primary" onclick="toggleHelperTopup(true)">Top up now</button>' +
+          '<a class="hdr-btn" href="/apps/armillary" target="_blank" rel="noopener">Open Armillary</a></div>';
+        wel.appendChild(note);
+      } else if (!helperStatus.configured) {
+        var uncfg = document.createElement('div');
+        uncfg.className = 'helper-empty-note';
+        uncfg.innerHTML = '<div>Armillary is not configured on this ship yet. Open Armillary to connect an AI vendor or your own model provider.</div>' +
+          '<div class="helper-error-actions"><a class="hdr-btn primary" href="/apps/armillary" target="_blank" rel="noopener">Configure Armillary</a></div>';
+        wel.appendChild(uncfg);
+      } else {
+        var grid = document.createElement('div');
+        grid.className = 'ask-starters';
+        ASK_STARTERS.forEach(function(item) {
+          var card = document.createElement('button');
+          card.type = 'button';
+          card.className = 'ask-starter-card';
+          var st = document.createElement('span');
+          st.className = 'ask-starter-title';
+          st.textContent = item.title;
+          var ss = document.createElement('span');
+          ss.className = 'ask-starter-sub';
+          ss.textContent = item.sub;
+          card.appendChild(st);
+          card.appendChild(ss);
+          card.onclick = function() { askHelper(item.prompt); };
+          grid.appendChild(card);
+        });
+        wel.appendChild(grid);
+      }
+      body.appendChild(wel);
     }
-    if (helperBusy) {
-      var ld = document.createElement('div');
-      ld.className = 'helper-loading';
-      var mod = (helperStatus && helperStatus.model) ? ('Asking ' + helperStatus.model + '\u2026') : 'Thinking\u2026';
-      ld.innerHTML = '<div class="spinner"></div><span>' + esc(mod) + '</span>';
-      body.appendChild(ld);
+
+    syncComposerControls();
+    if (scrollForce !== false) scrollAskToBottom(true);
+  }
+
+  function showAskView(syncUrl) {
+    var appEl = document.getElementById('app');
+    var view = document.getElementById('ask-view');
+    var wasOpen = helperModalOpen();
+    if (!wasOpen) {
+      var act = activeFocusEl();
+      if (act && act !== document.body) helperOpenerEl = act;
     }
-    var fInp = document.getElementById('helper-followup');
-    var fBtn = document.getElementById('helper-send');
-    var disableAsk = helperBusy || !helperStatus.ready;
-    if (fInp) fInp.disabled = disableAsk;
-    if (fBtn) fBtn.disabled = disableAsk;
-    body.scrollTop = body.scrollHeight;
+    if (appEl) appEl.classList.add('is-ask-open');
+    if (view) {
+      view.classList.add('open');
+      view.setAttribute('aria-hidden', 'false');
+    }
+    if (syncUrl !== false && typeof history !== 'undefined' && history && typeof location !== 'undefined' && location) {
+      var p = String(location.pathname || '');
+      if (p === '/apps/grubbery' || p === '/apps/grubbery/') {
+        try {
+          if (history.pushState) history.pushState({ ask: true }, '', '/apps/grubbery/ask');
+          else if (history.replaceState) history.replaceState({ ask: true }, '', '/apps/grubbery/ask');
+        } catch (e) {}
+      }
+    }
+    updateHelperBalanceUI();
+    syncAssistantNameUI();
   }
 
   function focusHelperModal(preferTopup) {
@@ -1997,8 +3070,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var tInp = document.getElementById('helper-topup-input');
       if (tInp && !tInp.disabled) { tInp.focus(); return; }
     }
-    var panel = document.getElementById('helper-panel');
-    if (panel) panel.focus();
+    var fInp = document.getElementById('helper-followup');
+    if (fInp && !fInp.disabled && fInp.focus) { fInp.focus(); return; }
+    var view = document.getElementById('ask-view');
+    if (view && view.focus) view.focus();
   }
 
   function openHelper(question) {
@@ -2006,27 +3081,53 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var q = helperUtil.stripQuestionPrefix(question);
     if (!q) return;
     if (helperNeedsTopup()) { openHelperTopup(q); return; }
-    helperTurns = [];
-    helperLastModel = '';
-    var back = document.getElementById('helper-backdrop');
-    if (back) back.classList.add('open');
-    updateHelperBalanceUI();
+    showAskView(true);
     focusHelperModal(false);
     askHelper(q);
   }
 
+  function openAskJake(question, opts) {
+    var q = helperUtil.stripQuestionPrefix(question || '');
+    var prefillOnly = !!(opts && opts.prefillOnly);
+    var syncUrl = !(opts && opts.syncUrl === false);
+    if (helperBusy) {
+      showAskView(syncUrl);
+      return;
+    }
+    if (helperNeedsTopup()) { openHelperTopup(q); return; }
+    if (q && !prefillOnly && helperStatus.ready) { openHelper(q); return; }
+    showAskView(syncUrl);
+    renderHelperBody();
+    var fInp = document.getElementById('helper-followup');
+    if (fInp) {
+      if (q) { fInp.value = q; resizeAskInput(); }
+      if (!fInp.disabled && fInp.focus) fInp.focus();
+      else focusHelperModal(false);
+    } else {
+      focusHelperModal(false);
+    }
+  }
+
   function openHelperTopup(pendingQuestion) {
-    if (helperBusy) return;
-    helperTurns = [];
-    helperLastModel = '';
-    var back = document.getElementById('helper-backdrop');
-    if (back) back.classList.add('open');
-    updateHelperBalanceUI();
+    showAskView(true);
     toggleHelperTopup(true);
     var fInp = document.getElementById('helper-followup');
-    if (fInp && pendingQuestion) fInp.value = pendingQuestion;
+    if (fInp && pendingQuestion) {
+      fInp.value = pendingQuestion;
+      resizeAskInput();
+    }
     renderHelperBody();
     focusHelperModal(true);
+  }
+
+  function newAskChat() {
+    if (helperBusy) stopHelperStream();
+    helperTurns = [];
+    helperLastModel = '';
+    helperSessionUsage = { prompt: 0, completion: 0, total: 0, estimated: false, turns: 0 };
+    updateHelperBalanceUI();
+    renderHelperBody();
+    focusHelperModal(false);
   }
 
   function askFromCmdBar() {
@@ -2048,82 +3149,330 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var q = helperUtil.stripQuestionPrefix(fInp.value);
     if (!q) return;
     fInp.value = '';
+    resizeAskInput();
     askHelper(q);
+  }
+
+  function stopHelperStream() {
+    if (!helperBusy) return;
+    helperReqSeq++;
+    helperBusy = false;
+    cancelPendingPaint();
+    if (helperAbort) {
+      try { helperAbort.abort(); } catch (e) {}
+      helperAbort = null;
+    }
+    if (helperStreamReader) {
+      try { helperStreamReader.cancel(); } catch (e) {}
+      helperStreamReader = null;
+    }
+    var last = helperTurns.length ? helperTurns[helperTurns.length - 1] : null;
+    var prev = helperTurns.length >= 2 ? helperTurns[helperTurns.length - 2] : null;
+    if (last && last.role === 'assistant' && last.streaming) {
+      last.streaming = false;
+      if (last.content) {
+        last.stopped = true;
+        recordTurnUsage(null, (prev && prev.role === 'user') ? prev.content : '', last.content);
+        refreshArmillaryBalanceLive();
+      } else {
+        helperTurns.pop();
+        if (prev && prev.role === 'user') {
+          var removed = helperTurns.pop();
+          var fInp = document.getElementById('helper-followup');
+          if (fInp && !fInp.value.trim() && removed && removed.content) {
+            fInp.value = removed.content;
+            resizeAskInput();
+          }
+        }
+      }
+    }
+    announceAskStatus('Stopped generating.');
+    renderHelperBody();
+    focusHelperModal(false);
+  }
+
+  function decodeBytesChunk(val, decoder) {
+    if (typeof val === 'string') return val;
+    if (decoder) return decoder.decode(val, { stream: true });
+    if (val && typeof val.length === 'number') {
+      var s = '';
+      for (var i = 0; i < val.length; i++) s += String.fromCharCode(val[i]);
+      return s;
+    }
+    return '';
   }
 
   function askHelper(question) {
     if (helperBusy) return;
     var prior = helperUtil.buildPriorHistory(helperTurns);
     var userTurn = { role: 'user', content: question };
+    var assistantTurn = {
+      role: 'assistant',
+      content: '',
+      streaming: true,
+      model: (helperStatus && helperStatus.model) || '',
+      usage: null
+    };
     helperTurns.push(userTurn);
+    helperTurns.push(assistantTurn);
     helperBusy = true;
     var seq = ++helperReqSeq;
+    var ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
+    helperAbort = ctrl;
+    helperStreamReader = null;
+    announceAskStatus(getAssistantName() + ' is responding.');
     renderHelperBody();
-    fetch('/apps/grubbery/helper/ask', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: question, history: prior })
-    })
-      .then(function(r) {
-        return r.json().catch(function() { return {}; }).then(function(data) {
-          return { ok: r.ok, statusCode: r.status, data: data || {} };
-        });
-      })
-      .then(function(res) {
-        if (seq !== helperReqSeq) return;
-        helperBusy = false;
-        if (res.data.status) applyHelperStatus(res.data.status);
-        if (res.ok && res.data.answer) {
-          if (res.data.model) helperLastModel = res.data.model;
-          helperTurns.push({
-            role: 'assistant',
-            content: res.data.answer,
-            truncated: !!res.data.truncated
-          });
-          updateHelperBalanceUI();
-          refreshArmillaryBalanceLive();
-        } else {
-          userTurn.failed = true;
-          helperTurns.push({
-            role: 'assistant',
-            content: res.data.error || ('Helper request failed (' + res.statusCode + ').'),
-            error: true,
-            emptyBalance: res.statusCode === 402
-          });
-        }
-        renderHelperBody();
-        var fInp = document.getElementById('helper-followup');
-        if (fInp && !fInp.disabled) fInp.focus();
-      })
-      .catch(function() {
-        if (seq !== helperReqSeq) return;
-        helperBusy = false;
+
+    var payload = JSON.stringify({ prompt: question, history: prior });
+
+    function finishError(msg, emptyBalance) {
+      if (seq !== helperReqSeq) return;
+      var wasNear = isAskNearBottom();
+      helperBusy = false;
+      helperAbort = null;
+      helperStreamReader = null;
+      cancelPendingPaint();
+      assistantTurn.streaming = false;
+      if (assistantTurn.content) {
+        assistantTurn.errorText = msg;
+        recordTurnUsage(null, question, assistantTurn.content);
+        refreshArmillaryBalanceLive();
+      } else {
         userTurn.failed = true;
-        helperTurns.push({
-          role: 'assistant',
-          content: 'Could not reach your ship to answer that question.',
-          error: true
+        assistantTurn.error = true;
+        assistantTurn.errorText = msg;
+        assistantTurn.emptyBalance = !!emptyBalance;
+        assistantTurn.retryPrompt = question;
+      }
+      announceAskStatus(msg || 'Request failed.');
+      renderHelperBody(wasNear);
+      var fInp = document.getElementById('helper-followup');
+      if (fInp && !fInp.disabled && fInp.focus) fInp.focus();
+    }
+
+    function finishSuccess(answerText, modelName, truncated, usageObj) {
+      if (seq !== helperReqSeq) return;
+      var wasNear = isAskNearBottom();
+      helperBusy = false;
+      helperAbort = null;
+      helperStreamReader = null;
+      cancelPendingPaint();
+      assistantTurn.streaming = false;
+      if (typeof answerText === 'string' && answerText) assistantTurn.content = answerText;
+      if (modelName) {
+        assistantTurn.model = modelName;
+        helperLastModel = modelName;
+      }
+      assistantTurn.truncated = !!truncated;
+      assistantTurn.usage = usageObj || null;
+      recordTurnUsage(usageObj, question, assistantTurn.content);
+      updateHelperBalanceUI();
+      refreshArmillaryBalanceLive();
+      announceAskStatus('Response complete.');
+      renderHelperBody(wasNear);
+      var fInp = document.getElementById('helper-followup');
+      if (fInp && !fInp.disabled && fInp.focus) fInp.focus();
+    }
+
+    function handleJsonFallback(r) {
+      return r.json().catch(function() { return {}; }).then(function(data) {
+        if (seq !== helperReqSeq) return;
+        data = data || {};
+        if (data.status) applyHelperStatus(data.status);
+        if (r.ok && data.answer) {
+          finishSuccess(data.answer, data.model || '', !!data.truncated, data.usage || null);
+        } else {
+          finishError(data.error || ('Request failed (' + r.status + ').'), r.status === 402);
+        }
+      });
+    }
+
+    function handleSseStream(r) {
+      var reader = r.body.getReader();
+      helperStreamReader = reader;
+      var decoder = (typeof TextDecoder === 'function') ? new TextDecoder('utf-8') : null;
+      var sseBuf = '';
+      var finished = false;
+      var lastModel = assistantTurn.model;
+      var lastTrunc = false;
+      var lastUsage = null;
+
+      function closeReader() {
+        if (helperStreamReader === reader) helperStreamReader = null;
+        try { reader.cancel(); } catch (e) {}
+      }
+
+      function handleEvent(ev) {
+        if (finished || seq !== helperReqSeq) return;
+        var d = (ev && ev.data && typeof ev.data === 'object') ? ev.data : {};
+        if (ev.event === 'meta') {
+          if (d.model) {
+            lastModel = d.model;
+            assistantTurn.model = d.model;
+            helperLastModel = d.model;
+          }
+          if (d.assistant_name) {
+            helperServerDefaultName = helperUtil.cleanAssistantName(d.assistant_name);
+            helperStatus.assistant_name = helperServerDefaultName;
+          }
+          updateHelperBalanceUI();
+          paintStreamingTurn(assistantTurn);
+        } else if (ev.event === 'delta') {
+          var piece = typeof d.text === 'string'
+            ? d.text
+            : (typeof ev.data === 'string' && ev.data.trim().charAt(0) !== '{' ? ev.data : '');
+          if (piece) {
+            assistantTurn.content += piece;
+            paintStreamingTurn(assistantTurn);
+          }
+        } else if (ev.event === 'done') {
+          finished = true;
+          closeReader();
+          if (d.status) applyHelperStatus(d.status);
+          if (d.model) lastModel = d.model;
+          if (d.truncated) lastTrunc = true;
+          if (d.usage) lastUsage = d.usage;
+          if (assistantTurn.content) {
+            finishSuccess(assistantTurn.content, lastModel, lastTrunc, lastUsage);
+          } else {
+            finishError('The assistant stream ended before returning an answer.', false);
+          }
+        } else if (ev.event === 'error') {
+          finished = true;
+          closeReader();
+          if (d.status) applyHelperStatus(d.status);
+          finishError(d.error || 'Streaming failed.', Number(d.code) === 402);
+        }
+      }
+
+      function pump() {
+        return reader.read().then(function(step) {
+          if (finished || seq !== helperReqSeq) {
+            closeReader();
+            return;
+          }
+          if (step && step.value) {
+            var txt = decodeBytesChunk(step.value, decoder);
+            var parsed = helperUtil.parseSseFrames(sseBuf, txt);
+            sseBuf = parsed.rest;
+            for (var i = 0; i < parsed.events.length; i++) {
+              if (finished || seq !== helperReqSeq) break;
+              handleEvent(parsed.events[i]);
+            }
+          }
+          if (finished || seq !== helperReqSeq) return;
+          if (!step || step.done) {
+            if (decoder) {
+              var tail = decoder.decode();
+              if (tail) sseBuf += tail;
+            }
+            if (sseBuf && sseBuf.trim()) {
+              var finalParsed = helperUtil.parseSseFrames(sseBuf + '\n\n', '');
+              for (var j = 0; j < finalParsed.events.length; j++) {
+                if (finished || seq !== helperReqSeq) break;
+                handleEvent(finalParsed.events[j]);
+              }
+            }
+            if (!finished && seq === helperReqSeq) {
+              if (assistantTurn.content) {
+                finishSuccess(assistantTurn.content, lastModel, lastTrunc, lastUsage);
+              } else {
+                finishError('The assistant stream ended before returning an answer.', false);
+              }
+            }
+            return;
+          }
+          return pump();
+        }, function(err) {
+          if (err && err.name === 'AbortError') return;
+          var netErr = new Error('Connection interrupted while streaming the answer.');
+          netErr._isNet = true;
+          throw netErr;
         });
-        renderHelperBody();
+      }
+      return pump();
+    }
+
+    var reqOpts = {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'text/event-stream, application/json'
+      },
+      body: payload
+    };
+    if (ctrl) reqOpts.signal = ctrl.signal;
+
+    fetch('/apps/grubbery/helper/stream', reqOpts)
+      .catch(function(err) {
+        if (err && err.name === 'AbortError') throw err;
+        var netErr = new Error('Could not reach your ship to answer that question.');
+        netErr._isNet = true;
+        throw netErr;
+      })
+      .then(function(r) {
+        if (seq !== helperReqSeq) return;
+        if (r && r.status === 404) {
+          var fallbackOpts = {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload
+          };
+          if (ctrl) fallbackOpts.signal = ctrl.signal;
+          return fetch('/apps/grubbery/helper/ask', fallbackOpts)
+            .catch(function(err) {
+              if (err && err.name === 'AbortError') throw err;
+              var netErr = new Error('Could not reach your ship to answer that question.');
+              netErr._isNet = true;
+              throw netErr;
+            })
+            .then(handleJsonFallback);
+        }
+        var ct = (r && r.headers && typeof r.headers.get === 'function')
+          ? String(r.headers.get('content-type') || '').toLowerCase()
+          : '';
+        if (r && r.ok && ct.indexOf('text/event-stream') >= 0 && r.body && typeof r.body.getReader === 'function') {
+          return handleSseStream(r);
+        }
+        return handleJsonFallback(r);
+      })
+      .catch(function(err) {
+        if (seq !== helperReqSeq) return;
+        if (err && err.name === 'AbortError') return;
+        finishError((err && err._isNet) ? err.message : 'Something went wrong while displaying the response.', false);
       });
   }
 
-  function closeHelper(e) {
-    if (e.target === document.getElementById('helper-backdrop')) closeHelperNow();
-  }
-
-  function closeHelperNow() {
-    helperReqSeq++;
-    helperBusy = false;
-    helperTurns = [];
-    // Keep any active checkout poll or payment watch alive so closing the
-    // dialog while paying in another tab still opens checkout and updates balance.
+  function closeHelperNow(fromPopstate) {
+    if (helperBusy) stopHelperStream();
+    // Keep any active checkout poll or payment watch alive so leaving chat
+    // while paying in another tab still opens checkout and updates balance.
     helperTopupOpen = false;
     syncHelperTopupControls();
-    var back = document.getElementById('helper-backdrop');
-    if (back) back.classList.remove('open');
-    var fInp = document.getElementById('helper-followup');
-    if (fInp) fInp.value = '';
+    var appEl = document.getElementById('app');
+    var view = document.getElementById('ask-view');
+    if (appEl) appEl.classList.remove('is-ask-open');
+    if (view) {
+      view.classList.remove('open');
+      view.setAttribute('aria-hidden', 'true');
+    }
+    if (!fromPopstate && typeof history !== 'undefined' && history && typeof location !== 'undefined' && location) {
+      var p = String(location.pathname || '');
+      if (p === '/apps/grubbery/ask' || p === '/apps/grubbery/chat') {
+        try {
+          if (history.state && history.state.ask && typeof history.back === 'function') {
+            history.back();
+          } else if (history.replaceState) {
+            history.replaceState(null, '', '/apps/grubbery');
+          }
+        } catch (e) {}
+      }
+    }
+    var opener = helperOpenerEl;
+    helperOpenerEl = null;
+    if (opener && opener.focus) {
+      try { opener.focus(); } catch (e) {}
+    }
   }
   function paintUtilitiesDock() {
     var dock = document.getElementById('utilities-dock');
@@ -2240,10 +3589,17 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (v && typeof v === 'object' && typeof v.value === 'string') return v.value.trim();
     return '';
   }
+  var currentShipProfile = { avatar: '', color: '', nickname: '' };
   function renderShipAvatar(profile) {
+    profile = profile || {};
+    currentShipProfile = {
+      avatar: profile.avatar || '',
+      color: profile.color || '',
+      nickname: profile.nickname || ''
+    };
+    if (typeof syncTrinityBar === 'function') syncTrinityBar();
     var box = document.getElementById('ship-avatar');
     if (!box) return;
-    profile = profile || {};
     var avatar = profile.avatar || '';
     var color = parseProfileHex(profile.color || '');
     var label = (profile.nickname || profShip || '').replace(/^~/, '').trim();
@@ -2326,6 +3682,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           if (ch) fb.textContent = ch.toUpperCase();
         }
         renderBento();
+        if (typeof syncTrinityBar === 'function') syncTrinityBar();
       })
       .catch(function() {});
     loadShipAvatar();
@@ -2686,6 +4043,222 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     return card;
   }
+  function buildDashboardInboxRow(item, tiles, rowIdx) {
+    var md = (item && item.metadata) || {};
+    var kind = inboxUtil.classify(item);
+    var appInfo = inboxUtil.resolveApp(item, tiles, PS);
+    var copy = inboxUtil.formatCopy(item, kind, appInfo, PS);
+
+    var wrap = document.createElement('div');
+    wrap.className = 'inbox-row kind-' + kind;
+    wrap.dataset.noteId = String(item.id || '');
+    wrap.dataset.kind = kind;
+
+    var main = document.createElement('button');
+    main.type = 'button';
+    main.className = 'bento-row inbox-row-main';
+    main.onclick = function(e) {
+      if (item.ask) {
+        var askUrl = inboxUtil.safeNoteUrl ? inboxUtil.safeNoteUrl(item, 'permission') : (md.url && safeUrl(md.url) ? md.url : '');
+        if (askUrl) location.href = askUrl;
+        else openBell(e);
+        return;
+      }
+      var targetUrl = inboxUtil.safeNoteUrl ? inboxUtil.safeNoteUrl(item, kind) : (md.url && safeUrl(md.url) ? md.url : '');
+      if (targetUrl) {
+        bellAck(item.id);
+        window.open(targetUrl, '_blank', 'noopener');
+      } else {
+        openBell(e);
+      }
+    };
+    main.appendChild(inboxUtil.createIconEl(document, appInfo, kind, typeof isLightColor === 'function' ? isLightColor : null));
+
+    var rb = document.createElement('span');
+    rb.className = 'bento-row-body';
+
+    var top = document.createElement('span');
+    top.className = 'inbox-row-top';
+    var rt = document.createElement('span');
+    rt.className = 'bento-row-title';
+    rt.textContent = copy.title;
+    top.appendChild(rt);
+    if (copy.badge) {
+      var bdg = document.createElement('span');
+      bdg.className = 'inbox-badge is-' + kind;
+      bdg.textContent = copy.badge;
+      top.appendChild(bdg);
+    }
+    if (copy.time) {
+      var tm = document.createElement('span');
+      tm.className = 'bento-row-meta';
+      tm.textContent = copy.time;
+      top.appendChild(tm);
+    }
+    rb.appendChild(top);
+
+    if (copy.subtitle) {
+      var rs = document.createElement('span');
+      rs.className = 'bento-row-sub';
+      rs.textContent = copy.subtitle;
+      rb.appendChild(rs);
+    }
+    main.appendChild(rb);
+    wrap.appendChild(main);
+
+    var acts = document.createElement('div');
+    acts.className = 'inbox-row-acts';
+
+    if (item.ask) {
+      var rev = document.createElement('a');
+      rev.className = 'inbox-act inbox-act-review';
+      rev.dataset.action = 'review';
+      rev.href = (md.url && safeUrl(md.url)) ? md.url : '/apps/grubbery/permits';
+      rev.textContent = 'Review';
+      rev.setAttribute('aria-label', 'Review: ' + copy.title);
+      acts.appendChild(rev);
+    } else {
+      var readBtn = document.createElement('button');
+      readBtn.type = 'button';
+      readBtn.className = 'inbox-act inbox-act-read';
+      readBtn.dataset.action = 'read';
+      readBtn.title = 'Mark as read';
+      readBtn.setAttribute('aria-label', 'Mark as read: ' + copy.title);
+      readBtn.innerHTML = INBOX_SVGS.check + '<span class="inbox-act-lbl">Mark as read</span>';
+      readBtn.onclick = function(e) {
+        e.stopPropagation();
+        bellAck(item.id);
+        focusSiblingRow('bento-grid', '.inbox-row', rowIdx);
+      };
+      acts.appendChild(readBtn);
+
+      var clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'inbox-act inbox-act-clear';
+      clearBtn.dataset.action = 'clear';
+      clearBtn.title = 'Clear';
+      clearBtn.setAttribute('aria-label', 'Clear: ' + copy.title);
+      clearBtn.innerHTML = INBOX_SVGS.clear + '<span class="inbox-act-lbl">Clear</span>';
+      clearBtn.onclick = function(e) {
+        e.stopPropagation();
+        bellClear(item.id);
+        focusSiblingRow('bento-grid', '.inbox-row', rowIdx);
+      };
+      acts.appendChild(clearBtn);
+    }
+
+    var closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'inbox-act inbox-act-close';
+    closeBtn.dataset.action = 'close';
+    closeBtn.title = 'Close';
+    closeBtn.setAttribute('aria-label', 'Close: ' + copy.title);
+    closeBtn.innerHTML = INBOX_SVGS.close;
+    closeBtn.onclick = function(e) {
+      e.stopPropagation();
+      inboxCloseItem(item.id);
+      focusSiblingRow('bento-grid', '.inbox-row', rowIdx);
+    };
+    acts.appendChild(closeBtn);
+
+    wrap.appendChild(acts);
+    return wrap;
+  }
+
+  function renderDashboardInboxCard(spec, col, tiles) {
+    var dmCount = spec.items.filter(function(x) { return inboxUtil.classify(x) === 'dm'; }).length;
+    var stat = '';
+    if (dmCount && spec.items.length > dmCount) {
+      stat = dmCount + ' DM' + (dmCount === 1 ? '' : 's') + ' \u00b7 ' + spec.items.length + ' total';
+    } else if (dmCount) {
+      stat = dmCount + ' DM' + (dmCount === 1 ? '' : 's');
+    } else if (spec.unread.length) {
+      stat = spec.unread.length + ' unread';
+    } else {
+      stat = spec.asks.length + ' pending';
+    }
+
+    var ic = makeBentoCard({
+      col: col,
+      extraClass: 'bento-inbox' + (dmCount ? ' has-dms' : ''),
+      title: 'Inbox',
+      stat: stat
+    });
+
+    var head = ic.querySelector('.bento-head');
+    var trow = ic.querySelector('.bento-title-row');
+    if (trow) {
+      var ico = document.createElement('span');
+      ico.className = 'bento-icon bento-inbox-ico';
+      ico.innerHTML = INBOX_SVGS.inbox;
+      trow.insertBefore(ico, trow.firstChild);
+    }
+
+    if (head) {
+      var headActs = document.createElement('div');
+      headActs.className = 'inbox-head-acts';
+      if (spec.unread.length) {
+        var visibleUnreadIds = spec.unread.map(function(x) { return x.id; });
+        var ackAll = document.createElement('button');
+        ackAll.type = 'button';
+        ackAll.className = 'bento-link inbox-head-btn';
+        ackAll.dataset.action = 'read-all';
+        ackAll.textContent = spec.unread.length === 1 ? 'Mark as read' : 'Mark all read';
+        ackAll.onclick = function(e) { e.stopPropagation(); bellAckAll(visibleUnreadIds); };
+        headActs.appendChild(ackAll);
+
+        var clrAll = document.createElement('button');
+        clrAll.type = 'button';
+        clrAll.className = 'bento-link inbox-head-btn';
+        clrAll.dataset.action = 'clear-all';
+        clrAll.textContent = 'Clear unread';
+        clrAll.onclick = function(e) { e.stopPropagation(); bellClearAll(true, visibleUnreadIds); };
+        headActs.appendChild(clrAll);
+      }
+      var openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'bento-link inbox-head-btn';
+      openBtn.dataset.action = 'open';
+      openBtn.textContent = 'Open';
+      openBtn.onclick = function(e) { openBell(e); };
+      headActs.appendChild(openBtn);
+
+      var closeCardBtn = document.createElement('button');
+      closeCardBtn.type = 'button';
+      closeCardBtn.className = 'bento-link inbox-head-close';
+      closeCardBtn.dataset.action = 'close-inbox';
+      closeCardBtn.title = 'Close Inbox';
+      closeCardBtn.setAttribute('aria-label', 'Close Inbox');
+      closeCardBtn.innerHTML = INBOX_SVGS.close;
+      closeCardBtn.onclick = function(e) {
+        e.stopPropagation();
+        inboxCloseCard(spec.items.map(function(x) { return x.id; }));
+      };
+      headActs.appendChild(closeCardBtn);
+      head.appendChild(headActs);
+    }
+
+    var maxRows = 5;
+    var shown = spec.items.slice(0, maxRows);
+    var bl = document.createElement('div');
+    bl.className = 'bento-list inbox-list';
+    shown.forEach(function(item, idx) {
+      bl.appendChild(buildDashboardInboxRow(item, tiles, idx));
+    });
+    ic.appendChild(bl);
+
+    if (spec.items.length > maxRows) {
+      var more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'inbox-more';
+      more.textContent = 'Show ' + (spec.items.length - maxRows) + ' more';
+      more.onclick = function(e) { openBell(e); };
+      ic.appendChild(more);
+    }
+
+    return ic;
+  }
+
   function renderBento() {
     var sec = document.getElementById('bento-section');
     var grid = document.getElementById('bento-grid');
@@ -2694,27 +4267,38 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       sec.classList.add('is-hidden');
       return;
     }
-    sec.classList.remove('is-hidden');
-    grid.innerHTML = '';
 
-    var asks = bellNotes.filter(function(x) { return x.ask; });
-    var notes = bellNotes.filter(function(x) { return !x.ask; });
-    var unread = notes.filter(function(x) { return x.mack == null; });
+    var allAsks = bellNotes.filter(function(x) { return !!x.ask; });
+    var allNotes = bellNotes.filter(function(x) { return !x.ask; });
+    var allUnread = allNotes.filter(function(x) { return x.mack == null; });
+    var activeUnread = inboxUtil.dedupeDashboardUnread(
+      allUnread.filter(function(x) { return !inboxDismissed[x.id]; }),
+      allAsks,
+      PS
+    );
+    var activeAsks = allAsks.filter(function(x) { return !inboxDismissed[x.id]; });
+    var inboxItems = activeUnread.concat(activeAsks).sort(inboxUtil.compareNotes);
+
     var appWidgets = allTiles.filter(function(t) {
       return !t.hidden && !(t.root && needsGrant[t.root]) && widgetData[t.name];
     });
 
-    // Count total cards so we pick clean balanced column spans (12-col grid)
+    // Build cards: Inbox appears ONLY when there are active items, prioritized
+    // at the top so incoming DMs surface immediately.
     var cards = [];
-
+    if (inboxItems.length) {
+      cards.push({ kind: 'inbox', items: inboxItems, unread: activeUnread, asks: activeAsks });
+    }
     appWidgets.forEach(function(t) {
       cards.push({ kind: 'widget', tile: t, data: widgetData[t.name] });
     });
 
-    if (asks.length) {
-      cards.push({ kind: 'asks', asks: asks });
+    grid.innerHTML = '';
+    if (!cards.length) {
+      sec.classList.add('is-hidden');
+      return;
     }
-    cards.push({ kind: 'inbox', notes: notes, unread: unread });
+    sec.classList.remove('is-hidden');
 
     var n = cards.length;
     var rem = n % 3;
@@ -2727,85 +4311,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       try {
         if (spec.kind === 'widget') {
           grid.appendChild(renderAppWidgetCard(spec.tile, spec.data, col));
-        } else if (spec.kind === 'asks') {
-          var first = spec.asks[0];
-          var sum = first.summary || (PS && PS.summarizeAsk ? PS.summarizeAsk(first.askData) : null);
-          var items = (sum && sum.items) || [];
-          var c = makeBentoCard({
-            col: col,
-            extraClass: 'bento-ask',
-            title: spec.asks.length === 1 ? (first.app + ' wants permissions') : (spec.asks.length + ' apps want permissions'),
-            stat: spec.asks.length + ' pending',
-            iconBg: '#b4690e',
-            iconText: '!'
-          });
-          var desc = document.createElement('div');
-          desc.className = 'bento-empty';
-          desc.style.color = 'var(--text-secondary)';
-          desc.style.padding = '0';
-          desc.textContent = items.length
-            ? items.slice(0, 2).map(function(i) { return i.label; }).join(' \u00b7 ')
-            : 'Manual approval required before this app can reach ship services.';
-          c.appendChild(desc);
-          var cta = document.createElement('a');
-          cta.className = 'bento-cta';
-          cta.href = spec.asks.length === 1 && first.metadata && safeUrl(first.metadata.url)
-            ? first.metadata.url
-            : '/apps/grubbery/permits';
-          cta.textContent = 'Review \u2192';
-          c.appendChild(cta);
-          grid.appendChild(c);
         } else if (spec.kind === 'inbox') {
-          var ic = makeBentoCard({
-            col: col,
-            title: 'Inbox',
-            stat: spec.unread.length ? (spec.unread.length + ' unread') : 'All caught up',
-            iconBg: '#5b46c4',
-            iconText: 'N',
-            actionLabel: 'Open \u2192',
-            actionHref: '/grubbery/inbox',
-            actionBlank: true
-          });
-          var recent = spec.unread.slice().sort(function(a, b) {
-            return (b.created_ms || 0) - (a.created_ms || 0);
-          }).slice(0, 3);
-          if (!recent.length) {
-            var em = document.createElement('div');
-            em.className = 'bento-empty';
-            em.textContent = spec.notes.length
-              ? ('No unread notifications (' + spec.notes.length + ' read in history).')
-              : 'No unread notifications. App alerts and reminders appear here.';
-            ic.appendChild(em);
-          } else {
-            var bl = document.createElement('div');
-            bl.className = 'bento-list';
-            recent.forEach(function(item) {
-              var md = item.metadata || {};
-              var r = document.createElement('button');
-              r.type = 'button';
-              r.className = 'bento-row';
-              r.onclick = function(e) { openBell(e); };
-              var dt = document.createElement('span');
-              dt.className = 'bento-dot ' + (item.mack == null ? 'accent' : 'muted');
-              r.appendChild(dt);
-              var rb = document.createElement('div'); rb.className = 'bento-row-body';
-              var rt = document.createElement('div'); rt.className = 'bento-row-title'; rt.textContent = md.title || '(untitled)';
-              rb.appendChild(rt);
-              if (md.body || item.app) {
-                var rs = document.createElement('div'); rs.className = 'bento-row-sub';
-                rs.textContent = (item.app ? item.app + ' \u00b7 ' : '') + (md.body || '');
-                rb.appendChild(rs);
-              }
-              r.appendChild(rb);
-              if (item.created_ms) {
-                var tm = document.createElement('span'); tm.className = 'bento-row-meta'; tm.textContent = bellAgo(item.created_ms);
-                r.appendChild(tm);
-              }
-              bl.appendChild(r);
-            });
-            ic.appendChild(bl);
-          }
-          grid.appendChild(ic);
+          grid.appendChild(renderDashboardInboxCard(spec, col, allTiles));
         }
       } catch (e) {}
     });
@@ -2822,17 +4329,19 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
     var sub = document.getElementById('bento-subtitle');
     if (sub) {
+      var dmCount = inboxItems.filter(function(x) { return inboxUtil.classify(x) === 'dm'; }).length;
       if (collapsed) {
-        // shut, the head is all there is: say what is waiting, or that
-        // nothing is. A bare "Today" with no cards says neither.
         var bits = [];
-        if (asks.length) bits.push(asks.length + ' permission' + (asks.length === 1 ? '' : 's') + ' to review');
-        if (unread.length) bits.push(unread.length + ' unread');
-        sub.textContent = bits.length ? bits.join(' \u00b7 ') : 'Nothing waiting';
+        if (dmCount) bits.push(dmCount + ' DM' + (dmCount === 1 ? '' : 's'));
+        if (activeUnread.length - dmCount > 0) bits.push((activeUnread.length - dmCount) + ' unread');
+        if (activeAsks.length) bits.push(activeAsks.length + ' permission' + (activeAsks.length === 1 ? '' : 's'));
+        if (appWidgets.length) bits.push(appWidgets.map(function(t) { return t.title || t.name; }).join(', '));
+        sub.textContent = bits.join(' \u00b7 ');
       } else {
-        sub.textContent = appWidgets.length
-          ? ('Live summary from ' + appWidgets.map(function(t) { return t.title || t.name; }).join(', ') + ' and inbox')
-          : 'Live notifications and permissions';
+        var labels = [];
+        if (inboxItems.length) labels.push('Inbox');
+        appWidgets.forEach(function(t) { labels.push(t.title || t.name); });
+        sub.textContent = labels.join(' \u00b7 ');
       }
     }
   }
@@ -2849,6 +4358,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         }
         if (prefs.theme === 'dark' || prefs.theme === 'light') {
           applyTheme(prefs.theme);
+        }
+        if (prefs['assistant-name']) {
+          helperStatus.assistant_name = helperUtil.cleanAssistantName(prefs['assistant-name']);
+          syncAssistantNameUI();
         }
       })
       .catch(function() { prefs = prefs || {}; });
@@ -3233,8 +4746,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       paintSuites();
       updateHiddenBtn(allTiles.filter(function(t) { return t.hidden; }).length);
       paintUtilitiesDock();
+      renderDailyActions();
       renderBento();
       renderCmdResults();
+      syncTrinityBar();
       return;
     }
     var visible = allTiles.filter(function(t) { return !t.hidden; });
@@ -3261,8 +4776,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     updateHiddenBtn(hidden.length);
     paintUtilitiesDock();
+    renderDailyActions();
     renderBento();
     renderCmdResults();
+    syncTrinityBar();
   }
 
   // drag-and-drop reordering on the tile grid: desktop HTML5 drag events,
@@ -3797,8 +5314,22 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (e.target && e.target.closest && e.target.closest('.tile-menu, .tile-menu-btn')) return;
     closeTileMenu(false);
   });
+  function hasTopOverlayOpen() {
+    if (document.querySelector && document.querySelector('.dlg-back')) return true;
+    var overlays = ['dialer-backdrop', 'edit-backdrop', 'get-backdrop', 'profile-backdrop', 'me-backdrop'];
+    for (var i = 0; i < overlays.length; i++) {
+      var el = document.getElementById(overlays[i]);
+      if (el && el.classList && el.classList.contains('open')) return true;
+    }
+    return false;
+  }
   document.addEventListener('keydown', function(e) {
     if (e.key === 'Escape' && tileMenuEl) closeTileMenu(true);
+    else if (e.key === 'Escape' && isBellOpen() && !hasTopOverlayOpen()) closeBellNow();
+    else if (e.key === 'Tab') {
+      trapDialerFocus(e);
+      trapBellFocus(e);
+    }
   });
   // captured, so it hears whichever box scrolls: #home-main, or the page
   document.addEventListener('scroll', function() { if (tileMenuEl) closeTileMenu(false); }, true);
@@ -4193,6 +5724,487 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
   };
 
+  // -- Trinity top bar sync, Daily Actions launchpad, Quick Call dialer --
+  var DAILY_ICO_AI = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/></svg>';
+  var DAILY_ICO_CHAT = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+  var DAILY_ICO_PHONE = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>';
+
+  function syncTrinityBar() {
+    var tb = document.getElementById('trinity-bar');
+    if (!tb || typeof tb.setData !== 'function') return;
+    var asks = bellNotes.filter(function(x) { return !!x.ask; });
+    var rawUnread = bellNotes.filter(function(x) { return !x.ask && x.mack == null; });
+    var unreadInbox = (inboxUtil && typeof inboxUtil.dedupeDashboardUnread === 'function')
+      ? inboxUtil.dedupeDashboardUnread(rawUnread, asks, PS).length
+      : rawUnread.length;
+    var pendingCount = Object.keys(needsGrant || {}).length;
+    if (asks.length > pendingCount) pendingCount = asks.length;
+    tb.setData({
+      ship: profShip || meShip || '',
+      profile: currentShipProfile,
+      tiles: allTiles,
+      prefs: prefs,
+      pendingAsks: needsGrant,
+      pendingCount: pendingCount,
+      unreadInbox: unreadInbox,
+      helperStatus: helperStatus
+    });
+  }
+
+  function wireTrinityBar() {
+    var tb = document.getElementById('trinity-bar');
+    if (!tb || !tb.addEventListener) return;
+    tb.addEventListener('trinity-ai-open', function(e) {
+      e.preventDefault();
+      var d = (e && e.detail) || {};
+      if (d.openTopup) openHelperTopup(d.prompt || '');
+      else openAskJake(d.prompt || '');
+    });
+    tb.addEventListener('trinity-settings', function(e) {
+      e.preventDefault();
+      openSettings();
+    });
+    tb.addEventListener('trinity-profile', function(e) {
+      e.preventDefault();
+      openMe();
+    });
+    tb.addEventListener('trinity-inbox', function(e) {
+      e.preventDefault();
+      openBell();
+    });
+    tb.addEventListener('trinity-install', function(e) {
+      e.preventDefault();
+      openAdd('ships');
+    });
+    tb.addEventListener('trinity-theme-change', function(e) {
+      var t = e && e.detail && e.detail.theme;
+      if (t === 'dark' || t === 'light') {
+        prefs.theme = t;
+        applyTheme(t, true);
+      }
+    });
+  }
+
+  function resolveHomeDailyActions() {
+    var res;
+    if (typeof window !== 'undefined' && window.grubberyTrinity && typeof window.grubberyTrinity.resolveDailyActions === 'function') {
+      res = window.grubberyTrinity.resolveDailyActions(allTiles, helperStatus, prefs);
+      if (res && res.ai) res.ai.label = getAssistantTitle();
+      return res;
+    }
+    var hs = helperStatus || {};
+    return {
+      ai: {
+        id: 'ask-jake',
+        label: getAssistantTitle(),
+        subtitle: hs.ready ? 'Full-page streaming AI chat' : (helperNeedsTopup() ? 'Add Armillary credit to chat' : 'Connect Armillary to start chatting'),
+        badge: hs.ready ? (hs.free ? 'Free' : (hs.balance_text || 'Ready')) : (helperNeedsTopup() ? 'Top up' : 'AI'),
+        tone: hs.ready ? (hs.free ? 'accent' : 'green') : (helperNeedsTopup() ? 'amber' : 'muted'),
+        ready: !!hs.ready,
+        needsTopup: helperNeedsTopup()
+      },
+      chat: {
+        id: 'chat',
+        label: 'Groundwire Chat',
+        subtitle: 'Contacts & direct messages',
+        href: '/grubbery/contacts',
+        image: '',
+        color: '#176b46',
+        installed: false
+      },
+      dialer: {
+        id: 'dialer',
+        label: 'Quick Call',
+        subtitle: 'Dial a @p or contact',
+        href: '',
+        image: '',
+        color: '#2563eb',
+        installed: false
+      }
+    };
+  }
+
+  function buildDailyCard(opts) {
+    var isLink = !!(opts.href && safeUrl(opts.href));
+    var el = document.createElement(isLink ? 'a' : 'button');
+    el.className = 'daily-card' + (opts.extraClass ? (' ' + opts.extraClass) : '');
+    el.dataset.daily = opts.id;
+    if (isLink) {
+      el.href = opts.href;
+      if (/^https?:/i.test(opts.href)) {
+        el.target = '_blank';
+        el.rel = 'noopener';
+      }
+    } else {
+      el.type = 'button';
+      if (opts.onClick) el.onclick = opts.onClick;
+    }
+
+    var top = document.createElement('span');
+    top.className = 'daily-card-top';
+    var ico = document.createElement('span');
+    ico.className = 'daily-ico' + (opts.icoClass ? (' ' + opts.icoClass) : '');
+    if (opts.color) ico.style.backgroundColor = opts.color;
+    if (opts.image && safeUrl(opts.image)) {
+      var img = document.createElement('img');
+      img.src = opts.image;
+      img.alt = '';
+      img.onerror = function() {
+        this.remove();
+        ico.innerHTML = opts.svg || '';
+      };
+      ico.appendChild(img);
+    } else {
+      ico.innerHTML = opts.svg || '';
+    }
+    top.appendChild(ico);
+
+    if (opts.badge) {
+      var bdg = document.createElement('span');
+      bdg.className = 'daily-badge' + (opts.tone ? (' ' + opts.tone) : '');
+      bdg.textContent = opts.badge;
+      top.appendChild(bdg);
+    }
+    el.appendChild(top);
+
+    var body = document.createElement('span');
+    body.className = 'daily-body';
+    var ttl = document.createElement('span');
+    ttl.className = 'daily-title';
+    ttl.textContent = opts.label || '';
+    body.appendChild(ttl);
+    if (opts.subtitle) {
+      var sub = document.createElement('span');
+      sub.className = 'daily-sub';
+      sub.textContent = opts.subtitle;
+      body.appendChild(sub);
+    }
+    el.appendChild(body);
+    return el;
+  }
+
+  var dailyActionsSig = '';
+  function renderDailyActions() {
+    var sec = document.getElementById('daily-actions');
+    if (!sec) return;
+    if (showingHidden) {
+      sec.classList.add('is-hidden');
+      return;
+    }
+    sec.classList.remove('is-hidden');
+    var acts = resolveHomeDailyActions();
+    var nextSig = JSON.stringify(acts);
+    if (nextSig === dailyActionsSig && sec.children && sec.children.length === 3) {
+      return;
+    }
+    dailyActionsSig = nextSig;
+    sec.innerHTML = '';
+
+    sec.appendChild(buildDailyCard({
+      id: 'ai',
+      extraClass: 'is-ai',
+      svg: DAILY_ICO_AI,
+      label: acts.ai.label,
+      subtitle: acts.ai.subtitle,
+      badge: acts.ai.badge,
+      tone: acts.ai.tone,
+      onClick: function() { openAskJake(''); }
+    }));
+
+    sec.appendChild(buildDailyCard({
+      id: 'chat',
+      icoClass: 'is-chat',
+      svg: DAILY_ICO_CHAT,
+      image: acts.chat.image,
+      color: acts.chat.installed ? acts.chat.color : '',
+      label: acts.chat.label,
+      subtitle: acts.chat.subtitle,
+      badge: acts.chat.installed ? 'Chat' : 'People',
+      tone: acts.chat.installed ? 'green' : '',
+      href: acts.chat.href
+    }));
+
+    sec.appendChild(buildDailyCard({
+      id: 'dialer',
+      icoClass: 'is-dialer',
+      svg: DAILY_ICO_PHONE,
+      image: acts.dialer.image,
+      color: acts.dialer.installed ? acts.dialer.color : '',
+      label: acts.dialer.label,
+      subtitle: acts.dialer.subtitle,
+      badge: acts.dialer.installed ? 'Call' : 'Lookup',
+      href: acts.dialer.installed ? acts.dialer.href : '',
+      onClick: acts.dialer.installed ? null : function() { openQuickDialer(); }
+    }));
+  }
+
+  var dialerContacts = [];
+  var dialerContactsLoaded = false;
+  var dialerOpener = null;
+  var dialerFetchSeq = 0;
+  function isValidShipPatp(raw) {
+    if (typeof window !== 'undefined' && window.grubberyTrinity && typeof window.grubberyTrinity.isValidPatp === 'function') {
+      return window.grubberyTrinity.isValidPatp(raw);
+    }
+    var s = String(raw || '').trim().toLowerCase().replace(/^~/, '');
+    return /^[a-z]{3}(?:[a-z]{3}(?:-[a-z]{6})*(?:--[a-z]{6}(?:-[a-z]{6})*)?)?$/.test(s);
+  }
+  function renderDialerContacts(filter) {
+    var box = document.getElementById('dialer-contacts');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!dialerContactsLoaded) {
+      var ld = document.createElement('div');
+      ld.className = 'dialer-empty';
+      ld.textContent = 'Loading contacts\u2026';
+      box.appendChild(ld);
+      return;
+    }
+    var q = String(filter || '').trim().toLowerCase().replace(/^~/, '');
+    var matches = dialerContacts.filter(function(c) {
+      if (!q) return true;
+      return c.ship.replace(/^~/, '').toLowerCase().indexOf(q) >= 0 ||
+        (c.nick && c.nick.toLowerCase().indexOf(q) >= 0);
+    }).slice(0, 8);
+    if (!matches.length) {
+      var emp = document.createElement('div');
+      emp.className = 'dialer-empty';
+      emp.textContent = q
+        ? 'No matching contacts. Enter a valid ~ship above to copy its @p.'
+        : 'No saved contacts yet. Enter a valid ~ship above.';
+      box.appendChild(emp);
+      return;
+    }
+    matches.forEach(function(c) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'dialer-row';
+      var nm = document.createElement('span');
+      nm.className = 'dialer-row-name';
+      nm.textContent = c.nick || c.ship;
+      var sp = document.createElement('span');
+      sp.className = 'dialer-row-ship';
+      sp.textContent = c.ship;
+      btn.appendChild(nm);
+      btn.appendChild(sp);
+      btn.onclick = function() { startQuickCall(c.ship, c.nick); };
+      box.appendChild(btn);
+    });
+  }
+  function setDialerStatus(text, isBad, linkHref, linkLabel) {
+    var st = document.getElementById('dialer-status');
+    if (!st) return;
+    if (!text) {
+      st.style.display = 'none';
+      st.className = 'dialer-status';
+      st.textContent = '';
+      return;
+    }
+    st.style.display = '';
+    st.className = 'dialer-status' + (isBad ? ' bad' : '');
+    st.innerHTML = '';
+    st.appendChild(document.createTextNode(text));
+    if (linkHref && safeUrl(linkHref) && linkLabel) {
+      st.appendChild(document.createTextNode(' '));
+      var a = document.createElement('a');
+      a.href = linkHref;
+      a.textContent = linkLabel;
+      st.appendChild(a);
+    }
+  }
+  function startQuickCall(rawShip, nick) {
+    var trimmed = String(rawShip || '').trim().toLowerCase();
+    if (!isValidShipPatp(trimmed)) {
+      setDialerStatus('Enter a valid Urbit @p (for example, ~sampel-palnet).', true);
+      return;
+    }
+    var s = trimmed.charAt(0) === '~' ? trimmed : ('~' + trimmed);
+    var label = nick ? (nick + ' (' + s + ')') : s;
+    var acts = resolveHomeDailyActions();
+    var followHref = acts.chat && acts.chat.href ? acts.chat.href : '/grubbery/contacts';
+    var followLabel = acts.chat && acts.chat.installed ? ('Open ' + acts.chat.label) : 'Open Contacts';
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(s).then(
+        function() { setDialerStatus('Copied ' + label + ' to clipboard.', false, followHref, followLabel); },
+        function() { setDialerStatus('Could not copy ' + label + ' automatically.', true, followHref, followLabel); }
+      );
+    } else {
+      setDialerStatus('Selected ' + label + '.', false, followHref, followLabel);
+    }
+  }
+  function submitQuickDial(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    var inp = document.getElementById('dialer-input');
+    if (!inp) return;
+    startQuickCall(inp.value, '');
+  }
+  function openQuickDialer() {
+    var back = document.getElementById('dialer-backdrop');
+    if (!back) return;
+    if (!back.classList.contains('open')) dialerOpener = activeFocusEl();
+    back.classList.add('open');
+    setDialerStatus('');
+    dialerContacts = [];
+    dialerContactsLoaded = false;
+    var inp = document.getElementById('dialer-input');
+    if (inp) {
+      inp.value = '';
+      inp.oninput = function() { renderDialerContacts(inp.value); };
+      if (inp.focus) inp.focus();
+    }
+    renderDialerContacts('');
+    var seq = ++dialerFetchSeq;
+    fetch('/grubbery/contacts/api/overlays')
+      .then(function(r) { return r.ok ? r.json() : {}; })
+      .then(function(data) {
+        if (seq !== dialerFetchSeq) return;
+        data = data || {};
+        dialerContacts = Object.keys(data).map(function(ship) {
+          var f = data[ship] || {};
+          var nick = (f.nickname && f.nickname.s) || f.nickname || '';
+          if (typeof nick !== 'string') nick = '';
+          return { ship: ship, nick: nick };
+        }).sort(function(a, b) {
+          return (a.nick || a.ship).localeCompare(b.nick || b.ship);
+        });
+        dialerContactsLoaded = true;
+        renderDialerContacts(inp ? inp.value : '');
+      })
+      .catch(function() {
+        if (seq !== dialerFetchSeq) return;
+        dialerContacts = [];
+        dialerContactsLoaded = true;
+        renderDialerContacts('');
+      });
+  }
+  function closeDialer(e) {
+    if (e.target === document.getElementById('dialer-backdrop')) closeDialerNow(true);
+  }
+  function closeDialerNow(restoreFocus) {
+    var back = document.getElementById('dialer-backdrop');
+    if (back) back.classList.remove('open');
+    if (restoreFocus && dialerOpener && dialerOpener.focus) {
+      dialerOpener.focus();
+    }
+    dialerOpener = null;
+  }
+
+  function wireAskComposer() {
+    var inp = document.getElementById('helper-followup');
+    if (!inp || !inp.addEventListener) return;
+    inp.addEventListener('input', resizeAskInput);
+    inp.addEventListener('keydown', function(e) {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        submitHelperFollowup(e);
+      }
+    });
+  }
+
+  function queryParam(name) {
+    if (typeof location === 'undefined' || !location || !location.search) return '';
+    if (typeof URLSearchParams === 'function') {
+      try {
+        var v = new URLSearchParams(location.search).get(name);
+        return v == null ? '' : v;
+      } catch (e) {}
+    }
+    var raw = String(location.search).replace(/^\?/, '').split('&');
+    for (var i = 0; i < raw.length; i++) {
+      var part = raw[i];
+      if (!part) continue;
+      var eq = part.indexOf('=');
+      var rawK = eq >= 0 ? part.slice(0, eq) : part;
+      var rawV = eq >= 0 ? part.slice(eq + 1) : '';
+      try {
+        if (decodeURIComponent(rawK.replace(/\+/g, ' ')) === name) {
+          return decodeURIComponent(rawV.replace(/\+/g, ' '));
+        }
+      } catch (e) {}
+    }
+    return '';
+  }
+
+  function stripQueryParamFromUrl(targetPath) {
+    if (typeof history === 'undefined' || !history || !history.replaceState || typeof location === 'undefined' || !location) return;
+    var pathOut = targetPath || String(location.pathname || '/apps/grubbery');
+    var nextSearch = '';
+    if (location.search) {
+      if (typeof URLSearchParams === 'function') {
+        try {
+          var sp = new URLSearchParams(location.search);
+          sp.delete('q');
+          var s = sp.toString();
+          nextSearch = s ? ('?' + s) : '';
+        } catch (e) { nextSearch = ''; }
+      } else {
+        var kept = String(location.search).replace(/^\?/, '').split('&').filter(function(part) {
+          if (!part) return false;
+          var eq = part.indexOf('=');
+          var rawK = eq >= 0 ? part.slice(0, eq) : part;
+          try { return decodeURIComponent(rawK.replace(/\+/g, ' ')) !== 'q'; } catch (e) { return false; }
+        });
+        nextSearch = kept.length ? ('?' + kept.join('&')) : '';
+      }
+    }
+    try { history.replaceState(null, '', pathOut + nextSearch); } catch (e) {}
+  }
+
+  // Runs before loadTiles so modals and full-page Ask Jake open immediately.
+  // URL ?q=... only prefills the composer (never auto-sends a billable prompt).
+  function handleInitialHash() {
+    if (typeof location === 'undefined' || !location) return;
+    var p = String(location.pathname || '').replace(/\/+$/, '').toLowerCase();
+    var h = String(location.hash || '').toLowerCase();
+    var qParam = queryParam('q');
+    if (p === '/apps/grubbery/ask' || p === '/apps/grubbery/chat') {
+      openAskJake(qParam, { prefillOnly: true, syncUrl: false });
+      if (qParam) stripQueryParamFromUrl(location.pathname);
+      if (h === '#settings') openSettings();
+      else if (h === '#install') openAdd('ships');
+      else if (h === '#profile') openMe();
+      else if (h === '#inbox') openBell();
+      else if (h === '#dialer') openQuickDialer();
+      else return;
+      if (typeof history !== 'undefined' && history && history.replaceState) {
+        try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+      }
+      return;
+    }
+    if (!h) return;
+    if (h === '#settings') openSettings();
+    else if (h === '#install') openAdd('ships');
+    else if (h === '#profile') openMe();
+    else if (h === '#inbox') openBell();
+    else if (h === '#ask' || h === '#chat') {
+      openAskJake(qParam, { prefillOnly: true, syncUrl: false });
+      stripQueryParamFromUrl('/apps/grubbery/ask');
+      return;
+    }
+    else if (h === '#dialer') openQuickDialer();
+    else return;
+    if (typeof history !== 'undefined' && history && history.replaceState) {
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+    }
+  }
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('hashchange', handleInitialHash);
+    window.addEventListener('popstate', function() {
+      if (typeof location === 'undefined' || !location) return;
+      var p = String(location.pathname || '').replace(/\/+$/, '').toLowerCase();
+      if (p === '/apps/grubbery/ask' || p === '/apps/grubbery/chat') {
+        if (!helperModalOpen()) openAskJake('', { prefillOnly: true, syncUrl: false });
+      } else if (helperModalOpen()) {
+        closeHelperNow(true);
+      }
+    });
+  }
+
+  wireTrinityBar();
+  wireAskComposer();
+  renderDailyActions();
+  handleInitialHash();
   loadTiles();
   loadHeaderMeta();
   loadHelperStatus();
@@ -4208,9 +6220,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   });
 
   // Quick-jump command bar: Cmd/Ctrl+K or '/' focuses, shows ranked apps,
-  // utilities, and Ship Helper in #cmd-results directly beneath #cmd-bar.
+  // utilities, and Ask Jake in #cmd-results directly beneath #cmd-bar.
   // Arrow keys move selection, Enter activates the highlighted item, and
-  // prefix '?' or Shift/Cmd/Ctrl+Enter triggers Ship Helper directly.
+  // prefix '?' or Shift/Cmd/Ctrl+Enter opens Ask Jake directly.
   (function wireCommandBar() {
     var inp = document.getElementById('cmd-input');
     var clr = document.getElementById('cmd-clear');
@@ -4298,14 +6310,43 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       dismissCmdDropdown();
     });
     document.addEventListener('keydown', function(e) {
-      if (helperModalOpen()) {
+      if (e.isComposing || e.keyCode === 229) return;
+      var dialBack = document.getElementById('dialer-backdrop');
+      if (dialBack && dialBack.classList.contains('open')) {
         if (e.key === 'Escape') {
           e.preventDefault();
-          closeHelperNow();
+          closeDialerNow(true);
         }
         return;
       }
-      var tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+      var topModal = null;
+      var modalIds = ['profile-backdrop', 'me-backdrop', 'bell-backdrop', 'get-backdrop', 'edit-backdrop'];
+      for (var mi = 0; mi < modalIds.length; mi++) {
+        var mel = document.getElementById(modalIds[mi]);
+        if (mel && mel.classList && mel.classList.contains('open')) { topModal = modalIds[mi]; break; }
+      }
+      if (topModal) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          if (topModal === 'profile-backdrop') closeProfileNow();
+          else if (topModal === 'me-backdrop') closeMeNow();
+          else if (topModal === 'bell-backdrop') closeBellNow();
+          else if (topModal === 'get-backdrop') closeGetNow();
+          else if (topModal === 'edit-backdrop' && typeof closeEditNow === 'function') closeEditNow();
+        }
+        return;
+      }
+      if (helperModalOpen()) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          if (helperTopupOpen) toggleHelperTopup(false);
+          else if (helperBusy) stopHelperStream();
+          else closeHelperNow();
+        }
+        return;
+      }
+      var realTarget = (typeof e.composedPath === 'function' && e.composedPath()[0]) || e.target;
+      var tag = (realTarget && realTarget.tagName) ? realTarget.tagName.toLowerCase() : '';
       var inField = tag === 'input' || tag === 'textarea' || tag === 'select';
       if (((e.metaKey || e.ctrlKey) && e.key && e.key.toLowerCase() === 'k') || (e.key === '/' && !inField)) {
         e.preventDefault();
@@ -4331,54 +6372,261 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     document.getElementById('peer-lists').innerHTML =
       '<div class="peer-spin"><div class="spinner"></div></div>';
   }
-  // one panel for getting apps: three tabs (a ship's published desks,
-  // the recommended desks that ship with grubbery, what is installed) and
-  // a footer for the thing that is not an app at all, a pinned link
-  function openAdd(which) {
+  // one panel for getting apps: Recommended (default), From a ship, and
+  // Advanced (From your forge + From source), plus Installed and a footer
+  // for pinning a custom link
+  var stockLoadSeq = 0;
+  var STOCK_PENDING_TTL_MS = 60000;
+  var STOCK_POLL_MS = 3000;
+  var STOCK_POLL_BUDGET = 20;
+  var stockSyncPending = Object.create(null);
+  var stockPollTimer = null;
+  var stockPollLeft = 0;
+  var lastStockSig = '';
+  var forgeLoadedForOpen = false;
+  var CURATED_APP_META = {
+    lattice: {
+      title: 'Lattice',
+      info: 'Personal wiki, notes, documents, and decentralized publishing',
+      category: 'Knowledge',
+      color: '#4c51bf',
+      href: '/apps/lattice/rune',
+      icon: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>'
+    },
+    auspex: {
+      title: 'Auspex',
+      info: 'End-to-end signed email client for IMAP/SMTP and ship mail',
+      category: 'Email',
+      color: '#6b46c1',
+      href: '/apps/auspex',
+      icon: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>'
+    },
+    calendar: {
+      title: 'Calendar',
+      info: 'Events, schedules, external calendar sync, and Today card',
+      category: 'Productivity',
+      color: '#2b6cb0',
+      href: '/apps/calendar',
+      icon: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>'
+    },
+    armillary: {
+      title: 'Armillary',
+      info: 'AI inference gateway, model setup, and credit balance',
+      category: 'AI',
+      color: '#c05621',
+      href: '/apps/armillary',
+      icon: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><ellipse cx="12" cy="12" rx="9" ry="4"></ellipse><ellipse cx="12" cy="12" rx="4" ry="9"></ellipse></svg>'
+    },
+    orrery: {
+      title: 'Orrery',
+      info: 'Daily digest across your mail, calendar, messages, and feeds',
+      category: 'Digest',
+      color: '#2f855a',
+      href: '/apps/orrery',
+      icon: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><circle cx="12" cy="12" r="8"></circle><circle cx="19" cy="7" r="1.5" fill="currentColor" stroke="none"></circle></svg>'
+    },
+    'gw-suite': {
+      title: 'Groundwire Suite',
+      info: 'Bitcoin wallet, Nostr client, block explorer, and pastebin',
+      category: 'Bitcoin & Web',
+      color: '#1b1f23',
+      href: '/grubbery/desk/gw-suite',
+      icon: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></svg>'
+    }
+  };
+  var DEFAULT_STOCK_ICON = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>';
+
+  function safeHexColor(c, fallback) {
+    var s = String(c || '').trim();
+    return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(s) ? s : (fallback || '#4c51bf');
+  }
+  function safeShipPath(u) {
+    var s = String(u || '').trim();
+    if (!s || s.charAt(0) !== '/' || s.charAt(1) === '/' || s.charAt(1) === '\\') return '';
+    return safeUrl(s) ? s : '';
+  }
+  function liveDeskHref(name) {
+    if (!name || !Array.isArray(allTiles)) return '';
+    var prefix = '/apps/shell/desks/' + name + '.desk/';
+    var matches = allTiles.filter(function(t) {
+      return t && typeof t.root === 'string' && t.root.indexOf(prefix) === 0 && safeShipPath(t.href);
+    });
+    if (matches.length === 1) return safeShipPath(matches[0].href);
+    return '';
+  }
+  function enrichStockItem(it) {
+    var name = String((it && it.name) || '');
+    var meta = Object.prototype.hasOwnProperty.call(CURATED_APP_META, name) ? CURATED_APP_META[name] : null;
+    var title = (it && it.title) || (meta && meta.title) || name;
+    var info = (it && it.info) || (meta && meta.info) || (it && it.repo ? (it.repo + (it.ref ? ' · ' + it.ref : '')) : '');
+    var category = (it && it.category) || (meta && meta.category) || '';
+    var color = safeHexColor((it && it.color) || (meta && meta.color), '#4c51bf');
+    var rawHref = (it && it.synced ? liveDeskHref(name) : '') || (it && it.href) || (meta && meta.href) || '';
+    var href = safeShipPath(rawHref);
+    var icon = (meta && meta.icon) || DEFAULT_STOCK_ICON;
+    return {
+      name: name,
+      title: title,
+      info: info,
+      category: category,
+      color: color,
+      href: href,
+      icon: icon,
+      setup: (it && it.setup) || 'offer',
+      synced: !!(it && it.synced),
+      repo: (it && it.repo) || '',
+      ref: (it && it.ref) || ''
+    };
+  }
+  function pruneStockPending() {
+    var now = Date.now();
+    var removed = false;
+    var keys = Object.keys(stockSyncPending);
+    for (var i = 0; i < keys.length; i++) {
+      var ts = stockSyncPending[keys[i]];
+      if (!ts || (now - ts) >= STOCK_PENDING_TTL_MS) {
+        delete stockSyncPending[keys[i]];
+        removed = true;
+      }
+    }
+    return removed;
+  }
+  function isStockPending(name) {
+    if (!name || !stockSyncPending[name]) return false;
+    if ((Date.now() - stockSyncPending[name]) >= STOCK_PENDING_TTL_MS) {
+      delete stockSyncPending[name];
+      return false;
+    }
+    return true;
+  }
+  function hasStockPending() {
+    pruneStockPending();
+    return Object.keys(stockSyncPending).length > 0;
+  }
+  function isStockTabVisible() {
+    var bd = document.getElementById('get-backdrop');
+    if (!bd || !bd.classList.contains('open')) return false;
+    var sv = document.getElementById('ships-view');
+    if (sv && sv.style.display === 'none') return false;
+    var st = document.getElementById('sub-stock');
+    if (!st || st.style.display === 'none') return false;
+    return true;
+  }
+  function clearStockPoll() {
+    if (stockPollTimer) { clearTimeout(stockPollTimer); stockPollTimer = null; }
+    stockPollLeft = 0;
+  }
+  function scheduleStockPoll() {
+    if (stockPollTimer) { clearTimeout(stockPollTimer); stockPollTimer = null; }
+    if (!isStockTabVisible()) { clearStockPoll(); return; }
+    if (!hasStockPending()) { clearStockPoll(); return; }
+    if (stockPollLeft <= 0) {
+      // Poll budget exhausted: clear stuck pending flags and repaint so retry works
+      stockSyncPending = Object.create(null);
+      clearStockPoll();
+      loadStock({ quiet: true });
+      return;
+    }
+    stockPollLeft--;
+    stockPollTimer = setTimeout(function() {
+      stockPollTimer = null;
+      if (!isStockTabVisible()) { clearStockPoll(); return; }
+      loadStock({ quiet: true });
+      loadTiles();
+    }, STOCK_POLL_MS);
+  }
+  function openAdd(which, sub) {
     instBack();
     document.getElementById('get-backdrop').classList.add('open');
-    addTab(which || 'ships');
+    addTab(which || 'ships', sub);
   }
-  function addTab(which) {
+  function addTab(which, sub) {
     var tabs = document.querySelectorAll('#add-tabs .dtab');
     for (var i = 0; i < tabs.length; i++) {
-      tabs[i].classList.toggle('active', tabs[i].getAttribute('data-tab') === which);
+      var active = tabs[i].getAttribute('data-tab') === which;
+      tabs[i].classList.toggle('active', active);
+      tabs[i].setAttribute('aria-selected', active ? 'true' : 'false');
+      tabs[i].setAttribute('tabindex', active ? '0' : '-1');
     }
     var views = document.querySelectorAll('.add-view');
     for (var j = 0; j < views.length; j++) {
       views[j].style.display = views[j].id === which + '-view' ? '' : 'none';
     }
     if (which === 'ships') {
-      subTab('ship');
+      subTab(sub || 'stock');
     } else {
+      clearStockPoll();
       document.getElementById('pub-sheet').style.display = 'none';
       document.getElementById('desks-list').style.display = '';
       loadDesks();
     }
   }
-  // the Install tab's three ways in: a ship's published desks, the forge's
-  // repos, or a source typed by hand
+  // the Install tab's sections: Recommended (default), From a ship, and
+  // Advanced (collapsible From your forge and From source). Legacy callers
+  // passing 'forge' or 'source' route cleanly into Advanced.
   function subTab(which) {
+    var target = (which === 'forge' || which === 'source') ? 'advanced' : (which || 'stock');
     var tabs = document.querySelectorAll('#sub-tabs .stab');
     for (var i = 0; i < tabs.length; i++) {
-      tabs[i].classList.toggle('active', tabs[i].getAttribute('data-sub') === which);
+      var active = tabs[i].getAttribute('data-sub') === target;
+      tabs[i].classList.toggle('active', active);
+      tabs[i].setAttribute('aria-selected', active ? 'true' : 'false');
+      tabs[i].setAttribute('tabindex', active ? '0' : '-1');
     }
     var views = document.querySelectorAll('.sub-view');
     for (var j = 0; j < views.length; j++) {
-      views[j].style.display = views[j].id === 'sub-' + which ? '' : 'none';
+      views[j].style.display = views[j].id === 'sub-' + target ? '' : 'none';
     }
-    if (which === 'ship') {
+    if (target !== 'stock') clearStockPoll();
+    if (target !== 'advanced') forgeLoadedForOpen = false;
+    if (target === 'ship') {
       peerSpin();
       loadContacts();
       loadPeers();
-      document.getElementById('peer-ship').focus();
-    } else if (which === 'forge') {
-      loadForgeRepos();
-    } else if (which === 'stock') {
+      var peerEl = document.getElementById('peer-ship');
+      if (peerEl && peerEl.focus) peerEl.focus();
+    } else if (target === 'stock') {
+      if (hasStockPending() && stockPollLeft <= 0) stockPollLeft = STOCK_POLL_BUDGET;
       loadStock();
-    } else {
-      document.getElementById('src-name').focus();
+    } else if (target === 'advanced') {
+      var advForge = document.getElementById('adv-forge');
+      var advSource = document.getElementById('adv-source');
+      if (which === 'forge' && advForge) advForge.open = true;
+      if (which === 'source' && advSource) advSource.open = true;
+      if (advForge && advForge.open && !forgeLoadedForOpen) {
+        forgeLoadedForOpen = true;
+        loadForgeRepos();
+      }
+      if (which === 'source') {
+        var srcEl = document.getElementById('src-name');
+        if (srcEl && srcEl.focus) srcEl.focus();
+      }
     }
+  }
+  // Manual-activation tablist keyboard navigation: arrow keys move focus
+  // and roving tabindex without firing network fetches; native button
+  // Enter/Space click activates the focused tab without double-firing.
+  function wireTablistKeys(containerId, selector) {
+    var list = document.getElementById(containerId);
+    if (!list || !list.addEventListener) return;
+    list.addEventListener('keydown', function(e) {
+      var k = e.key;
+      if (k !== 'ArrowRight' && k !== 'ArrowLeft' && k !== 'Home' && k !== 'End') return;
+      var btns = Array.prototype.slice.call(list.querySelectorAll(selector));
+      if (!btns.length) return;
+      var idx = btns.indexOf(document.activeElement);
+      if (idx < 0) return;
+      e.preventDefault();
+      var next = idx;
+      if (k === 'ArrowRight') next = (idx + 1) % btns.length;
+      else if (k === 'ArrowLeft') next = (idx - 1 + btns.length) % btns.length;
+      else if (k === 'Home') next = 0;
+      else if (k === 'End') next = btns.length - 1;
+      for (var i = 0; i < btns.length; i++) {
+        btns[i].setAttribute('tabindex', i === next ? '0' : '-1');
+      }
+      if (btns[next].focus) btns[next].focus();
+    });
   }
   // a button the user just clicked can vanish under a re-render (Get,
   // remove, publishing); the browser then scrolls the overflow-hidden
@@ -4392,41 +6640,168 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (e.target === document.getElementById('get-backdrop')) closeGetNow();
   }
   function closeGetNow() {
+    clearStockPoll();
+    forgeLoadedForOpen = false;
     document.getElementById('get-backdrop').classList.remove('open');
   }
-  function loadStock() {
+  function renderStockRow(it) {
+    var pending = !it.synced && isStockPending(it.name);
+    var row = document.createElement('div');
+    row.className = 'papp stock-card' + (it.synced ? ' is-installed' : '');
+    var badges = '';
+    if (it.category) badges += '<span class="stock-cat">' + escP(it.category) + '</span>';
+    if (it.setup === 'boot' && it.synced) badges += '<span class="stock-badge ok">pre-installed</span>';
+    var action = '';
+    if (it.synced) {
+      action = it.href
+        ? '<a class="papp-get stock-open" data-name="' + escP(it.name) + '" href="' + escP(it.href) + '">Open</a>'
+        : '<button class="papp-get" type="button" data-name="' + escP(it.name) + '" disabled>Installed</button>';
+    } else if (pending) {
+      action = '<button class="papp-get" type="button" data-name="' + escP(it.name) + '" aria-busy="true" disabled>Installing…</button>';
+    } else {
+      action = '<button class="papp-get stock-install" type="button" data-name="' + escP(it.name) + '" onclick="syncOne(this)">Install</button>';
+    }
+    row.innerHTML =
+      '<div class="stock-icon" style="background:' + escP(it.color) + '">' + it.icon + '</div>' +
+      '<div class="papp-body">' +
+        '<div class="papp-title">' + escP(it.title) + badges + '</div>' +
+        '<div class="papp-sub stock-desc" title="' + escP(it.info) + '">' + escP(it.info) + '</div>' +
+      '</div>' +
+      action;
+    return row;
+  }
+  function stockRenderSig(items) {
+    return items.map(function(it) {
+      return [it.name, it.title, it.info, it.category, it.color, it.href, it.setup, it.synced ? 1 : 0, isStockPending(it.name) ? 1 : 0].join('\x1f');
+    }).join('\x1e');
+  }
+  function loadStock(opts) {
+    var quiet = !!(opts && opts.quiet);
     var box = document.getElementById('stock-list');
-    box.innerHTML = '<div class="peer-spin"><div class="spinner"></div></div>';
+    var intro = document.getElementById('stock-intro');
+    if (!box) return;
+    var seq = ++stockLoadSeq;
+    if (!quiet) {
+      lastStockSig = '';
+      box.innerHTML = '<div class="peer-spin"><div class="spinner"></div></div>';
+    }
     fetch('/grubbery/tiles/desks/stock')
-      .then(function(r) { return r.json(); })
-      .then(function(items) {
-        box.innerHTML = '';
-        settlePanel();
-        if (!items.length) { box.innerHTML = '<div class="papp-none">nothing recommended.</div>'; return; }
+      .then(function(r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function(raw) {
+        if (seq !== stockLoadSeq) return;
+        pruneStockPending();
+        var items = (Array.isArray(raw) ? raw : []).map(enrichStockItem);
+        var finished = [];
         items.forEach(function(it) {
-          var row = document.createElement('div');
-          row.className = 'papp';
-          row.innerHTML =
-            '<div class="papp-body">' +
-              '<div class="papp-title">' + escP(it.title || it.name) +
-                (it.setup === 'boot' ? '<span class="stock-badge ok">pre-installed</span>' : '') +
-              '</div>' +
-              '<div class="papp-sub">' + escP(it.repo) + ' · ' + escP(it.ref) + '</div>' +
-            '</div>' +
-            (it.synced
-              ? '<button class="papp-get" disabled>Installed</button>'
-              : '<button class="papp-get" data-name="' + escP(it.name) + '" onclick="syncOne(this)">Install</button>');
-          box.appendChild(row);
+          if (it.synced && stockSyncPending[it.name]) {
+            delete stockSyncPending[it.name];
+            finished.push(it.title || it.name);
+          }
         });
-        if (items.some(function(it) { return !it.synced; })) {
+        var sig = stockRenderSig(items);
+        var hasCards = !!box.querySelector('.stock-card');
+        if (quiet && sig === lastStockSig && hasCards && !finished.length) {
+          if (hasStockPending() && isStockTabVisible()) {
+            scheduleStockPoll();
+          } else {
+            clearStockPoll();
+          }
+          return;
+        }
+        // Preserve keyboard focus inside #stock-list across quiet refreshes
+        var focusName = null;
+        var focusBulk = false;
+        if (quiet && document.activeElement) {
+          var ae = document.activeElement;
+          var cur = ae;
+          var insideStock = false;
+          while (cur) {
+            if (cur === box) { insideStock = true; break; }
+            cur = cur.parentNode;
+          }
+          if (insideStock) {
+            focusName = ae.getAttribute ? ae.getAttribute('data-name') : null;
+            if (!focusName && ae.parentNode && ae.parentNode.classList && ae.parentNode.classList.contains('stock-foot')) {
+              focusBulk = true;
+            }
+          }
+        }
+        lastStockSig = sig;
+        box.innerHTML = '';
+        if (!quiet) settlePanel();
+        if (!items.length) {
+          if (intro) intro.textContent = 'Curated apps ready to install on your ship.';
+          box.innerHTML = '<div class="papp-none">No recommended apps available.</div>';
+          clearStockPoll();
+          return;
+        }
+        var avail = items.filter(function(it) { return !it.synced; });
+        var installed = items.filter(function(it) { return it.synced; });
+        if (intro) {
+          var prefix = finished.length ? (finished.join(', ') + ' installed · ') : '';
+          if (!avail.length) {
+            intro.textContent = prefix + 'All ' + items.length + ' recommended apps are installed on your ship.';
+          } else if (!installed.length) {
+            intro.textContent = prefix + avail.length + ' curated ' + (avail.length === 1 ? 'app' : 'apps') + ' ready to install.';
+          } else {
+            intro.textContent = prefix + avail.length + ' available to install · ' + installed.length + ' already installed.';
+          }
+        }
+        if (avail.length) {
+          if (installed.length) {
+            var ah = document.createElement('div');
+            ah.className = 'stock-group-label';
+            ah.textContent = 'Available to install';
+            box.appendChild(ah);
+          }
+          avail.forEach(function(it) { box.appendChild(renderStockRow(it)); });
+        }
+        if (avail.length > 1) {
           var foot = document.createElement('div');
           foot.className = 'stock-foot';
-          foot.innerHTML = '<button class="hdr-btn primary" onclick="syncDefaults(this)">Install all</button>';
+          var allPending = avail.every(function(it) { return isStockPending(it.name); });
+          foot.innerHTML = '<button class="hdr-btn primary" type="button" onclick="syncDefaults(this)"' +
+            (allPending ? ' aria-busy="true" disabled>Installing…</button>' : '>Install all</button>');
           box.appendChild(foot);
+        }
+        if (installed.length) {
+          var ih = document.createElement('div');
+          ih.className = 'stock-group-label';
+          ih.textContent = 'Installed';
+          box.appendChild(ih);
+          installed.forEach(function(it) { box.appendChild(renderStockRow(it)); });
+        }
+        if (focusName) {
+          var candidates = box.querySelectorAll('[data-name]');
+          var target = null;
+          for (var c = 0; c < candidates.length; c++) {
+            if (candidates[c].getAttribute('data-name') === focusName) { target = candidates[c]; break; }
+          }
+          if (target && !target.disabled && target.focus) target.focus();
+          else if (intro && intro.focus) intro.focus();
+        } else if (focusBulk) {
+          var bulk = box.querySelector('.stock-foot button');
+          if (bulk && !bulk.disabled && bulk.focus) bulk.focus();
+          else if (intro && intro.focus) intro.focus();
+        }
+        if (hasStockPending() && isStockTabVisible()) {
+          scheduleStockPoll();
+        } else {
+          clearStockPoll();
         }
       })
       .catch(function(e) {
-        box.innerHTML = '<div class="papp-none">failed to load stock: ' + escP(String((e && e.message) || e)) + '</div>';
+        if (seq !== stockLoadSeq) return;
+        var hasCards = !!box.querySelector('.stock-card');
+        if (quiet && hasCards) {
+          if (hasStockPending() && isStockTabVisible()) scheduleStockPoll();
+          return;
+        }
+        lastStockSig = '';
+        box.innerHTML = '<div class="papp-none">failed to load recommended apps: ' + escP(String((e && e.message) || e)) + '</div>';
       });
   }
   function loadDesks() {
@@ -4563,26 +6938,62 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
   function syncOne(btn) {
     var name = btn.getAttribute('data-name');
+    if (!name) return;
     var orig = btn.textContent;
-    btn.disabled = true; btn.textContent = 'Installing…';
+    stockSyncPending[name] = Date.now();
+    btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = 'Installing…';
     fetch('/grubbery/tiles/desks/sync', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ name: name })
     })
-      .then(function() { loadStock(); })
+      .then(function(r) {
+        if (!r.ok) {
+          return r.text().then(function(t) {
+            throw new Error((t && t.trim()) || ('HTTP ' + r.status));
+          });
+        }
+        stockPollLeft = STOCK_POLL_BUDGET;
+        loadStock({ quiet: true });
+        loadTiles();
+      })
       .catch(function(e) {
-        dialog('sync failed: ' + String((e && e.message) || e), { notice: true });
-        btn.disabled = false; btn.textContent = orig;
+        delete stockSyncPending[name];
+        dialog('install failed: ' + String((e && e.message) || e), { notice: true });
+        btn.disabled = false; btn.removeAttribute('aria-busy'); btn.textContent = orig;
       });
   }
   function syncDefaults(btn) {
-    if (btn) { btn.disabled = true; btn.textContent = 'Installing…'; }
+    if (btn) { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = 'Installing…'; }
+    var added = [];
+    var now = Date.now();
+    var rows = document.querySelectorAll('#stock-list button.stock-install[data-name]');
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].disabled) continue;
+      var n = rows[i].getAttribute('data-name');
+      if (n && !isStockPending(n)) {
+        stockSyncPending[n] = now;
+        added.push(n);
+      }
+    }
     fetch('/grubbery/tiles/desks/sync-defaults', {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}'
     })
-      .then(function() { loadStock(); })
-      .catch(function(e) { dialog('install failed: ' + String((e && e.message) || e), { notice: true }); })
-      .then(function() { if (btn) { btn.disabled = false; btn.textContent = 'Install all'; } });
+      .then(function(r) {
+        if (!r.ok) {
+          return r.text().then(function(t) {
+            throw new Error((t && t.trim()) || ('HTTP ' + r.status));
+          });
+        }
+        stockPollLeft = STOCK_POLL_BUDGET;
+        loadStock({ quiet: true });
+        loadTiles();
+      })
+      .catch(function(e) {
+        for (var j = 0; j < added.length; j++) delete stockSyncPending[added[j]];
+        dialog('install failed: ' + String((e && e.message) || e), { notice: true });
+        if (btn) { btn.disabled = false; btn.removeAttribute('aria-busy'); btn.textContent = 'Install all'; }
+        loadStock({ quiet: true });
+      });
   }
   // the typed source: any spelling the desk nexus takes. The name and
   // permissions screen is the same one a picked app gets.
@@ -4598,16 +7009,32 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     openInstall({ name: name, code: code, title: name, source: code }, null);
   }
   // the forge's repos: each one a source a desk can follow
+  var forgeLoadSeq = 0;
   function loadForgeRepos() {
     var box = document.getElementById('forge-list');
+    if (!box) return;
+    var seq = ++forgeLoadSeq;
     box.innerHTML = '<div class="peer-spin"><div class="spinner"></div></div>';
     fetch('/grubbery/tiles/desks/forge-repos')
-      .then(function(r) { return r.json(); })
+      .then(function(r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
       .then(function(repos) {
+        if (seq !== forgeLoadSeq) return;
         box.innerHTML = '';
-        settlePanel();
-        if (!repos.length) { box.innerHTML = '<div class="papp-none">no repos in your forge yet.</div>'; return; }
-        repos.forEach(function(rp) {
+        // Preserve focus if the user is typing in the sibling From source form
+        var active = document.activeElement;
+        var inSrc = active && (active.id === 'src-name' || active.id === 'src-code');
+        if (inSrc) {
+          var p = document.getElementById('get-panel');
+          if (p) p.scrollLeft = 0;
+        } else {
+          settlePanel();
+        }
+        var list = Array.isArray(repos) ? repos : [];
+        if (!list.length) { box.innerHTML = '<div class="papp-none">no repos in your forge yet.</div>'; return; }
+        list.forEach(function(rp) {
           var row = document.createElement('div');
           row.className = 'papp';
           row.innerHTML =
@@ -4615,7 +7042,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
               '<div class="papp-title">' + escP(rp.name) + '</div>' +
               '<div class="papp-sub">' + escP(rp.code) + '</div>' +
             '</div>' +
-            '<button class="papp-get">Get</button>';
+            '<button class="papp-get" type="button">Get</button>';
           var b = row.querySelector('button');
           b.onclick = function() {
             openInstall({ name: rp.name, code: rp.code, title: rp.name, source: 'your forge' }, b);
@@ -4624,6 +7051,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         });
       })
       .catch(function(e) {
+        if (seq !== forgeLoadSeq) return;
         box.innerHTML = '<div class="papp-none">failed to load forge repos: ' + escP(String((e && e.message) || e)) + '</div>';
       });
   }
@@ -4699,7 +7127,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var ov = document.getElementById('inst-screen');
     var icon = a.icon
       ? '<img class="papp-icon" src="' + escP(a.icon) + '">'
-      : '<div class="papp-icon" style="background:' + escP(a.color || '#8558b0') + '"></div>';
+      : '<div class="papp-icon" style="background:' + (safeHexColor(a.color) || '#8558b0') + '"></div>';
     ov.innerHTML =
       '<div class="inst-app">' + icon +
         '<div><div class="inst-app-title">' + escP(a.title || a.name) + '</div>' +
@@ -4794,7 +7222,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           var apps = (g.apps || []).map(function(a, ai) {
             var icon = a.icon
               ? '<img class="papp-icon" src="' + escP(a.icon) + '">'
-              : '<div class="papp-icon" style="background:' + escP(a.color || '#8558b0') + '"></div>';
+              : '<div class="papp-icon" style="background:' + (safeHexColor(a.color) || '#8558b0') + '"></div>';
             return '<div class="papp">' + icon +
               '<div class="papp-body">' +
                 '<div class="papp-title">' + escP(a.title || a.name) + '</div>' +
@@ -4884,10 +7312,35 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     box.classList.add('open');
   }
   var peerInp = document.getElementById('peer-ship');
-  peerInp.addEventListener('keydown', function(e) {
-    if (e.key === 'Enter') { hideSuggest(); peerAdd(); }
-    if (e.key === 'Escape') hideSuggest();
+  if (peerInp && peerInp.addEventListener) {
+    peerInp.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter' && !e.isComposing) { hideSuggest(); peerAdd(); }
+      if (e.key === 'Escape') hideSuggest();
+    });
+    peerInp.addEventListener('input', renderSuggest);
+    peerInp.addEventListener('focus', renderSuggest);
+    peerInp.addEventListener('blur', function() { setTimeout(hideSuggest, 150); });
+  }
+  ['src-name', 'src-code'].forEach(function(id) {
+    var el = document.getElementById(id);
+    if (el && el.addEventListener) {
+      el.addEventListener('keydown', function(e) {
+        if (e.key === 'Enter' && !e.isComposing) installFromForm();
+      });
+    }
   });
-  peerInp.addEventListener('input', renderSuggest);
-  peerInp.addEventListener('focus', renderSuggest);
-  peerInp.addEventListener('blur', function() { setTimeout(hideSuggest, 150); });
+  var advForgeEl = document.getElementById('adv-forge');
+  if (advForgeEl && advForgeEl.addEventListener) {
+    advForgeEl.addEventListener('toggle', function() {
+      if (advForgeEl.open) {
+        if (!forgeLoadedForOpen) {
+          forgeLoadedForOpen = true;
+          loadForgeRepos();
+        }
+      } else {
+        forgeLoadedForOpen = false;
+      }
+    });
+  }
+  wireTablistKeys('add-tabs', '.dtab');
+  wireTablistKeys('sub-tabs', '.stab');

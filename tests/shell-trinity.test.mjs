@@ -1,0 +1,929 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SHELL_UI = path.join(ROOT, 'desk/gub/nex/shell/ui');
+
+const trinityJs = fs.readFileSync(path.join(SHELL_UI, 'trinity-bar.js'), 'utf8');
+const trinityCss = fs.readFileSync(path.join(SHELL_UI, 'trinity-bar.css'), 'utf8');
+const homeHtml = fs.readFileSync(path.join(SHELL_UI, 'home.html'), 'utf8');
+const permitsHtml = fs.readFileSync(path.join(SHELL_UI, 'permits.html'), 'utf8');
+const appJs = fs.readFileSync(path.join(SHELL_UI, 'app.js'), 'utf8');
+const styleCss = fs.readFileSync(path.join(SHELL_UI, 'style.css'), 'utf8');
+const shellHoon = fs.readFileSync(path.join(ROOT, 'desk/gub/nex/shell.hoon'), 'utf8');
+const helperPrompt = fs.readFileSync(path.join(ROOT, 'desk/gub/nex/shell/helper-prompt.md'), 'utf8');
+
+// Minimal Shadow DOM + CustomElement harness so we can mount and exercise
+// <grubbery-topbar> and <grubbery-trinity> directly in Node with zero deps.
+function makeWebComponentEnv(fetchImpl) {
+  const VOID = new Set(['input', 'img', 'br', 'hr', 'meta', 'link']);
+
+  function decodeEnt(s) {
+    return String(s || '')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+  }
+
+  class ClassList {
+    constructor(el) { this.el = el; }
+    _set() { return new Set(String(this.el._attrs.class || '').split(/\s+/).filter(Boolean)); }
+    _save(s) { this.el._attrs.class = Array.from(s).join(' '); }
+    add(...cs) { const s = this._set(); cs.forEach((c) => { if (c) s.add(c); }); this._save(s); }
+    remove(...cs) { const s = this._set(); cs.forEach((c) => s.delete(c)); this._save(s); }
+    contains(c) { return this._set().has(c); }
+    toggle(c, force) {
+      const s = this._set();
+      const on = force === undefined ? !s.has(c) : !!force;
+      if (on) s.add(c); else s.delete(c);
+      this._save(s);
+      return on;
+    }
+  }
+
+  class DomNode {
+    constructor(tag) {
+      this.nodeType = 1;
+      this.tagName = String(tag || 'div').toUpperCase();
+      this._attrs = {};
+      this.children = [];
+      this.parentNode = null;
+      this.style = {};
+      this.dataset = {};
+      this.classList = new ClassList(this);
+      this._listeners = {};
+      this._text = '';
+      this.value = '';
+      this.disabled = false;
+      this.scrollTop = 0;
+      this.scrollHeight = 0;
+    }
+    get id() { return this._attrs.id || ''; }
+    set id(v) { this._attrs.id = String(v); }
+    get className() { return this._attrs.class || ''; }
+    set className(v) { this._attrs.class = String(v); }
+    get href() { return this._attrs.href || ''; }
+    set href(v) { this._attrs.href = String(v); }
+    get title() { return this._attrs.title || ''; }
+    set title(v) { this._attrs.title = String(v); }
+    get textContent() {
+      if (!this.children.length) return this._text;
+      return this.children.map((c) => c.textContent).join('');
+    }
+    set textContent(v) {
+      this.children = [];
+      this._text = v == null ? '' : String(v);
+    }
+    get innerHTML() { return this._html || this.textContent; }
+    set innerHTML(v) {
+      this.children = [];
+      this._text = '';
+      this._html = String(v || '');
+      parseHtml(this, this._html);
+    }
+    setAttribute(k, v) {
+      const prev = this._attrs[k] ?? null;
+      this._attrs[k] = String(v);
+      if (k.startsWith('data-') && k !== 'data-theme') {
+        const camel = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+        this.dataset[camel] = String(v);
+      }
+      if (typeof this.attributeChangedCallback === 'function') {
+        const obs = this.constructor.observedAttributes || [];
+        if (obs.includes(k)) this.attributeChangedCallback(k, prev, String(v));
+      }
+    }
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null; }
+    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k); }
+    removeAttribute(k) {
+      const prev = this._attrs[k] ?? null;
+      delete this._attrs[k];
+      if (typeof this.attributeChangedCallback === 'function') {
+        const obs = this.constructor.observedAttributes || [];
+        if (obs.includes(k)) this.attributeChangedCallback(k, prev, null);
+      }
+    }
+    appendChild(child) {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    }
+    removeChild(child) {
+      const i = this.children.indexOf(child);
+      if (i >= 0) this.children.splice(i, 1);
+      child.parentNode = null;
+      return child;
+    }
+    remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+    contains(node) {
+      let cur = node;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    addEventListener(ev, fn) {
+      (this._listeners[ev] = this._listeners[ev] || []).push(fn);
+    }
+    removeEventListener(ev, fn) {
+      const list = this._listeners[ev];
+      if (!list) return;
+      const i = list.indexOf(fn);
+      if (i >= 0) list.splice(i, 1);
+    }
+    dispatchEvent(evt) {
+      evt.target = evt.target || this;
+      const list = (this._listeners[evt.type] || []).slice();
+      for (const fn of list) fn.call(this, evt);
+      if (evt.bubbles && this.parentNode && this.parentNode.dispatchEvent) {
+        this.parentNode.dispatchEvent(evt);
+      }
+      return !evt.defaultPrevented;
+    }
+    click() {
+      const ev = new FakeEvent('click', { bubbles: true, cancelable: true });
+      return this.dispatchEvent(ev);
+    }
+    focus() { this._focused = true; }
+    blur() { this._focused = false; }
+    getBoundingClientRect() { return { top: 8, bottom: 44, left: 880, right: 980, width: 100, height: 36 }; }
+    getElementById(id) {
+      for (const c of this.children) {
+        if (c.id === id) return c;
+        const found = c.getElementById(id);
+        if (found) return found;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children) {
+          if (matchesSel(c, sel)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    attachShadow() {
+      this.shadowRoot = new DomNode('#shadow-root');
+      return this.shadowRoot;
+    }
+    cloneNode(deep) {
+      const copy = new DomNode(this.tagName);
+      copy._attrs = Object.assign({}, this._attrs);
+      copy.dataset = Object.assign({}, this.dataset);
+      copy._text = this._text;
+      if (deep) {
+        for (const c of this.children) copy.appendChild(c.cloneNode(true));
+      }
+      return copy;
+    }
+  }
+
+  function matchesSel(node, sel) {
+    if (sel.startsWith('.')) return node.classList.contains(sel.slice(1));
+    if (sel.startsWith('#')) return node.id === sel.slice(1);
+    const attrM = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(sel);
+    if (attrM) {
+      return attrM[2] !== undefined ? node.getAttribute(attrM[1]) === attrM[2] : node.hasAttribute(attrM[1]);
+    }
+    return node.tagName === sel.toUpperCase();
+  }
+
+  function parseHtml(parent, html) {
+    // Strip <style>...</style> blocks before parsing markup
+    const cleaned = String(html || '').replace(/<style>[\s\S]*?<\/style>/gi, '');
+    const stack = [parent];
+    const tokenRe = /<\/([a-zA-Z0-9-]+)\s*>|<([a-zA-Z0-9-]+)((?:\s+[^<>]*?)?)\s*(\/?)>|([^<]+)/g;
+    let m;
+    while ((m = tokenRe.exec(cleaned))) {
+      const cur = stack[stack.length - 1];
+      if (m[1]) {
+        const closeTag = m[1].toUpperCase();
+        for (let i = stack.length - 1; i > 0; i--) {
+          if (stack[i].tagName === closeTag) { stack.length = i; break; }
+        }
+      } else if (m[2]) {
+        const el = new DomNode(m[2]);
+        const attrStr = m[3] || '';
+        const attrRe = /([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+        let a;
+        while ((a = attrRe.exec(attrStr))) {
+          const val = a[2] !== undefined ? a[2] : a[3] !== undefined ? a[3] : a[4] !== undefined ? a[4] : '';
+          el.setAttribute(a[1], decodeEnt(val));
+        }
+        cur.appendChild(el);
+        if (!m[4] && !VOID.has(m[2].toLowerCase())) stack.push(el);
+      } else if (m[5]) {
+        const txt = decodeEnt(m[5]);
+        if (txt) {
+          const tn = new DomNode('#text');
+          tn._text = txt;
+          cur.appendChild(tn);
+        }
+      }
+    }
+  }
+
+  class FakeEvent {
+    constructor(type, opts = {}) {
+      this.type = type;
+      this.bubbles = !!opts.bubbles;
+      this.composed = !!opts.composed;
+      this.cancelable = !!opts.cancelable;
+      this.detail = opts.detail;
+      this.defaultPrevented = false;
+    }
+    preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
+  }
+
+  const registry = new Map();
+  const docListeners = {};
+  const winListeners = {};
+  const storage = new Map();
+  const clipboardWrites = [];
+  const docEl = new DomNode('html');
+  const body = new DomNode('body');
+  const document = {
+    documentElement: docEl,
+    body,
+    createElement: (tag) => {
+      if (tag === 'template') {
+        const t = new DomNode('template');
+        t.content = new DomNode('#fragment');
+        Object.defineProperty(t, 'innerHTML', {
+          set(v) { t.content.innerHTML = v; },
+          get() { return t.content.innerHTML; }
+        });
+        return t;
+      }
+      const Ctor = registry.get(String(tag).toLowerCase());
+      if (Ctor) {
+        const inst = new Ctor();
+        inst.tagName = String(tag).toUpperCase();
+        return inst;
+      }
+      return new DomNode(tag);
+    },
+    addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+    removeEventListener: (ev, fn) => {
+      const list = docListeners[ev];
+      if (!list) return;
+      const i = list.indexOf(fn);
+      if (i >= 0) list.splice(i, 1);
+    }
+  };
+
+  const sandbox = {
+    HTMLElement: DomNode,
+    CustomEvent: FakeEvent,
+    customElements: {
+      define: (name, ctor) => registry.set(name, ctor),
+      get: (name) => registry.get(name)
+    },
+    document,
+    location: { pathname: '/apps/calendar', href: 'https://ship.test/apps/calendar' },
+    innerWidth: 1200,
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v))
+    },
+    navigator: {
+      clipboard: {
+        writeText: (txt) => { clipboardWrites.push(txt); return Promise.resolve(); }
+      }
+    },
+    fetch: fetchImpl || (() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) })),
+    addEventListener: (ev, fn) => { (winListeners[ev] = winListeners[ev] || []).push(fn); },
+    removeEventListener: (ev, fn) => {
+      const list = winListeners[ev];
+      if (!list) return;
+      const i = list.indexOf(fn);
+      if (i >= 0) list.splice(i, 1);
+    },
+    dispatchEvent: (ev) => {
+      for (const fn of (winListeners[ev.type] || []).slice()) fn(ev);
+      return true;
+    },
+    setTimeout: (fn) => { return 1; },
+    clearTimeout: () => {},
+    clearInterval: () => {},
+    console, Promise, Date, Object, Array, String, Number, Math, JSON,
+    encodeURIComponent, parseInt, parseFloat, isFinite
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(trinityJs, sandbox, { filename: 'trinity-bar.js' });
+  return { sandbox, document, docEl, docListeners, winListeners, storage, clipboardWrites, FakeEvent };
+}
+
+test('trinity-bar.js compiles cleanly and shell.hoon serves trinity-bar.{js,css} with utility seeds', () => {
+  assert.doesNotThrow(() => new vm.Script(trinityJs, { filename: 'trinity-bar.js' }));
+  assert.match(trinityCss, /--gtb-height:/);
+  assert.match(trinityCss, /grubbery-topbar/);
+  assert.match(trinityCss, /grubbery-trinity/);
+
+  // shell.hoon imports, loads, and serves both Trinity assets with right content types
+  assert.match(shellHoon, /\/<\s+trinity-bar-js\s+shell\/ui\/trinity-bar\.js/);
+  assert.match(shellHoon, /\/<\s+trinity-bar-css\s+shell\/ui\/trinity-bar\.css/);
+  assert.match(shellHoon, /\[%over %& \[\/ui %'trinity-bar\.js'\] \[\[\/ %mime\] trinity-bar-js\]\]/);
+  assert.match(shellHoon, /\[%over %& \[\/ui %'trinity-bar\.css'\] \[\[\/ %mime\] trinity-bar-css\]\]/);
+  assert.match(shellHoon, /\?=\(\[%'trinity-bar\.js' ~\] suffix\)/);
+  assert.match(shellHoon, /\?=\(\[%'trinity-bar\.css' ~\] suffix\)/);
+
+  // seed-tile-kinds block specifically includes long-tail utilities Hawk, Terminal, Obelisk
+  const seedBlock = shellHoon.match(/\+\+\s+seed-tile-kinds[\s\S]*?\|=\(n=@t \[n s\+'utility'\]\)/);
+  assert.ok(seedBlock, 'seed-tile-kinds arm found in shell.hoon');
+  assert.match(seedBlock[0], /'hawk'/);
+  assert.match(seedBlock[0], /'terminal'/);
+  assert.match(seedBlock[0], /'webterm'/);
+  assert.match(seedBlock[0], /'obelisk'/);
+
+  // home.html and permits.html both mount the shared Trinity component (with fallback on Home)
+  assert.match(homeHtml, /href="\/apps\/grubbery\/trinity-bar\.css"/);
+  assert.match(homeHtml, /src="\/apps\/grubbery\/trinity-bar\.js"/);
+  assert.match(homeHtml, /<grubbery-trinity\b[^>]*id="trinity-bar"/);
+  assert.match(homeHtml, /class="trinity-fallback"/);
+  assert.match(homeHtml, /id="daily-actions"/);
+  assert.match(homeHtml, /id="helper-title"[^>]*>Ask Jake</);
+  assert.match(homeHtml, /id="ask-view"/);
+  assert.match(homeHtml, /id="ask-usage-dock"/);
+  assert.match(permitsHtml, /href="\/apps\/grubbery\/trinity-bar\.css"/);
+  assert.match(permitsHtml, /src="\/apps\/grubbery\/trinity-bar\.js"/);
+  assert.match(permitsHtml, /<grubbery-trinity\b[^>]*active-href="\/apps\/grubbery\/permits"/);
+
+  // helper-prompt.md documents Ask Jake (configurable name) and the Trinity top bar
+  assert.match(helperPrompt, /You are \{\{ASSISTANT_NAME\}\}/);
+  assert.match(helperPrompt, /3x3 App Matrix/);
+  assert.match(helperPrompt, /Daily Actions/);
+
+  // Prose/comment convention: no em-dashes in new Trinity files or docs
+  assert.doesNotMatch(trinityJs, /\u2014/);
+  assert.doesNotMatch(trinityCss, /\u2014/);
+  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'docs/trinity-topbar.md'), 'utf8'), /\u2014/);
+  assert.doesNotMatch(helperPrompt, /\u2014/);
+});
+
+test('Trinity pure helpers partition the 3x3 App Matrix, match active apps, sanitize URLs/markdown, and resolve daily actions', () => {
+  const { sandbox } = makeWebComponentEnv();
+  const T = sandbox.grubberyTrinity;
+  assert.ok(T, 'window.grubberyTrinity exported');
+
+  // 3x3 matrix partitioning & ordering
+  const tiles = [
+    { name: 'calendar', title: 'Calendar', info: 'Events', kind: 'app', href: '/apps/calendar' },
+    { name: 'lattice', title: 'Lattice', info: 'Wiki & memory', kind: 'app', href: '/apps/lattice/rune' },
+    { name: 'auspex', title: 'Auspex', info: 'Email', kind: 'app', href: '/apps/auspex' },
+    { name: 'hawk', title: 'Hawk', info: 'Hoon notebook', kind: 'utility', href: '/apps/hawk' },
+    { name: 'terminal', title: 'Terminal', info: 'Dojo shell', kind: 'utility', href: '/apps/webterm' },
+    { name: 'obelisk', title: 'Obelisk', info: 'SQL database', kind: 'utility', href: '/apps/obelisk' },
+    { name: 'secret', title: 'Secret', info: 'Hidden app', kind: 'app', hidden: true, href: '/apps/secret' }
+  ];
+  const partitioned = T.partitionMatrixTiles(tiles, { pinned: ['lattice'], order: ['auspex', 'calendar'] }, '');
+  assert.deepEqual(Array.from(partitioned.apps.map((t) => t.name)), ['lattice', 'auspex', 'calendar']);
+  assert.deepEqual(Array.from(partitioned.utilities.map((t) => t.name)), ['hawk', 'obelisk', 'terminal']);
+
+  // Filtering searches across apps, utilities, and hidden tiles
+  const filtered = T.partitionMatrixTiles(tiles, {}, 'obelisk');
+  assert.equal(filtered.apps.length, 0);
+  assert.deepEqual(Array.from(filtered.utilities.map((t) => t.name)), ['obelisk']);
+
+  const hiddenMatch = T.partitionMatrixTiles(tiles, {}, 'secret');
+  assert.deepEqual(Array.from(hiddenMatch.apps.map((t) => t.name)), ['secret']);
+
+  // Active tile matching handles subpaths in either direction without false-matching /apps/grubbery on /apps/grubbery/permits
+  assert.equal(T.isActiveTile({ href: '/apps/lattice' }, '/apps/lattice/rune/home'), true);
+  assert.equal(T.isActiveTile({ href: '/apps/lattice/rune' }, '/apps/lattice'), true);
+  assert.equal(T.isActiveTile({ href: '/apps/calendar' }, '/apps/calendar'), true);
+  assert.equal(T.isActiveTile({ href: '/apps/grubbery' }, '/apps/grubbery'), true);
+  assert.equal(T.isActiveTile({ href: '/apps/grubbery' }, '/apps/grubbery/permits'), false);
+  assert.equal(T.isActiveTile({ href: '/' }, '/apps/lattice'), false);
+
+  // URL, patp, dollar-amount, and Markdown XSS hardening
+  assert.equal(T.safeUrl('/apps/lattice'), true);
+  assert.equal(T.safeUrl('https://urbit.org'), true);
+  assert.equal(T.safeUrl('javascript:alert(1)'), false);
+  assert.equal(T.safeUrl('data:text/html,<svg onload=alert(1)>'), false);
+  assert.equal(T.safeUrl('//evil.example/x'), false);
+  assert.equal(T.safeUrl('/\\evil.example/x'), false);
+  assert.equal(T.safeUrl('\\\\evil.example/x'), false);
+  const md = T.renderMarkdown('Check [Permits](/apps/grubbery/permits), [bs](/\\evil.com) and [bad](javascript:alert(1)) & `<script>`');
+  assert.match(md, /<a href="\/apps\/grubbery\/permits">Permits<\/a>/);
+  assert.doesNotMatch(md, /javascript:/);
+  assert.doesNotMatch(md, /evil\.com/);
+  assert.match(md, /<code>&lt;script&gt;<\/code>/);
+
+  assert.equal(T.isValidPatp('~zod'), true);
+  assert.equal(T.isValidPatp('~sampel-palnet'), true);
+  assert.equal(T.isValidPatp('~mister-botter-dozzod-nisfeb'), true);
+  assert.equal(T.isValidPatp('~abc'), false);
+  assert.equal(T.isValidPatp('~abcdef-ghijkl'), false);
+  assert.equal(T.isValidPatp('hello world'), false);
+  assert.equal(T.isValidPatp('~1234'), false);
+  assert.equal(T.isValidPatp(''), false);
+
+  assert.equal(T.parseDollarsToMicro('$5'), 5000000);
+  assert.equal(T.parseDollarsToMicro('12.50'), 12500000);
+  assert.equal(T.parseDollarsToMicro('5abc'), null);
+  assert.equal(T.parseDollarsToMicro('1e9'), null);
+  assert.equal(T.parseDollarsToMicro('99999'), null);
+  assert.equal(T.parseDollarsToMicro('-5'), null);
+
+  // Daily Actions resolution: detects installed Chat + Dialer tiles and falls back cleanly
+  const actsInstalled = T.resolveDailyActions([
+    { name: 'talk', title: 'Groundwire Chat', info: 'Messaging', kind: 'app', href: '/apps/talk', color: '#118844' },
+    { name: 'dialer', title: 'Ship Dialer', info: 'Voice calls', kind: 'app', href: '/apps/dialer', color: '#2255cc' }
+  ], { ready: true, configured: true, funded: true, free: false, balance_micro: 5000000, balance_text: '$5.00', model: 'claude-sonnet' });
+  assert.equal(actsInstalled.ai.label, 'Ask Jake');
+  assert.equal(actsInstalled.ai.badge, '$5.00');
+  assert.equal(actsInstalled.chat.installed, true);
+  assert.equal(actsInstalled.chat.href, '/apps/talk');
+  assert.equal(actsInstalled.dialer.installed, true);
+  assert.equal(actsInstalled.dialer.href, '/apps/dialer');
+
+  const actsFallback = T.resolveDailyActions([], { ready: false, configured: true, funded: false, free: false, balance_micro: 0, balance_text: '$0.00' });
+  assert.equal(actsFallback.ai.badge, 'Top up');
+  assert.equal(actsFallback.ai.needsTopup, true);
+  assert.equal(actsFallback.chat.installed, false);
+  assert.equal(actsFallback.chat.href, '/grubbery/contacts');
+  assert.equal(actsFallback.dialer.installed, false);
+  assert.equal(actsFallback.dialer.href, '');
+});
+
+test('<grubbery-topbar> renders the three-part Trinity controls, 3x3 App Matrix, Profile/Account menu, theme sync, and Ask Jake modal', async () => {
+  const fetchCalls = [];
+  const env = makeWebComponentEnv((url, opts) => {
+    fetchCalls.push({ url, opts });
+    if (url === '/apps/grubbery/helper/stream' || url === '/apps/grubbery/helper/ask') {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: () => Promise.resolve({ answer: 'Open [Permissions](/apps/grubbery/permits).', model: 'claude-sonnet' })
+      });
+    }
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+  });
+
+  const bar = env.document.createElement('grubbery-topbar');
+  bar.setAttribute('app', 'Calendar');
+  bar.setAttribute('active-href', '/apps/calendar');
+  bar.setAttribute('no-auto-fetch', '');
+  bar.connectedCallback();
+
+  // Verify the 3 persistent upper-right controls in Google Suite order: AI, Matrix, Profile
+  const trinityBtns = bar.shadowRoot.querySelectorAll('[data-trinity]');
+  assert.deepEqual(trinityBtns.map((b) => b.getAttribute('data-trinity')), ['ai', 'matrix', 'profile']);
+  assert.equal(bar.$('gtb-app-name').textContent, 'Calendar');
+
+  // Inject live ship data
+  bar.setData({
+    ship: '~sampel-palnet',
+    profile: { nickname: 'Alice', color: '#5b46c4', avatar: '' },
+    tiles: [
+      { name: 'calendar', title: 'Calendar', info: 'Events', kind: 'app', href: '/apps/calendar', color: '#2b6cb0' },
+      { name: 'lattice', title: 'Lattice', info: 'Wiki', kind: 'app', href: '/apps/lattice/rune', color: '#5b46c4', root: '/apps/lattice' },
+      { name: 'hawk', title: 'Hawk', info: 'Notebook', kind: 'utility', href: '/apps/hawk', color: '#272b36' },
+      { name: 'terminal', title: 'Terminal', info: 'Dojo', kind: 'utility', href: '/apps/webterm', color: '#272b36' },
+      { name: 'obelisk', title: 'Obelisk', info: 'SQL', kind: 'utility', href: '/apps/obelisk', color: '#272b36' }
+    ],
+    prefs: { pinned: ['lattice'] },
+    pendingAsks: { '/apps/lattice': true },
+    pendingCount: 1,
+    unreadInbox: 2,
+    helperStatus: {
+      ready: true, configured: true, funded: true, free: false,
+      balance_micro: 4820000, balance_text: '$4.82', mode: 'proxy', vendor: '~nisfeb', model: 'claude-sonnet'
+    }
+  });
+
+  // Profile button reflects nickname initial, alert pip, and dynamic aria-label
+  assert.equal(bar.$('gtb-avatar-wrap').textContent, 'A');
+  assert.equal(bar.$('gtb-profile-pip').classList.contains('show'), true);
+  assert.equal(bar.$('gtb-profile-pip').classList.contains('warn'), true);
+  assert.match(bar.$('gtb-profile-btn').getAttribute('aria-label'), /1 permission pending, 2 unread/);
+
+  // Narrow viewport clamps 3x3 App Matrix left >= 10px instead of overflowing off-screen
+  env.sandbox.innerWidth = 360;
+  bar.$('gtb-matrix-btn').getBoundingClientRect = () => ({ top: 8, bottom: 44, left: 268, right: 304, width: 36, height: 36 });
+  bar.$('gtb-matrix-btn').click();
+  assert.equal(bar.$('gtb-matrix-pop').classList.contains('open'), true);
+  assert.equal(bar.$('gtb-matrix-btn').getAttribute('aria-expanded'), 'true');
+  assert.ok(parseInt(bar.$('gtb-matrix-pop').style.left, 10) >= 10, 'matrix popover stays inside left viewport margin');
+  assert.ok(parseInt(bar.$('gtb-matrix-pop').style.width, 10) <= 340, 'matrix popover width fits 360px viewport');
+  env.sandbox.innerWidth = 1200;
+  const cells = bar.$('gtb-matrix-body').querySelectorAll('.gtb-m-cell');
+  assert.equal(cells.length, 5);
+  assert.equal(cells[0].dataset.tile, 'lattice');
+  assert.equal(cells[1].dataset.tile, 'calendar');
+  assert.equal(cells[1].classList.contains('is-active'), true);
+  assert.ok(cells[0].querySelector('.gtb-m-warn'), 'pending permission app gets warning dot');
+  assert.match(bar.$('gtb-matrix-body').textContent, /Hawk/);
+  assert.match(bar.$('gtb-matrix-body').textContent, /Terminal/);
+  assert.match(bar.$('gtb-matrix-body').textContent, /Obelisk/);
+
+  // Filter inside 3x3 App Matrix narrows to Obelisk
+  const filt = bar.$('gtb-matrix-filter');
+  filt.value = 'obe';
+  filt.dispatchEvent(new env.FakeEvent('input'));
+  const filteredCells = bar.$('gtb-matrix-body').querySelectorAll('.gtb-m-cell');
+  assert.equal(filteredCells.length, 1);
+  assert.equal(filteredCells[0].dataset.tile, 'obelisk');
+
+  // Opening Profile / Account closes Matrix (mutually exclusive) and shows keys, settings, billing, theme
+  bar.$('gtb-profile-btn').click();
+  assert.equal(bar.$('gtb-matrix-pop').classList.contains('open'), false);
+  assert.equal(bar.$('gtb-profile-pop').classList.contains('open'), true);
+  assert.equal(bar.$('gtb-p-nick').textContent, 'Alice');
+  assert.equal(bar.$('gtb-p-ship-txt').textContent, '~sampel-palnet');
+  assert.equal(bar.$('gtb-p-asks-badge').textContent, '1 pending');
+  assert.equal(bar.$('gtb-p-bal-badge').textContent, '$4.82');
+  assert.equal(bar.$('gtb-p-inbox-badge').textContent, '3');
+  assert.match(bar.$('gtb-profile-pop').textContent, /Keys & Permissions/);
+  assert.match(bar.$('gtb-profile-pop').textContent, /Settings/);
+  assert.match(bar.$('gtb-profile-pop').textContent, /Billing & Subscriptions/);
+  assert.match(bar.$('gtb-profile-pop').textContent, /Theme/);
+
+  // Copy ship @p copies to clipboard
+  bar.$('gtb-p-ship').click();
+  assert.deepEqual(env.clipboardWrites, ['~sampel-palnet']);
+
+  // Theme toggle updates document theme, private host attr, localStorage, launcher POST, and emits trinity-theme-change
+  const themeEvents = [];
+  bar.addEventListener('trinity-theme-change', (e) => themeEvents.push(e.detail.theme));
+  bar.$('gtb-theme-dark').click();
+  assert.equal(env.docEl.getAttribute('data-theme'), 'dark');
+  assert.equal(bar.getAttribute('data-gtb-theme'), 'dark');
+  assert.equal(bar.getAttribute('data-theme'), null, 'host data-theme is not polluted');
+  assert.equal(env.storage.get('grubbery-theme'), 'dark');
+  assert.deepEqual(themeEvents, ['dark']);
+  assert.ok(fetchCalls.some((c) => c.url === '/grubbery/tiles/launcher' && c.opts && JSON.parse(c.opts.body).theme === 'dark'));
+
+  // Standalone Ask Jake modal opens, answers, and restores focus to input afterwards
+  bar.$('gtb-ai-btn').click();
+  assert.equal(bar.$('gtb-profile-pop').classList.contains('open'), false);
+  assert.equal(bar.$('gtb-ai-back').classList.contains('open'), true);
+  const starters = bar.$('gtb-ai-body').querySelectorAll('.gtb-starter');
+  assert.ok(starters.length >= 3, 'welcome mode shows starter prompts');
+  bar.$('gtb-ai-input')._focused = false;
+  starters[0].click();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(fetchCalls.some((c) => c.url === '/apps/grubbery/helper/stream' || c.url === '/apps/grubbery/helper/ask'));
+  assert.match(bar.$('gtb-ai-body').textContent, /Permissions/);
+  assert.equal(bar.$('gtb-ai-input')._focused, true, 'input focus restored after response');
+
+  // Escape closes the open panel and restores state
+  for (const fn of env.docListeners.keydown || []) fn({ key: 'Escape', preventDefault: () => {} });
+  assert.equal(bar.$('gtb-ai-back').classList.contains('open'), false);
+
+  // <grubbery-trinity> defaults to mode="controls", respects no-document-theme, and supports host interception
+  env.docEl.removeAttribute('data-theme');
+  const tri = env.document.createElement('grubbery-trinity');
+  tri.setAttribute('no-auto-fetch', '');
+  tri.setAttribute('no-document-theme', '');
+  tri.connectedCallback();
+  assert.equal(tri.getAttribute('mode'), 'controls');
+  tri.setTheme('dark', false);
+  assert.equal(tri.getAttribute('data-gtb-theme'), 'dark');
+  assert.equal(env.docEl.getAttribute('data-theme'), null, 'no-document-theme leaves host <html> untouched');
+  let intercepted = false;
+  tri.addEventListener('trinity-ai-open', (e) => { intercepted = true; e.preventDefault(); });
+  tri.$('gtb-ai-btn').click();
+  assert.equal(intercepted, true);
+  assert.equal(tri.$('gtb-ai-back').classList.contains('open'), false, 'preventDefault lets host app handle Ask Jake');
+
+  // Repeated setData() with identical data preserves avatar, matrix cells, and AI body nodes (no flicker/focus drop)
+  bar.setData({ profile: { nickname: 'Alice', color: '#5b46c4', avatar: '/apps/grubbery/avatar.png' } });
+  const avatarImgBefore = bar.$('gtb-avatar-wrap').children[0];
+  assert.equal(avatarImgBefore.tagName, 'IMG');
+  bar.$('gtb-matrix-filter').value = '';
+  bar.$('gtb-matrix-btn').click();
+  const matrixCellBefore = bar.$('gtb-matrix-body').querySelectorAll('.gtb-m-cell')[0];
+  bar.setData({
+    profile: { nickname: 'Alice', color: '#5b46c4', avatar: '/apps/grubbery/avatar.png' },
+    tiles: bar._state.tiles
+  });
+  assert.equal(bar.$('gtb-avatar-wrap').children[0], avatarImgBefore, 'avatar <img> is preserved across identical setData');
+  assert.equal(bar.$('gtb-matrix-body').querySelectorAll('.gtb-m-cell')[0], matrixCellBefore, 'matrix cells are preserved across identical setData');
+
+  // Closing Ask Jake modal mid-checkout closes any pending pre-opened checkout tab
+  let resolveCheckout;
+  const pendingTab = { closed: false, document: {}, close() { this.closed = true; }, location: { replace() {} } };
+  env.sandbox.open = () => pendingTab;
+  env.sandbox.fetch = () => new Promise((r) => { resolveCheckout = r; });
+  bar.$('gtb-ai-btn').click();
+  const aiBodyFirstBefore = bar.$('gtb-ai-body').children[0];
+  bar.setData({ helperStatus: bar._state.helperStatus });
+  assert.equal(bar.$('gtb-ai-body').children[0], aiBodyFirstBefore, 'AI modal body is preserved across identical setData');
+  bar._startTopup({ rail: 'stripe', amount: 5000000 }, '$5.00');
+  assert.equal(pendingTab.closed, false);
+  bar.closePanels(false);
+  assert.equal(pendingTab.closed, true, 'closing Ask Jake modal mid-checkout closes pre-opened blank tab');
+  resolveCheckout({ ok: true, status: 200, json: () => Promise.resolve({ url: 'https://checkout.stripe.com/x' }) });
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Explicit theme="light" attribute is respected even when prefs.theme is dark
+  const forcedLight = env.document.createElement('grubbery-trinity');
+  forcedLight.setAttribute('no-auto-fetch', '');
+  forcedLight.setAttribute('no-document-theme', '');
+  forcedLight.setAttribute('theme', 'light');
+  forcedLight.connectedCallback();
+  assert.equal(forcedLight.getAttribute('data-gtb-theme'), 'light');
+  forcedLight.setData({ prefs: { theme: 'dark' } });
+  assert.equal(forcedLight.getAttribute('data-gtb-theme'), 'light', 'explicit theme="light" is not overridden by prefs.theme');
+  forcedLight.disconnectedCallback();
+
+  // Top-up failure closes pre-opened blank tab cleanly
+  const fakeTab = { closed: false, document: {}, close() { this.closed = true; }, location: { replace() {} } };
+  env.sandbox.open = () => fakeTab;
+  env.sandbox.fetch = () => Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: { message: 'boom' } }) });
+  bar._startTopup({ rail: 'stripe', amount: 5000000 }, '$5.00');
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(fakeTab.closed, true, 'failed checkout closes pre-opened blank tab');
+  assert.match(bar.$('gtb-tu-status').textContent, /boom/);
+
+  bar.disconnectedCallback();
+  tri.disconnectedCallback();
+});
+
+test('Home surface renders prominent Daily Actions, wires Trinity events, Quick Call dialer, and hash deep links', async () => {
+  const byId = new Map();
+  class ClassList {
+    constructor() { this.set = new Set(); }
+    add(...cs) { cs.forEach((c) => { if (c) this.set.add(c); }); }
+    remove(...cs) { cs.forEach((c) => this.set.delete(c)); }
+    contains(c) { return this.set.has(c); }
+    toggle(c, f) { const on = f === undefined ? !this.set.has(c) : !!f; if (on) this.set.add(c); else this.set.delete(c); return on; }
+  }
+  class StubNode {
+    constructor(tag) {
+      this.tagName = tag;
+      this.children = [];
+      this.parentNode = null;
+      this.style = {};
+      this.dataset = {};
+      this.attributes = {};
+      this.classList = new ClassList();
+      this._listeners = {};
+      this._text = '';
+      this.value = '';
+      this.checked = false;
+      this.disabled = false;
+    }
+    get className() { return Array.from(this.classList.set).join(' '); }
+    set className(v) { this.classList.set = new Set(String(v || '').split(/\s+/).filter(Boolean)); }
+    get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join('') : this._text; }
+    set textContent(v) { this.children = []; this._text = String(v ?? ''); }
+    get innerHTML() { return this._html || this.textContent; }
+    set innerHTML(v) { this.children = []; this._text = ''; this._html = String(v || ''); }
+    get firstChild() { return this.children[0] || null; }
+    appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.children.push(c); return c; }
+    removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parentNode = null; return c; }
+    remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+    setAttribute(k, v) { this.attributes[k] = String(v); }
+    getAttribute(k) { return this.attributes[k] ?? null; }
+    removeAttribute(k) { delete this.attributes[k]; }
+    addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); }
+    dispatch(ev, evt) { for (const fn of this._listeners[ev] || []) fn.call(this, evt || {}); }
+    focus() { this._focused = true; }
+    blur() { this._focused = false; }
+    contains(n) { let cur = n; while (cur) { if (cur === this) return true; cur = cur.parentNode; } return false; }
+    querySelectorAll() { return []; }
+    querySelector() { return null; }
+  }
+
+  const root = new StubNode('body');
+  const reg = (id, tag = 'div') => {
+    const n = new StubNode(tag);
+    n.id = id;
+    byId.set(id, n);
+    root.appendChild(n);
+    return n;
+  };
+  // Deliberately omit removed legacy header IDs (#bell, #bell-count, #add-btn, #theme-btn, #settings-btn)
+  // to verify app.js null-guards them cleanly.
+  for (const id of [
+    'tiles', 'tiles-top', 'loading-tile', 'hidden-btn', 'tile-tabs',
+    'daily-actions', 'bento-section', 'bento-grid', 'bento-subtitle',
+    'utilities-dock', 'utilities-strip', 'cmd-bar', 'cmd-input', 'cmd-ask', 'cmd-clear', 'cmd-results',
+    'bell-backdrop', 'bell-notes', 'bell-ack-all',
+    'profile-backdrop', 'set-menu', 'set-window', 'set-back', 'set-title', 'pref-solo', 'prof-ship', 'prof-copied',
+    'me-backdrop', 'me-form', 'me-facets', 'me-saved',
+    'get-backdrop', 'get-panel', 'get-title', 'peer-ship', 'peer-suggest', 'peer-lists',
+    'app', 'ask-view', 'ask-scroll', 'ask-model-chip', 'ask-usage-dock', 'ask-usage-pill', 'ask-token-meter', 'ask-stop',
+    'helper-title', 'helper-body', 'helper-balance', 'helper-meta', 'pref-assistant-name',
+    'helper-topup', 'helper-topup-btn', 'helper-topup-presets', 'helper-topup-input', 'helper-topup-go', 'helper-topup-status',
+    'helper-followup', 'helper-send',
+    'dialer-backdrop', 'dialer-panel', 'dialer-input', 'dialer-status', 'dialer-contacts',
+    'edit-backdrop', 'edit-title', 'edit-json', 'edit-status', 'edit-close', 'edit-save',
+    'edit-raw', 'edit-edit', 'edit-uninstall', 'edit-hide', 'edit-preview', 'edit-preview-title',
+    'edit-fields', 'edit-form', 'f-title', 'f-href', 'f-info', 'f-color', 'f-color-pick', 'f-image', 'f-kind'
+  ]) {
+    reg(id);
+  }
+
+  const trinityEl = reg('trinity-bar', 'grubbery-trinity');
+  const syncedPayloads = [];
+  trinityEl.setData = (patch) => syncedPayloads.push(patch);
+
+  // Load real grubberyTrinity helpers into the sandbox
+  const trEnv = makeWebComponentEnv();
+  const docListeners = {};
+  const document = {
+    body: root,
+    documentElement: new StubNode('html'),
+    getElementById: (id) => byId.get(id) || null,
+    createElement: (tag) => new StubNode(tag),
+    createTextNode: (t) => { const n = new StubNode('#text'); n._text = String(t); return n; },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); }
+  };
+
+  const clipboardWrites = [];
+  const sandbox = {
+    document,
+    location: { hash: '#settings', pathname: '/apps/grubbery', search: '' },
+    history: { replaceState: () => {} },
+    navigator: { clipboard: { writeText: (t) => { clipboardWrites.push(t); return Promise.resolve(); } } },
+    window: { requestIdleCallback: () => {}, grubberyTrinity: trEnv.sandbox.grubberyTrinity },
+    console,
+    fetch: (url) => {
+      if (url === '/grubbery/contacts/api/overlays') {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ '~zod': { nickname: 'Zod' } }) });
+      }
+      if (url === '/apps/grubbery/profile.json') {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ ship: '~bus' }) });
+      }
+      if (url === '/apps/grubbery/helper/status') {
+        return Promise.resolve({ ok: false, json: () => Promise.resolve(null) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+    },
+    setInterval: () => 0,
+    setTimeout: () => 0,
+    clearInterval: () => {},
+    clearTimeout: () => {},
+    Promise, Date, Object, Array, String, Number, Math, JSON, encodeURIComponent, parseInt, parseFloat, isFinite
+  };
+  sandbox.window.document = document;
+  vm.createContext(sandbox);
+  vm.runInContext(appJs, sandbox, { filename: 'app.js' });
+
+  // #settings deep link opened the Settings modal automatically on load
+  assert.equal(byId.get('profile-backdrop').classList.contains('open'), true);
+  // Let initial startup fetches settle before driving tile state
+  await new Promise((r) => setTimeout(r, 15));
+
+  // Daily Actions renders 3 prominent cards (AI, Chat, Dialer) using valid phrasing children inside <button>
+  vm.runInContext(`
+    // Simulate opening #ask before helper status resolves, then arriving asynchronously
+    helperStatusLoaded = false;
+    openAskJake('');
+  `, sandbox);
+  assert.equal(byId.get('ask-view').classList.contains('open'), true);
+  assert.match(byId.get('helper-body').textContent, /Checking Armillary status/);
+  vm.runInContext(`
+    applyHelperStatus({ ready: true, configured: true, funded: true, free: true, balance_micro: 0, balance_text: 'Free (self-hosted)', mode: 'proxy', vendor: '~bus', model: 'qwen' });
+  `, sandbox);
+  assert.doesNotMatch(byId.get('helper-body').textContent, /Checking Armillary status/, 'async helperStatus re-renders open view out of loading spinner');
+  assert.match(byId.get('helper-body').textContent, /Ask Jake/);
+  vm.runInContext(`
+    closeHelperNow();
+    renderTiles([
+      { name: 'talk', title: 'Groundwire Chat', info: 'Ship chat', kind: 'app', href: '/apps/talk', color: '#176b46' }
+    ]);
+  `, sandbox);
+  const daily = byId.get('daily-actions');
+  assert.equal(daily.children.length, 3);
+  assert.equal(daily.children[0].dataset.daily, 'ai');
+  assert.equal(daily.children[0].tagName, 'button');
+  assert.ok(daily.children[0].children.every((c) => c.tagName !== 'div'), 'daily action button contains phrasing spans, not divs');
+  assert.equal(daily.children[1].dataset.daily, 'chat');
+  assert.equal(daily.children[1].href, '/apps/talk');
+  assert.equal(daily.children[2].dataset.daily, 'dialer');
+
+  // Re-rendering with unchanged state preserves existing daily-action DOM nodes (no focus drop)
+  const aiCardBefore = daily.children[0];
+  vm.runInContext('renderDailyActions();', sandbox);
+  assert.equal(daily.children[0], aiCardBefore, 'identical daily actions state must not rebuild DOM nodes');
+
+  // Clicking Ask Jake daily action opens full-page #ask-view in interactive welcome state
+  daily.children[0].onclick();
+  assert.equal(byId.get('ask-view').classList.contains('open'), true);
+  assert.equal(byId.get('app').classList.contains('is-ask-open'), true);
+  assert.match(byId.get('helper-body').textContent, /Ask Jake/);
+  vm.runInContext('closeHelperNow();', sandbox);
+
+  // Clicking Quick Call daily action opens #dialer-backdrop, validates @p, and awaits clipboard copy
+  daily.children[2].onclick();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(byId.get('dialer-backdrop').classList.contains('open'), true);
+  assert.match(byId.get('dialer-contacts').textContent, /Zod/);
+  // Invalid @p is rejected without touching clipboard
+  byId.get('dialer-input').value = 'hello world';
+  vm.runInContext('submitQuickDial({ preventDefault: function(){} });', sandbox);
+  assert.equal(clipboardWrites.length, 0);
+  assert.equal(byId.get('dialer-status').classList.contains('bad'), true);
+  // Valid contact click awaits clipboard write and shows accurate copy confirmation
+  byId.get('dialer-contacts').children[0].onclick();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(clipboardWrites, ['~zod']);
+  assert.match(byId.get('dialer-status').textContent, /Copied Zod \(~zod\) to clipboard/);
+
+  // Escape closes Quick Call dialer
+  for (const fn of docListeners.keydown || []) fn({ key: 'Escape', preventDefault: () => {} });
+  assert.equal(byId.get('dialer-backdrop').classList.contains('open'), false);
+
+  // Trinity bar receives live synced state and routes trinity-ai-open to Home's Ask Jake modal
+  assert.ok(syncedPayloads.length > 0);
+  const lastSync = syncedPayloads[syncedPayloads.length - 1];
+  assert.equal(lastSync.helperStatus.free, true);
+  assert.equal(lastSync.tiles.length, 1);
+
+  let aiPrevented = false;
+  trinityEl.dispatch('trinity-ai-open', {
+    detail: { prompt: '', openTopup: false },
+    preventDefault: () => { aiPrevented = true; }
+  });
+  assert.equal(aiPrevented, true);
+  assert.equal(byId.get('ask-view').classList.contains('open'), true);
+  vm.runInContext('closeHelperNow();', sandbox);
+
+  // Typing '/' inside a Shadow DOM input does not hijack focus to #cmd-input
+  byId.get('cmd-input')._focused = false;
+  let slashPrevented = false;
+  for (const fn of docListeners.keydown || []) {
+    fn({
+      key: '/',
+      target: trinityEl,
+      composedPath: () => [new StubNode('input'), trinityEl],
+      preventDefault: () => { slashPrevented = true; }
+    });
+  }
+  assert.equal(slashPrevented, false);
+  assert.equal(byId.get('cmd-input')._focused, false);
+
+  // style.css defines the compact daily-actions launchpad grid
+  assert.match(styleCss, /\.daily-actions\s*\{[^}]*grid-template-columns:\s*repeat\(3/);
+});
+
+test('Trinity auto-fetch refresh deduplicates pending permission notes with grubberyInboxUtil', async () => {
+  const inboxUtilSrc = fs.readFileSync(path.join(SHELL_UI, 'inbox-util.js'), 'utf8');
+  const permitSummarySrc = fs.readFileSync(path.join(SHELL_UI, 'permit-summary.js'), 'utf8');
+  const fetchMock = async (url) => {
+    if (url === '/apps/grubbery/asks.json') {
+      return { ok: true, json: async () => ([{ app: '/apps/lattice', roads: [{ path: '/sys/iris', kind: 'poke' }] }]) };
+    }
+    if (url === '/apps/grubbery/approved.json') {
+      return { ok: true, json: async () => ({}) };
+    }
+    if (url === '/grubbery/ball/apps/shell/notifications/inbox.inbox?blot=/json') {
+      return {
+        ok: true,
+        json: async () => ([
+          {
+            id: 'perm-1',
+            app: 'permissions',
+            from: '/apps/shell/sync/main.sig',
+            mack: null,
+            metadata: { target: 'lattice', app_path: '/apps/lattice', title: 'lattice wants permissions' }
+          },
+          {
+            id: 'dm-1',
+            app: 'talk',
+            from: '/apps/talk/main.sig',
+            mack: null,
+            metadata: { title: 'New message from ~zod' }
+          }
+        ])
+      };
+    }
+    if (url === '/apps/grubbery/profile.json') return { ok: true, json: async () => ({ ship: '~sampel-palnet' }) };
+    return { ok: true, json: async () => ({}) };
+  };
+  const env = makeWebComponentEnv(fetchMock);
+  vm.runInContext(permitSummarySrc, env.sandbox);
+  vm.runInContext(inboxUtilSrc, env.sandbox);
+  const Ctor = env.sandbox.customElements.get('grubbery-topbar');
+  const bar = new Ctor();
+  bar.setAttribute('no-auto-fetch', '');
+  bar.connectedCallback();
+  await bar.refresh();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bar._state.pendingCount, 1);
+  assert.equal(bar._state.unreadInbox, 1, 'duplicate permission note must be deduped against live pending ask');
+  bar.disconnectedCallback();
+});

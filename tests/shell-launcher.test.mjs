@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHELL_UI = path.join(ROOT, 'desk/gub/nex/shell/ui');
+const IU = (await import(path.join(SHELL_UI, 'inbox-util.js'))).default;
 
 const homeHtml = fs.readFileSync(path.join(SHELL_UI, 'home.html'), 'utf8');
 const appJs = fs.readFileSync(path.join(SHELL_UI, 'app.js'), 'utf8');
@@ -188,7 +189,7 @@ function makeDom() {
 
   const sandbox = {
     document,
-    window: { requestIdleCallback: () => {} },
+    window: { requestIdleCallback: () => {}, grubberyInboxUtil: IU },
     console,
     fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve([]) }),
     setInterval: () => 0,
@@ -387,7 +388,8 @@ test('Bento Today surface, Utilities dock, command filter, and mobile breakpoint
   assert.match(homeHtml, /id="bento-grid"/);
   assert.match(homeHtml, /id="cmd-input"/);
   assert.match(homeHtml, /id="utilities-dock"/);
-  assert.match(homeHtml, /id="theme-btn"/);
+  assert.match(homeHtml, /id="daily-actions"/);
+  assert.match(homeHtml, /<grubbery-trinity\b[^>]*id="trinity-bar"/);
   assert.match(styleCss, /@media\s*\(max-width:\s*900px\)/);
   assert.match(styleCss, /@media\s*\(max-width:\s*640px\)/);
   assert.match(styleCss, /@media\s*\(max-width:\s*420px\)/);
@@ -428,10 +430,10 @@ test('Bento Today surface, Utilities dock, command filter, and mobile breakpoint
     ]);
   `, sandbox);
 
-  // Bento grid rendered app widget + permissions attention + inbox = 3 cards
-  assert.equal(byId.get('bento-grid').children.length, 3);
+  // Bento grid rendered unified Inbox (with calendar permission ask) + Orrery app widget = 2 cards
+  assert.equal(byId.get('bento-grid').children.length, 2);
   assert.match(byId.get('bento-grid').textContent, /Orrery/);
-  assert.match(byId.get('bento-grid').textContent, /calendar wants permissions/);
+  assert.match(byId.get('bento-grid').textContent, /Calendar wants permissions/i);
   assert.match(byId.get('bento-grid').textContent, /Inbox/);
 
   // Utilities dock visible on Apps tab with Forge pill
@@ -504,7 +506,7 @@ test('widget hardening: malformed payloads, tone allowlist, same-origin + ungran
 
   // H1 + LOW: Malformed null items/metrics did not throw, and title stayed 'Safe App' (not 'SPOOFED TITLE')
   const grid = byId.get('bento-grid');
-  assert.equal(grid.children.length, 2); // Safe App widget + Inbox
+  assert.equal(grid.children.length, 1); // Safe App widget only (Inbox hidden when empty)
   assert.match(grid.textContent, /Safe App/);
   assert.doesNotMatch(grid.textContent, /SPOOFED TITLE/);
   assert.match(grid.textContent, /Real item/);
@@ -533,11 +535,12 @@ test('widget hardening: malformed payloads, tone allowlist, same-origin + ungran
   vm.runInContext(`loadWidgets();`, sandbox);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(vm.runInContext(`pendingWidgetRepaint`, sandbox), true);
-  // Stale widget data deleted (M6), and flushing clearDragUI() repaints grid down to Inbox
+  // Stale widget data deleted (M6), and flushing clearDragUI() hides empty Today/Inbox section
   assert.equal(vm.runInContext(`'safe' in widgetData`, sandbox), false);
   vm.runInContext(`clearDragUI();`, sandbox);
   assert.equal(vm.runInContext(`pendingWidgetRepaint`, sandbox), false);
-  assert.equal(byId.get('bento-grid').children.length, 1);
+  assert.equal(byId.get('bento-grid').children.length, 0);
+  assert.equal(byId.get('bento-section').classList.contains('is-hidden'), true);
 });
 
 test('search spans apps and utilities across tabs, Ship Pulse avoids stale defaults, and UI/CSS review fixes hold', () => {
@@ -685,7 +688,7 @@ test('command bar Enter on zero-match query never opens stale utilities (N2)', (
   assert.deepEqual(opened, [{ u: '/grubbery/forge', t: '_blank', f: 'noopener' }]);
 });
 
-test('Bento Inbox hides already-read history when All caught up, and bellClearRead clears only read notifications', async () => {
+test('Bento Inbox hides completely when only read history exists, and bellClearRead clears only read notifications', async () => {
   const { sandbox, byId } = makeDom();
   const NodeCtor = byId.get('tiles').constructor;
   const add = (id) => {
@@ -719,10 +722,10 @@ test('Bento Inbox hides already-read history when All caught up, and bellClearRe
     bellRender();
   `, sandbox);
 
-  // Bento Inbox shows All caught up and clean empty state, NOT stale read rows
+  // Dashboard Inbox hides completely when there are 0 unread items (read history stays in bell modal)
   const grid = byId.get('bento-grid');
-  assert.match(grid.textContent, /All caught up/);
-  assert.match(grid.textContent, /No unread notifications \(2 read in history\)/);
+  assert.equal(grid.children.length, 0);
+  assert.equal(byId.get('bento-section').classList.contains('is-hidden'), true);
   assert.doesNotMatch(grid.textContent, /armillary\/armillary wants permissions/);
   assert.equal(byId.get('bell-clear-read').style.display, '');
 
@@ -900,7 +903,7 @@ test('Today Calendar card loads live events from both nisfeb/calendar (/apps/cal
   `, sandbox);
   await new Promise((r) => setTimeout(r, 20));
   assert.ok(urls.some((u) => u.startsWith('/apps/calendar/window.json?from=')), 'should fetch nisfeb/calendar window.json');
-  assert.equal(byId.get('bento-grid').children.length, 2); // Calendar + Inbox
+  assert.equal(byId.get('bento-grid').children.length, 1); // Calendar only (Inbox hidden when empty)
   assert.match(byId.get('bento-grid').textContent, /Clear today/);
 
   // M4: Identical refetch leaves tileEls cache intact (no unnecessary DOM rebuild)
@@ -950,7 +953,7 @@ test('Today Calendar card loads live events from both nisfeb/calendar (/apps/cal
   assert.doesNotMatch(homeHtml, /Live ship pulse/);
 });
 
-test('command bar renders matching apps, utilities, and Ship Helper directly under the search bar', async () => {
+test('command bar renders matching apps, utilities, and Ask Jake directly under the search bar', async () => {
   const { byId } = makeDom();
   const NodeCtor = byId.get('tiles').constructor;
 
@@ -984,8 +987,15 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
     }
     return origQueryAll.call(this, sel);
   };
-  reg('helper-backdrop', 'div');
-  reg('helper-panel', 'div');
+  reg('app', 'div');
+  reg('ask-view', 'section');
+  reg('ask-scroll', 'div');
+  reg('ask-model-chip', 'span');
+  reg('ask-usage-dock', 'aside');
+  reg('ask-usage-pill', 'div');
+  reg('ask-token-meter', 'span');
+  reg('ask-stop', 'button');
+  reg('helper-title', 'span');
   reg('helper-body', 'div');
   reg('helper-balance', 'a');
   reg('helper-meta', 'div');
@@ -995,7 +1005,7 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   reg('helper-topup-input', 'input');
   reg('helper-topup-go', 'button');
   reg('helper-topup-status', 'div');
-  reg('helper-followup', 'input');
+  reg('helper-followup', 'textarea');
   reg('helper-send', 'button');
   reg('utilities-dock', 'div');
   reg('utilities-strip', 'div');
@@ -1018,9 +1028,9 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
     window: { requestIdleCallback: () => {}, open: (u, t, f) => opened.push({ u, t, f }) },
     console,
     fetch: (url, opts) => {
-      if (url === '/apps/grubbery/helper/ask') {
+      if (url === '/apps/grubbery/helper/stream' || url === '/apps/grubbery/helper/ask') {
         asked.push(JSON.parse(opts.body));
-        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ answer: 'Use [Permissions](/apps/grubbery/permits).' }) });
+        return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: () => Promise.resolve({ answer: 'Use [Permissions](/apps/grubbery/permits).' }) });
       }
       return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
     },
@@ -1059,13 +1069,13 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   assert.equal(cmdResults.style.display, 'none');
   assert.equal(cmdInput.getAttribute('aria-expanded'), 'false');
 
-  // Prefix match ranks Calendar ahead of substring match Local Notes, plus Ship Helper in pinned footer
+  // Prefix match ranks Calendar ahead of substring match Local Notes, plus Ask Jake in pinned footer
   cmdInput.value = 'cal';
   cmdInput.dispatch('input');
   assert.equal(cmdResults.style.display, '');
   assert.equal(cmdInput.getAttribute('aria-expanded'), 'true');
   const opts = cmdResults.querySelectorAll('[data-cmd-idx]');
-  assert.equal(opts.length, 4); // Calendar, Local Notes, Bad Link, Ship Helper
+  assert.equal(opts.length, 4); // Calendar, Local Notes, Bad Link, Ask Jake
   assert.equal(opts[0].dataset.tile, 'calendar');
   assert.equal(opts[0].classList.contains('is-active'), true);
   assert.equal(opts[1].dataset.tile, 'local-notes');
@@ -1098,7 +1108,7 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   assert.equal(calImg.parentNode.classList.contains('loaded'), false);
   assert.match(opts[0].textContent, /^C/);
 
-  // ArrowUp from 0 wraps to last item (Ship Helper); ArrowDown wraps back to 0
+  // ArrowUp from 0 wraps to last item (Ask Jake); ArrowDown wraps back to 0
   cmdInput.dispatch('keydown', { key: 'ArrowUp', preventDefault: () => {} });
   assert.equal(opts[3].classList.contains('is-active'), true);
   assert.equal(cmdInput.getAttribute('aria-activedescendant'), 'cmd-opt-3');
@@ -1148,19 +1158,20 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   assert.equal(cmdResults.style.display, 'none');
   assert.equal(cmdInput.value, '');
 
-  // Unsafe-link row on Enter never calls window.open, falls through to Ship Helper when ready
+  // Unsafe-link row on Enter never calls window.open, falls through to Ask Jake when ready
   cmdInput.value = 'cal bad';
   cmdInput.dispatch('input');
   const badOpts = cmdResults.querySelectorAll('[data-cmd-idx]');
   assert.equal(badOpts[0].dataset.tile, 'bad');
   cmdInput.dispatch('keydown', { key: 'Enter', preventDefault: () => {} });
   assert.equal(opened.length, 0, 'Enter on unsafe href must never call window.open');
-  assert.equal(byId.get('helper-backdrop').classList.contains('open'), true);
+  assert.equal(byId.get('ask-view').classList.contains('open'), true);
+  assert.equal(byId.get('app').classList.contains('is-ask-open'), true);
   assert.equal(asked.length, 1);
   assert.equal(asked[0].prompt, 'cal bad');
   vm.runInContext('closeHelperNow();', sb);
 
-  // Shift+Enter while tile matches are showing asks Ship Helper directly
+  // Shift+Enter while tile matches are showing asks Ask Jake directly
   cmdInput.value = 'calendar';
   cmdInput.dispatch('input');
   cmdInput.dispatch('keydown', { key: 'Enter', shiftKey: true, preventDefault: () => {} });
@@ -1169,14 +1180,14 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   assert.equal(asked[1].prompt, 'calendar');
   vm.runInContext('closeHelperNow();', sb);
 
-  // Clicking the Ship Helper row triggers askFromCmdBar
+  // Clicking the Ask Jake row triggers askFromCmdBar
   cmdInput.value = 'how do permissions work';
   cmdInput.dispatch('input');
   const qOpts = cmdResults.querySelectorAll('[data-cmd-idx]');
   assert.equal(qOpts.length, 1);
   assert.equal(qOpts[0].classList.contains('cmd-res-helper'), true);
   qOpts[0].dispatch('click', {});
-  assert.equal(byId.get('helper-backdrop').classList.contains('open'), true);
+  assert.equal(byId.get('ask-view').classList.contains('open'), true);
   assert.equal(asked.length, 3);
   assert.equal(asked[2].prompt, 'how do permissions work');
   vm.runInContext('closeHelperNow();', sb);
@@ -1227,7 +1238,7 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   assert.equal(topupOpts.length, 1);
   assert.match(topupOpts[0].textContent, /Top up Armillary/);
   cmdInput.dispatch('keydown', { key: 'Enter', preventDefault: () => {} });
-  assert.equal(byId.get('helper-backdrop').classList.contains('open'), true);
+  assert.equal(byId.get('ask-view').classList.contains('open'), true);
   assert.equal(byId.get('helper-topup').style.display, '');
   vm.runInContext('closeHelperNow();', sb);
 
@@ -1258,4 +1269,128 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   cmdInput.dispatch('keydown', { key: 'Escape' });
   assert.equal(cmdInput.value, '');
   assert.equal(cmdResults.style.display, 'none');
+});
+
+test('Trunk icon matches cohesive 64x64 Grubbery app icon style and wires through shell docket override', () => {
+  const trunkSvg = fs.readFileSync(path.join(SHELL_UI, 'trunk/icon.svg'), 'utf8');
+  const shellHoon = fs.readFileSync(path.join(ROOT, 'desk/gub/nex/shell.hoon'), 'utf8');
+  const tilesHoon = fs.readFileSync(path.join(ROOT, 'desk/gub/lib/shell/tiles.hoon'), 'utf8');
+
+  assert.match(trunkSvg, /^<svg\b[^>]*viewBox="0 0 64 64"/);
+  assert.match(trunkSvg, /<linearGradient\s+id="trunk-bg"/);
+  assert.match(trunkSvg, /stop-color="#0f766e"/);
+  assert.match(trunkSvg, /stop-color="#0b4f4a"/);
+  assert.match(trunkSvg, /<rect width="64" height="64" fill="url\(#trunk-bg\)"\/>/);
+  assert.doesNotMatch(trunkSvg, /<rect[^>]*rx=/, 'full-bleed squircle source must not double-round corners');
+  assert.doesNotMatch(trunkSvg, /<script|foreignObject|\bon[a-z]+=/i, 'SVG must remain static and inert');
+  assert.match(trunkSvg, /fill="#ffffff" fill-opacity="0\.16"/);
+  assert.match(trunkSvg, /stroke="#f4f6fb"/);
+  assert.match(trunkSvg, /<\/svg>\s*$/);
+
+  assert.match(shellHoon, /\/&\s+trunk-icon\s+shell\/ui\/trunk\/icon\.svg/);
+  assert.match(shellHoon, /\[%fall %\| \/ui\/trunk empty-dir:loader\][\s\S]*?\[%over %& \[\/ui\/trunk %'icon\.svg'\] \[\[\/ %mime\] trunk-icon\]\]/);
+  assert.match(shellHoon, /\(docket-icon-override:tile-cat dk\)/);
+  assert.match(shellHoon, /\?:\s+\?=\(\[%apps \*\] segs\)\s+segs/, 'icon route resolves /apps/... paths to mount root');
+  assert.match(tilesHoon, /\+\+\s+docket-icon-override[\s\S]*?'#0f766e'[\s\S]*?'\/grubbery\/tiles\/icon\/apps\/shell\/ui\/trunk'/);
+});
+
+function extractMediaBlock(css, query) {
+  const esc = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(esc + '\\s*\\{', 'g');
+  const blocks = [];
+  let m;
+  while ((m = re.exec(css)) !== null) {
+    const open = m.index + m[0].length - 1;
+    let depth = 0;
+    for (let i = open; i < css.length; i++) {
+      if (css[i] === '{') depth++;
+      else if (css[i] === '}') {
+        depth--;
+        if (depth === 0) {
+          blocks.push(css.slice(open + 1, i));
+          re.lastIndex = i + 1;
+          break;
+        }
+      }
+    }
+  }
+  return blocks.join('\n');
+}
+
+test('home dashboard app tiles use clean launchpad icon proportions and tooltip/badge placement', () => {
+  // Desktop and mobile grids use compact auto-fill launchpad tracks, never wide oblong bars
+  assert.match(styleCss, /#tiles\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(128px,\s*1fr\)\)/);
+  assert.match(styleCss, /\.tile\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*center;[^}]*min-height:\s*136px;/);
+  assert.match(styleCss, /\.tile-icon\s*\{[^}]*width:\s*58px;[^}]*height:\s*58px;[^}]*border-radius:\s*15px;/);
+  assert.match(styleCss, /\.tile-actions\s*\{[^}]*position:\s*absolute;/);
+  assert.match(styleCss, /\.tile-pin-btn\s*\{\s*margin-right:\s*auto;\s*\}/);
+  assert.match(styleCss, /\.suite-strip \.suite-card\s*\{[^}]*flex-direction:\s*row;/);
+
+  const mq1024 = extractMediaBlock(styleCss, '@media (max-width: 1024px)');
+  assert.ok(mq1024.length > 0, '1024px breakpoint should exist');
+  assert.doesNotMatch(mq1024, /#tiles\b/, '1024px breakpoint must not revert #tiles to wide 2-column bars');
+
+  const mqTouch = extractMediaBlock(styleCss, '@media (hover: none), (max-width: 720px)');
+  assert.match(mqTouch, /\.suite-card \.tile-edit/, 'touch breakpoint should reveal suite-card view button');
+  assert.match(mqTouch, /\.tile:not\(\.is-pinned\) \.tile-pin-btn\s*\{\s*display:\s*none;\s*\}/);
+
+  const mq640 = extractMediaBlock(styleCss, '@media (max-width: 640px)');
+  assert.match(mq640, /#tiles\s*\{\s*grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(112px,\s*1fr\)\)/);
+  assert.match(mq640, /\.tile-icon\s*\{\s*width:\s*46px;\s*height:\s*46px;/);
+
+  const { sandbox } = makeDom();
+  vm.runInContext(`
+    widgetData = {
+      orrery: { badge: { text: '3 active', tone: 'green' } },
+      paused: { badge: { text: '9 stale', tone: 'amber' } }
+    };
+  `, sandbox);
+
+  const tile = vm.runInContext(`
+    buildTile({
+      name: 'orrery',
+      title: 'Orrery',
+      info: 'Situations, tasks, and working memory',
+      kind: 'app',
+      color: '#2f855a',
+      href: '/apps/orrery'
+    })
+  `, sandbox);
+  const lbl = tile.children.find((c) => c.classList.contains('tile-label'));
+  const acts = tile.children.find((c) => c.classList.contains('tile-actions'));
+  const link = tile.children.find((c) => c.classList.contains('tile-link'));
+
+  assert.ok(lbl.children.some((c) => c.classList.contains('tile-chip') && c.textContent === '3 active'),
+    'widget badge chip should render cleanly inside .tile-label');
+  assert.ok(!acts.children.some((c) => c.classList.contains('tile-chip')),
+    '.tile-actions should only carry corner buttons so they stay clear of the centered icon');
+  assert.equal(link.title, 'Orrery \u00b7 Situations, tasks, and working memory');
+  assert.equal(link.getAttribute('aria-label'), 'Orrery');
+
+  // Empty info falls back to full title for tooltip so ellipsised names stay readable on hover
+  const noInfoTile = vm.runInContext(`
+    buildTile({
+      name: 'longapp',
+      title: 'Very Long Application Name',
+      kind: 'app',
+      href: '/apps/longapp'
+    })
+  `, sandbox);
+  const noInfoLink = noInfoTile.children.find((c) => c.classList.contains('tile-link'));
+  assert.equal(noInfoLink.title, 'Very Long Application Name');
+
+  // Suspended tile without href suppresses stale widget badge, shows Suspended pill, and sets container title
+  const pausedTile = vm.runInContext(`
+    buildTile({
+      name: 'paused',
+      title: 'Paused App',
+      info: 'Paused description',
+      kind: 'app',
+      suspended: true
+    })
+  `, sandbox);
+  const pausedLbl = pausedTile.children.find((c) => c.classList.contains('tile-label'));
+  assert.ok(!pausedLbl.children.some((c) => c.classList.contains('tile-chip')));
+  assert.ok(pausedLbl.children.some((c) => c.classList.contains('tile-suspended')));
+  assert.equal(pausedTile.title, 'Paused App \u00b7 Paused description');
 });
