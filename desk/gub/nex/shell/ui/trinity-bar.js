@@ -239,7 +239,7 @@
     var list = Array.isArray(turns) ? turns : [];
     for (var i = 0; i < list.length; i++) {
       var t = list[i];
-      if (!t || t.error || t.failed) continue;
+      if (!t || t.error || t.failed || t.streaming) continue;
       if (t.role !== 'user' && t.role !== 'assistant') continue;
       if (!t.content) continue;
       if (out.length && out[out.length - 1].role === t.role) continue;
@@ -1338,6 +1338,18 @@
           try { this._aiReader.cancel(); } catch (e) {}
           this._aiReader = null;
         }
+        var last = this._aiTurns.length ? this._aiTurns[this._aiTurns.length - 1] : null;
+        if (last && last.role === 'assistant' && last.streaming) {
+          last.streaming = false;
+          if (last.content) {
+            last.stopped = true;
+          } else {
+            this._aiTurns.pop();
+            var prev = this._aiTurns.length ? this._aiTurns[this._aiTurns.length - 1] : null;
+            if (prev && prev.role === 'user') this._aiTurns.pop();
+          }
+          this._aiBodySig = '';
+        }
       }
 
       attributeChangedCallback(name) {
@@ -2117,6 +2129,7 @@
                   d.textContent = st.model ? ('Streaming from ' + st.model + '\u2026') : 'Thinking\u2026';
                 } else {
                   d.innerHTML = renderMarkdown(t.content) +
+                    (t.stopped ? '<div class="gtb-ai-note">Stopped generating.</div>' : '') +
                     (t.errorText ? ('<div class="gtb-ai-err">' + escHtml(t.errorText) + '</div>') : '');
                 }
               }
@@ -2286,7 +2299,8 @@
                         this._state.helperStatus = Object.assign({}, this._state.helperStatus, d.status);
                         this._renderAiTrigger();
                       }
-                      finishOk(aiTurn.content, d.model || modName);
+                      if (aiTurn.content) finishOk(aiTurn.content, d.model || modName);
+                      else finishErr('The assistant stream ended before returning an answer.', false);
                       return;
                     } else if (ev.event === 'error') {
                       doneFlag = true;

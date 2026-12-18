@@ -2215,7 +2215,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           helperStatus.balance_text = helperUtil.formatMicroUsd(acct.balance, !!acct.free);
           helperStatus.free = !!acct.free;
           helperStatus.funded = !acct.closed && (helperStatus.free || acct.balance > 0);
-          helperStatus.low_balance = !helperStatus.free && helperStatus.configured && acct.balance < 1000000;
+          helperStatus.low_balance = !helperStatus.free && helperStatus.configured && acct.balance < helperUtil.LOW_BALANCE_MICRO;
           helperStatus.ready = helperStatus.configured && helperStatus.funded;
           syncCmdBarHelperUI();
           updateHelperBalanceUI();
@@ -2306,7 +2306,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     });
   }
 
-  function renderHelperBody() {
+  function renderHelperBody(scrollForce) {
     cancelPendingPaint();
     var body = document.getElementById('helper-body');
     if (!body) return;
@@ -2507,7 +2507,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
 
     syncComposerControls();
-    scrollAskToBottom(true);
+    if (scrollForce !== false) scrollAskToBottom(true);
   }
 
   function showAskView(syncUrl) {
@@ -2699,6 +2699,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
     function finishError(msg, emptyBalance) {
       if (seq !== helperReqSeq) return;
+      var wasNear = isAskNearBottom();
       helperBusy = false;
       helperAbort = null;
       helperStreamReader = null;
@@ -2716,13 +2717,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         assistantTurn.retryPrompt = question;
       }
       announceAskStatus(msg || 'Request failed.');
-      renderHelperBody();
+      renderHelperBody(wasNear);
       var fInp = document.getElementById('helper-followup');
       if (fInp && !fInp.disabled && fInp.focus) fInp.focus();
     }
 
     function finishSuccess(answerText, modelName, truncated, usageObj) {
       if (seq !== helperReqSeq) return;
+      var wasNear = isAskNearBottom();
       helperBusy = false;
       helperAbort = null;
       helperStreamReader = null;
@@ -2739,7 +2741,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       updateHelperBalanceUI();
       refreshArmillaryBalanceLive();
       announceAskStatus('Response complete.');
-      renderHelperBody();
+      renderHelperBody(wasNear);
       var fInp = document.getElementById('helper-followup');
       if (fInp && !fInp.disabled && fInp.focus) fInp.focus();
     }
@@ -2802,7 +2804,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           if (d.model) lastModel = d.model;
           if (d.truncated) lastTrunc = true;
           if (d.usage) lastUsage = d.usage;
-          finishSuccess(assistantTurn.content, lastModel, lastTrunc, lastUsage);
+          if (assistantTurn.content) {
+            finishSuccess(assistantTurn.content, lastModel, lastTrunc, lastUsage);
+          } else {
+            finishError('The assistant stream ended before returning an answer.', false);
+          }
         } else if (ev.event === 'error') {
           finished = true;
           closeReader();
@@ -2926,8 +2932,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var p = String(location.pathname || '');
       if (p === '/apps/grubbery/ask' || p === '/apps/grubbery/chat') {
         try {
-          if (history.pushState) history.pushState(null, '', '/apps/grubbery');
-          else if (history.replaceState) history.replaceState(null, '', '/apps/grubbery');
+          if (history.state && history.state.ask && typeof history.back === 'function') {
+            history.back();
+          } else if (history.replaceState) {
+            history.replaceState(null, '', '/apps/grubbery');
+          }
         } catch (e) {}
       }
     }
@@ -5455,6 +5464,15 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (p === '/apps/grubbery/ask' || p === '/apps/grubbery/chat') {
       openAskJake(qParam, { prefillOnly: true, syncUrl: false });
       if (qParam) stripQueryParamFromUrl(location.pathname);
+      if (h === '#settings') openSettings();
+      else if (h === '#install') openAdd('ships');
+      else if (h === '#profile') openMe();
+      else if (h === '#inbox') openBell();
+      else if (h === '#dialer') openQuickDialer();
+      else return;
+      if (typeof history !== 'undefined' && history && history.replaceState) {
+        try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+      }
       return;
     }
     if (!h) return;

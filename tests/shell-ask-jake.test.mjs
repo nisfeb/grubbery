@@ -267,12 +267,11 @@ test('Incremental SSE streaming renders live tokens as chunks arrive, tracks usa
   const env = makeShellEnv({
     fetch: (url, init) => {
       if (url === '/apps/grubbery/helper/stream') {
-        const chunks = [
-          enc.encode('event: meta\ndata: {"model":"anthropic/claude-sonnet-4","assistant_name":"Jake"}\n\n' +
-            'event: delta\ndata: {"text":"Add friends in "}\n\n' +
-            'event: delta\ndata: {"text":"[Contacts](/grubbery/'),
-          null // awaited below
-        ];
+        const firstChunk = enc.encode(
+          'event: meta\ndata: {"model":"anthropic/claude-sonnet-4","assistant_name":"Jake"}\n\n' +
+          'event: delta\ndata: {"text":"Add friends in "}\n\n' +
+          'event: delta\ndata: {"text":"[Contacts](/grubbery/'
+        );
         let step = 0;
         return Promise.resolve({
           ok: true,
@@ -284,7 +283,7 @@ test('Incremental SSE streaming renders live tokens as chunks arrive, tracks usa
                 async read() {
                   if (step === 0) {
                     step++;
-                    return { value: chunks[0], done: false };
+                    return { value: firstChunk, done: false };
                   }
                   if (step === 1) {
                     step++;
@@ -316,7 +315,6 @@ test('Incremental SSE streaming renders live tokens as chunks arrive, tracks usa
   `, env.sb);
 
   // Wait for chunk 1 to flush while chunk 2 is still pending
-  let readerCancelled = false;
   await flushAsync();
   assert.equal(env.byId.get('ask-view').classList.contains('open'), true);
   assert.equal(env.byId.get('app').classList.contains('is-ask-open'), true);
@@ -656,4 +654,53 @@ test('Security & interaction guards: topup_endpoint bypasses, checkout URL schem
   env.sb.location.pathname = '/apps/grubbery';
   for (const fn of env.winListeners.popstate || []) fn();
   assert.equal(env.byId.get('ask-view').classList.contains('open'), false, 'browser Back closes Ask Jake');
+
+  // SSE done with zero deltas reports an error instead of a blank assistant turn
+  const envEmptyDone = makeShellEnv({
+    fetch: (url) => {
+      if (url === '/apps/grubbery/helper/stream') {
+        let step = 0;
+        return Promise.resolve({
+          ok: true, status: 200,
+          headers: { get: () => 'text/event-stream' },
+          body: {
+            getReader() {
+              return {
+                cancel() { return Promise.resolve(); },
+                read() {
+                  if (step === 0) {
+                    step++;
+                    return Promise.resolve({ value: new TextEncoder().encode('event: done\ndata: {"model":"m1"}\n\n'), done: false });
+                  }
+                  return Promise.resolve({ value: undefined, done: true });
+                }
+              };
+            }
+          }
+        });
+      }
+      return undefined;
+    }
+  });
+  vm.runInContext(`
+    applyHelperStatus({ ready: true, configured: true, funded: true, free: true, balance_micro: 0, balance_text: 'Free', mode: 'lease', vendor: '~bus', model: 'm1' });
+    openAskJake('Empty done test');
+  `, envEmptyDone.sb);
+  await flushAsync();
+  assert.match(envEmptyDone.byId.get('helper-body').textContent, /ended before returning an answer/);
+
+  // Trinity bar _stopAiStream finalizes streaming turns cleanly and buildPriorHistory skips streaming turns
+  const trinityMod = await import(path.join(ROOT, 'desk/gub/nex/shell/ui/trinity-bar.js'));
+  const tExports = trinityMod.default || trinityMod;
+  assert.deepEqual(
+    tExports.buildPriorHistory([
+      { role: 'user', content: 'q1' },
+      { role: 'assistant', content: 'a1' },
+      { role: 'user', content: 'q2' },
+      { role: 'assistant', content: 'partial', streaming: true }
+    ]),
+    [{ role: 'user', content: 'q1' }, { role: 'assistant', content: 'a1' }],
+    'Trinity buildPriorHistory skips streaming assistant turns'
+  );
+  assert.match(trinityJs, /_stopAiStream\(\)\s*\{[\s\S]*last\.streaming = false;[\s\S]*last\.stopped = true;[\s\S]*this\._aiTurns\.pop\(\);/);
 });
