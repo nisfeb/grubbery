@@ -4563,31 +4563,28 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
   }
   // Manual-activation tablist keyboard navigation: arrow keys move focus
-  // without firing network fetches on every keypress; Enter/Space activates.
-  function wireTablistKeys(containerId, selector, onPick) {
+  // and roving tabindex without firing network fetches; native button
+  // Enter/Space click activates the focused tab without double-firing.
+  function wireTablistKeys(containerId, selector) {
     var list = document.getElementById(containerId);
     if (!list || !list.addEventListener) return;
     list.addEventListener('keydown', function(e) {
       var k = e.key;
+      if (k !== 'ArrowRight' && k !== 'ArrowLeft' && k !== 'Home' && k !== 'End') return;
       var btns = Array.prototype.slice.call(list.querySelectorAll(selector));
       if (!btns.length) return;
       var idx = btns.indexOf(document.activeElement);
       if (idx < 0) return;
-      if (k === 'ArrowRight' || k === 'ArrowLeft' || k === 'Home' || k === 'End') {
-        e.preventDefault();
-        var next = idx;
-        if (k === 'ArrowRight') next = (idx + 1) % btns.length;
-        else if (k === 'ArrowLeft') next = (idx - 1 + btns.length) % btns.length;
-        else if (k === 'Home') next = 0;
-        else if (k === 'End') next = btns.length - 1;
-        for (var i = 0; i < btns.length; i++) {
-          btns[i].setAttribute('tabindex', i === next ? '0' : '-1');
-        }
-        if (btns[next].focus) btns[next].focus();
-      } else if (k === 'Enter' || k === ' ') {
-        e.preventDefault();
-        onPick(btns[idx]);
+      e.preventDefault();
+      var next = idx;
+      if (k === 'ArrowRight') next = (idx + 1) % btns.length;
+      else if (k === 'ArrowLeft') next = (idx - 1 + btns.length) % btns.length;
+      else if (k === 'Home') next = 0;
+      else if (k === 'End') next = btns.length - 1;
+      for (var i = 0; i < btns.length; i++) {
+        btns[i].setAttribute('tabindex', i === next ? '0' : '-1');
       }
+      if (btns[next].focus) btns[next].focus();
     });
   }
   // a button the user just clicked can vanish under a re-render (Get,
@@ -4621,7 +4618,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     } else if (pending) {
       action = '<button class="papp-get" type="button" data-name="' + escP(it.name) + '" aria-busy="true" disabled>Installing…</button>';
     } else {
-      action = '<button class="papp-get" type="button" data-name="' + escP(it.name) + '" onclick="syncOne(this)">Install</button>';
+      action = '<button class="papp-get stock-install" type="button" data-name="' + escP(it.name) + '" onclick="syncOne(this)">Install</button>';
     }
     row.innerHTML =
       '<div class="stock-icon" style="background:' + escP(it.color) + '">' + it.icon + '</div>' +
@@ -4737,11 +4734,17 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           installed.forEach(function(it) { box.appendChild(renderStockRow(it)); });
         }
         if (focusName) {
-          var target = box.querySelector('[data-name="' + focusName.replace(/"/g, '\\"') + '"]');
+          var candidates = box.querySelectorAll('[data-name]');
+          var target = null;
+          for (var c = 0; c < candidates.length; c++) {
+            if (candidates[c].getAttribute('data-name') === focusName) { target = candidates[c]; break; }
+          }
           if (target && !target.disabled && target.focus) target.focus();
+          else if (intro && intro.focus) intro.focus();
         } else if (focusBulk) {
           var bulk = box.querySelector('.stock-foot button');
           if (bulk && !bulk.disabled && bulk.focus) bulk.focus();
+          else if (intro && intro.focus) intro.focus();
         }
         if (hasStockPending() && isStockTabVisible()) {
           scheduleStockPoll();
@@ -4922,8 +4925,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (btn) { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = 'Installing…'; }
     var added = [];
     var now = Date.now();
-    var rows = document.querySelectorAll('#stock-list button[data-name]');
+    var rows = document.querySelectorAll('#stock-list button.stock-install[data-name]');
     for (var i = 0; i < rows.length; i++) {
+      if (rows[i].disabled) continue;
       var n = rows[i].getAttribute('data-name');
       if (n && !isStockPending(n)) {
         stockSyncPending[n] = now;
@@ -5297,5 +5301,5 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
     });
   }
-  wireTablistKeys('add-tabs', '.dtab', function(b) { addTab(b.getAttribute('data-tab')); });
-  wireTablistKeys('sub-tabs', '.stab', function(b) { subTab(b.getAttribute('data-sub')); });
+  wireTablistKeys('add-tabs', '.dtab');
+  wireTablistKeys('sub-tabs', '.stab');

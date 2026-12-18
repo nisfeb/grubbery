@@ -590,6 +590,7 @@ test('pending installs expire when poll budget runs out, quiet poll errors resch
           json: async () => [
             { name: 'gw-suite', title: 'Groundwire Suite', synced: false, setup: 'offer' },
             { name: 'calendar', title: 'Calendar', synced: false, setup: 'boot' },
+            { name: 'no-href-app', title: 'Installed No Href', info: 'Already installed', synced: true, setup: 'offer' },
           ],
         };
       }
@@ -612,12 +613,15 @@ test('pending installs expire when poll budget runs out, quiet poll errors resch
   await flush();
   assert.match(byId['stock-list'].innerHTML, /onclick="syncDefaults\(this\)"[^>]*>Install all</);
 
-  // Failed syncDefaults removes only newly added calendar, preserving gw-suite pending state
+  // Failed syncDefaults adds only installable calendar (never disabled Installed no-href-app),
+  // and rollback preserves gw-suite pending state
   const allBtn = byId['stock-list'].querySelector('.stock-foot button');
   sandbox.syncDefaults(allBtn);
+  assert.equal(vm.runInContext('isStockPending("no-href-app")', sandbox), false);
   await flush();
   assert.equal(vm.runInContext('isStockPending("gw-suite")', sandbox), true);
   assert.equal(vm.runInContext('isStockPending("calendar")', sandbox), false);
+  assert.equal(vm.runInContext('isStockPending("no-href-app")', sandbox), false);
 
   // Quiet poll with unchanged state skips DOM rebuild and preserves keyboard focus
   const calBtn = byId['stock-list'].querySelector('button[data-name="calendar"]');
@@ -713,7 +717,8 @@ test('Advanced tab keeps sections collapsed by default, lazily loads forge on ex
   const afterForgeCount = calls.filter((c) => c.url === '/grubbery/tiles/desks/forge-repos').length;
   assert.equal(afterForgeCount - beforeForgeCount, 1);
 
-  // Manual-activation keyboard nav: ArrowRight moves focus without fetching peers; Enter activates
+  // Manual-activation keyboard nav: ArrowRight moves focus without fetching peers;
+  // native button click/activation switches tab cleanly without double-firing
   sandbox.instBack();
   sandbox.subTab('stock');
   await flush();
@@ -728,7 +733,8 @@ test('Advanced tab keeps sections collapsed by default, lazily loads forge on ex
   assert.equal(shipTab.getAttribute('aria-selected'), 'false');
   assert.equal(calls.filter((c) => c.url === '/grubbery/tiles/desks/peers').length, peersBefore);
 
-  byId['sub-tabs'].dispatch('keydown', { key: 'Enter', preventDefault() {} });
+  // Activating the focused tab once via subTab triggers exactly one peers fetch
+  sandbox.subTab(shipTab.getAttribute('data-sub'));
   assert.equal(shipTab.getAttribute('aria-selected'), 'true');
   assert.equal(calls.filter((c) => c.url === '/grubbery/tiles/desks/peers').length, peersBefore + 1);
 });
