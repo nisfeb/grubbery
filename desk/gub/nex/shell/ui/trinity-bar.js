@@ -1,0 +1,2148 @@
+/* Grubbery Trinity Top Bar — shared reusable web component.
+ *
+ * Served at /apps/grubbery/trinity-bar.js (and /grubbery/tiles/trinity-bar.js).
+ * Companion stylesheet (optional): /apps/grubbery/trinity-bar.css.
+ *
+ * Implements the Google Suite-inspired three-part upper-right "Trinity" pattern:
+ *   1. AI ("Ask Jake") trigger  — opens Ask Jake AI assistant (Armillary-backed)
+ *   2. 3x3 App Matrix launcher  — searchable 3-column grid of installed apps and utilities
+ *   3. Profile / Account        — ship @p, edit profile, keys & permissions, settings,
+ *                                 billing & subscriptions, inbox, and light/dark theme toggle
+ *
+ * CONTRACT
+ *   Custom elements:
+ *     <grubbery-topbar>   Full navigation bar (left brand, center slot, right Trinity)
+ *     <grubbery-trinity>  Compact upper-right Trinity cluster only (same as mode="controls")
+ *
+ *   Attributes:
+ *     app            App title shown beside the home brand mark (e.g. "Lattice", "Calendar")
+ *     app-icon       Optional icon URL for the current app
+ *     home-href      Home launcher URL (default "/apps/grubbery")
+ *     active-href    Current app href for highlighting in the 3x3 App Matrix
+ *     mode           "bar" (default) or "controls" (right-side Trinity controls only)
+ *     sticky         Boolean; sticks the bar to top of viewport
+ *     theme          Optional "light" or "dark" override
+ *     no-auto-fetch  Boolean; skip automatic same-origin fetches (useful for tests/injection)
+ *
+ *   Slots (in mode="bar"):
+ *     left           Replaces the default left brand/identity block
+ *     center         Center area (command bar, search, date nav, breadcrumbs)
+ *     right-before   Optional compact controls placed immediately before the Trinity cluster
+ *
+ *   Events (bubbles + composed):
+ *     trinity-ai-open      cancelable; detail: { prompt, openTopup, status }
+ *     trinity-settings     cancelable; detail: {}
+ *     trinity-profile      cancelable; detail: { ship, profile }
+ *     trinity-inbox        cancelable; detail: { unread, asks }
+ *     trinity-install      cancelable; detail: {}
+ *     trinity-theme-change detail: { theme }
+ *     trinity-panel-change detail: { panel } ('matrix' | 'profile' | 'ai' | null)
+ *
+ *   Methods:
+ *     openPanel(name), closePanels(), openAskJake(prompt, opts),
+ *     toggleTheme(), setTheme(theme, persist), refresh(), setData(patch)
+ */
+(function(root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory(root);
+  } else {
+    root.grubberyTrinity = factory(root);
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function(global) {
+  'use strict';
+
+  var UTILITY_KINDS = {
+    utility: true,
+    infra: true,
+    infrastructure: true,
+    system: true,
+    'boiler-room': true
+  };
+
+  var STARTER_PROMPTS = [
+    'What apps need permissions right now?',
+    'How do I share an app or page with usergroups?',
+    'How does Armillary billing work?',
+    'What utilities are installed on this ship?'
+  ];
+
+  var TOPUP_PRESETS = [5000000, 10000000, 25000000];
+
+  function escHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function safeUrl(u) {
+    var s = String(u || '').replace(/[\u0000-\u0020]/g, '');
+    if (!s || s.slice(0, 2) === '//') return false;
+    return !/^[a-z][a-z0-9+.\-]*:/i.test(s) || /^(https?|mailto):/i.test(s);
+  }
+
+  function webUrl(u) {
+    return /^https?:\/\//i.test(String(u || '')) ? String(u) : '';
+  }
+
+  function isLightColor(hex) {
+    if (typeof hex !== 'string') return false;
+    var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(hex.trim());
+    if (!m) return false;
+    var h = m[1];
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    var r = parseInt(h.slice(0, 2), 16) / 255;
+    var g = parseInt(h.slice(2, 4), 16) / 255;
+    var b = parseInt(h.slice(4, 6), 16) / 255;
+    return (0.299 * r + 0.587 * g + 0.114 * b) > 0.62;
+  }
+
+  function parseProfileHex(raw) {
+    if (typeof raw !== 'string') return '';
+    var s = raw.trim();
+    if (/^0x/i.test(s)) {
+      var hx = s.slice(2).replace(/\./g, '');
+      if (!/^[0-9a-f]{1,6}$/i.test(hx)) return '';
+      while (hx.length < 6) hx = '0' + hx;
+      return '#' + hx;
+    }
+    if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(s)) return s;
+    if (/^([0-9a-f]{3}|[0-9a-f]{6})$/i.test(s)) return '#' + s;
+    return '';
+  }
+
+  function profileField(obj, key) {
+    if (!obj || typeof obj !== 'object') return '';
+    var v = obj[key];
+    if (typeof v === 'string') return v.trim();
+    if (v && typeof v === 'object' && typeof v.value === 'string') return v.value.trim();
+    return '';
+  }
+
+  function avatarInitial(profile, ship) {
+    var label = String((profile && profile.nickname) || ship || '').replace(/^~/, '').trim();
+    if (!label) return '~';
+    var chars = Array.from(label);
+    return chars.length ? chars[0].toUpperCase() : '~';
+  }
+
+  function formatMicroUsd(micro, free) {
+    if (free) return 'Free (self-hosted)';
+    var n = Number(micro);
+    if (!isFinite(n) || n === 0) return '$0.00';
+    var neg = n < 0;
+    var mag = Math.abs(n);
+    if (mag < 10000) return neg ? '-<$0.01' : '<$0.01';
+    var cents = Math.floor((mag + 5000) / 10000);
+    var dollars = Math.floor(cents / 100);
+    var rem = cents % 100;
+    var body = '$' + dollars + '.' + (rem < 10 ? '0' : '') + rem;
+    return neg ? ('-' + body) : body;
+  }
+
+  function balanceTone(st) {
+    if (!st) return 'none';
+    if (st.free) return 'free';
+    if (!st.configured) return 'none';
+    var n = Number(st.balance_micro);
+    if (!isFinite(n) || n <= 0) return 'empty';
+    if (n < 250000) return 'low';
+    return 'ok';
+  }
+
+  function parseDollarsToMicro(text) {
+    var n = parseFloat(String(text == null ? '' : text).replace(/[$,\s]/g, ''));
+    if (!isFinite(n) || n <= 0) return null;
+    var m = Math.round(n * 1000000);
+    return m > 0 ? m : null;
+  }
+
+  function extractTopupPlans(plans) {
+    if (!Array.isArray(plans)) return [];
+    return plans.filter(function(p) {
+      return p && typeof p === 'object' && p.id && p.kind !== 'subscription' && Number(p.price) > 0;
+    });
+  }
+
+  function buildPriorHistory(turns) {
+    var out = [];
+    var list = Array.isArray(turns) ? turns : [];
+    for (var i = 0; i < list.length; i++) {
+      var t = list[i];
+      if (!t || t.error || t.failed) continue;
+      if (t.role !== 'user' && t.role !== 'assistant') continue;
+      if (!t.content) continue;
+      if (out.length && out[out.length - 1].role === t.role) continue;
+      if (!out.length && t.role !== 'user') continue;
+      out.push({ role: t.role, content: t.content });
+    }
+    if (out.length && out[out.length - 1].role === 'user') out.pop();
+    return out.slice(-8);
+  }
+
+  function renderInlineMarkdown(raw) {
+    var codeSlots = [];
+    var withCodes = String(raw || '').replace(/`([^`\n]+)`/g, function(_, code) {
+      var idx = codeSlots.length;
+      codeSlots.push('<code>' + escHtml(code) + '</code>');
+      return '\u0000C' + idx + '\u0000';
+    });
+    var linkSlots = [];
+    var withLinks = withCodes.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function(_, label, href) {
+      var idx = linkSlots.length;
+      if (safeUrl(href)) {
+        var isExt = /^https?:/i.test(href);
+        var attrs = isExt ? ' target="_blank" rel="noopener"' : '';
+        linkSlots.push('<a href="' + escHtml(href) + '"' + attrs + '>' + escHtml(label) + '</a>');
+      } else {
+        linkSlots.push(escHtml(label));
+      }
+      return '\u0000L' + idx + '\u0000';
+    });
+    var out = escHtml(withLinks);
+    out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    out = out.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+    out = out.replace(/\u0000L(\d+)\u0000/g, function(_, i) { return linkSlots[+i] || ''; });
+    out = out.replace(/\u0000C(\d+)\u0000/g, function(_, i) { return codeSlots[+i] || ''; });
+    return out;
+  }
+
+  function renderMarkdownBlocks(chunk) {
+    var lines = String(chunk || '').replace(/\r\n/g, '\n').split('\n');
+    var html = [];
+    var i = 0;
+    while (i < lines.length) {
+      var line = lines[i];
+      if (!line.trim()) { i++; continue; }
+      var hm = /^(#{1,4})\s+(.+)$/.exec(line);
+      if (hm) {
+        var tag = hm[1].length <= 2 ? 'h3' : 'h4';
+        html.push('<' + tag + '>' + renderInlineMarkdown(hm[2].trim()) + '</' + tag + '>');
+        i++;
+        continue;
+      }
+      if (/^\s*[-*]\s+/.test(line)) {
+        var ul = [];
+        while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+          ul.push('<li>' + renderInlineMarkdown(lines[i].replace(/^\s*[-*]\s+/, '')) + '</li>');
+          i++;
+        }
+        html.push('<ul>' + ul.join('') + '</ul>');
+        continue;
+      }
+      if (/^\s*\d+\.\s+/.test(line)) {
+        var ol = [];
+        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+          ol.push('<li>' + renderInlineMarkdown(lines[i].replace(/^\s*\d+\.\s+/, '')) + '</li>');
+          i++;
+        }
+        html.push('<ol>' + ol.join('') + '</ol>');
+        continue;
+      }
+      var para = [];
+      while (i < lines.length && lines[i].trim() &&
+             !/^#{1,4}\s+/.test(lines[i]) &&
+             !/^\s*[-*]\s+/.test(lines[i]) &&
+             !/^\s*\d+\.\s+/.test(lines[i])) {
+        para.push(renderInlineMarkdown(lines[i].trim()));
+        i++;
+      }
+      html.push('<p>' + para.join('<br>') + '</p>');
+    }
+    return html.join('');
+  }
+
+  function renderMarkdown(md) {
+    var text = String(md || '').replace(/\r\n/g, '\n');
+    var parts = text.split(/```/);
+    var out = [];
+    for (var i = 0; i < parts.length; i++) {
+      if (i % 2 === 1) {
+        var code = parts[i].replace(/^[a-z0-9_+-]*\n/i, '');
+        out.push('<pre><code>' + escHtml(code.replace(/\n$/, '')) + '</code></pre>');
+      } else if (parts[i].trim()) {
+        out.push(renderMarkdownBlocks(parts[i]));
+      }
+    }
+    return out.join('');
+  }
+
+  function isUtilityTile(t) {
+    var k = String((t && t.kind) || 'app').toLowerCase();
+    return !!UTILITY_KINDS[k];
+  }
+
+  function cleanNames(arr) {
+    if (!Array.isArray(arr)) return [];
+    var seen = {}, out = [];
+    for (var i = 0; i < arr.length; i++) {
+      var n = arr[i];
+      if (typeof n !== 'string' || !n || seen[n]) continue;
+      seen[n] = true;
+      out.push(n);
+    }
+    return out;
+  }
+
+  function orderTiles(list, pinned, order) {
+    var pList = cleanNames(pinned);
+    var oList = cleanNames(order);
+    var pIdx = {}, oIdx = {};
+    for (var i = 0; i < pList.length; i++) pIdx[pList[i]] = i;
+    for (var j = 0; j < oList.length; j++) oIdx[oList[j]] = j;
+    return list.slice().sort(function(a, b) {
+      var pa = pIdx[a.name], pb = pIdx[b.name];
+      if (pa !== undefined && pb !== undefined) return pa - pb;
+      if (pa !== undefined) return -1;
+      if (pb !== undefined) return 1;
+      var oa = oIdx[a.name], ob = oIdx[b.name];
+      if (oa !== undefined && ob !== undefined) return oa - ob;
+      if (oa !== undefined) return -1;
+      if (ob !== undefined) return 1;
+      return String(a.title || a.name || '').localeCompare(String(b.title || b.name || ''));
+    });
+  }
+
+  function partitionMatrixTiles(tiles, prefs, query) {
+    var list = Array.isArray(tiles) ? tiles : [];
+    var q = String(query || '').trim().toLowerCase();
+    var pinned = (prefs && prefs.pinned) || [];
+    var order = (prefs && prefs.order) || [];
+    var apps = [];
+    var utilities = [];
+    for (var i = 0; i < list.length; i++) {
+      var t = list[i];
+      if (!t || typeof t !== 'object') continue;
+      if (t.hidden && !q) continue;
+      if (q) {
+        var hay = ((t.title || '') + ' ' + (t.info || '') + ' ' + (t.name || '') + ' ' + (t.href || '')).toLowerCase();
+        if (hay.indexOf(q) < 0) continue;
+      }
+      if (isUtilityTile(t)) utilities.push(t);
+      else apps.push(t);
+    }
+    return {
+      apps: orderTiles(apps, pinned, order),
+      utilities: orderTiles(utilities, pinned, order)
+    };
+  }
+
+  function normalizePath(href) {
+    var s = String(href || '').trim();
+    if (!s) return '';
+    s = s.replace(/^https?:\/\/[^/]+/i, '');
+    s = s.replace(/[?#].*$/, '');
+    if (s.length > 1) s = s.replace(/\/+$/, '');
+    return s;
+  }
+
+  function isActiveTile(tile, activeHref) {
+    if (!tile || !tile.href || !activeHref) return false;
+    var th = normalizePath(tile.href);
+    var ah = normalizePath(activeHref);
+    if (!th || !ah) return false;
+    if (th === ah) return true;
+    if (th === '/' || th === '/apps/grubbery' || th === '/grubbery/tiles') return false;
+    return ah.indexOf(th + '/') === 0;
+  }
+
+  function bareSlugOf(name) {
+    var raw = String(name || '');
+    var slash = raw.lastIndexOf('/');
+    var last = slash >= 0 ? raw.slice(slash + 1) : raw;
+    var dot = last.indexOf('.');
+    return (dot >= 0 ? last.slice(0, dot) : last).toLowerCase();
+  }
+
+  function findBestTile(tiles, priorities) {
+    var list = Array.isArray(tiles) ? tiles : [];
+    var best = null;
+    var bestScore = Infinity;
+    for (var i = 0; i < list.length; i++) {
+      var t = list[i];
+      if (!t || t.hidden || t.suspended || !t.href || !safeUrl(t.href)) continue;
+      var slug = bareSlugOf(t.name);
+      var title = String(t.title || '').toLowerCase();
+      var href = String(t.href || '').toLowerCase();
+      for (var p = 0; p < priorities.length; p++) {
+        var pat = priorities[p];
+        if (pat.test(slug) || pat.test(title) || pat.test(href)) {
+          var penalty = isUtilityTile(t) ? 50 : 0;
+          var score = p + penalty;
+          if (score < bestScore) {
+            bestScore = score;
+            best = t;
+          }
+          break;
+        }
+      }
+    }
+    return best;
+  }
+
+  // Resolve the prominent first-class daily actions on the Home surface:
+  // 1. Ask Jake (AI Chat)
+  // 2. Groundwire / Chat
+  // 3. Quick Call (Dialer)
+  function resolveDailyActions(tiles, helperStatus) {
+    var hs = helperStatus || {};
+    var aiBadge = '';
+    var aiTone = 'accent';
+    var aiSub = 'Ask about your ship, apps, or settings';
+    if (hs.ready) {
+      aiBadge = hs.free ? 'Free' : (hs.balance_text || 'Ready');
+      aiTone = hs.free ? 'accent' : (balanceTone(hs) === 'low' ? 'amber' : 'green');
+      aiSub = hs.model ? ('AI chat · ' + hs.model) : 'AI chat powered by Armillary';
+    } else if (hs.configured && !hs.funded && !hs.free) {
+      aiBadge = 'Top up';
+      aiTone = 'amber';
+      aiSub = 'Add Armillary credit to chat with Jake';
+    } else {
+      aiBadge = 'AI';
+      aiTone = 'muted';
+      aiSub = 'Connect Armillary to start chatting';
+    }
+
+    var chatTile = findBestTile(tiles, [
+      /^(talk|urchat|chat)$/,
+      /\bgroundwire\b.*\bchat\b|\bchat\b/,
+      /^(groups|talon|groundwire|gw-chat|messages)$/,
+      /\/apps\/(talk|groups|chat|talon|urchat|groundwire)(\/|$)/,
+      /^trunk$/
+    ]);
+
+    var dialerTile = findBestTile(tiles, [
+      /^(dialer|phone|call|calls|voice)$/,
+      /\bdialer\b|\bquick[- ]?call\b|\bvoice\b/,
+      /\/apps\/(dialer|call|phone|voice)(\/|$)/
+    ]);
+
+    return {
+      ai: {
+        id: 'ask-jake',
+        label: 'Ask Jake',
+        subtitle: aiSub,
+        badge: aiBadge,
+        tone: aiTone,
+        ready: !!hs.ready,
+        needsTopup: !!(hs.configured && !hs.funded && !hs.free)
+      },
+      chat: chatTile ? {
+        id: 'chat',
+        label: chatTile.title || 'Groundwire Chat',
+        subtitle: chatTile.info || 'Messages & ship chat',
+        href: chatTile.href,
+        image: chatTile.image || '',
+        color: chatTile.color || '#176b46',
+        installed: true
+      } : {
+        id: 'chat',
+        label: 'Groundwire Chat',
+        subtitle: 'Contacts & direct messages',
+        href: '/grubbery/contacts',
+        image: '',
+        color: '#176b46',
+        installed: false
+      },
+      dialer: dialerTile ? {
+        id: 'dialer',
+        label: dialerTile.title || 'Quick Call',
+        subtitle: dialerTile.info || 'Start a voice or video call',
+        href: dialerTile.href,
+        image: dialerTile.image || '',
+        color: dialerTile.color || '#2563eb',
+        installed: true
+      } : {
+        id: 'dialer',
+        label: 'Quick Call',
+        subtitle: 'Dial a @p or contact',
+        href: '',
+        image: '',
+        color: '#2563eb',
+        installed: false
+      }
+    };
+  }
+
+  function getStoredTheme() {
+    var doc = global.document;
+    if (doc && doc.documentElement) {
+      var attr = doc.documentElement.getAttribute('data-theme');
+      if (attr === 'dark' || attr === 'light') return attr;
+    }
+    try {
+      if (global.localStorage) {
+        var saved = global.localStorage.getItem('grubbery-theme');
+        if (saved === 'dark' || saved === 'light') return saved;
+      }
+    } catch (e) {}
+    return 'light';
+  }
+
+  function applyDocumentTheme(theme, persist) {
+    var next = theme === 'dark' ? 'dark' : 'light';
+    var doc = global.document;
+    if (doc && doc.documentElement) {
+      if (next === 'dark') doc.documentElement.setAttribute('data-theme', 'dark');
+      else doc.documentElement.removeAttribute('data-theme');
+    }
+    try {
+      if (global.localStorage) global.localStorage.setItem('grubbery-theme', next);
+    } catch (e) {}
+    if (persist && typeof global.fetch === 'function') {
+      try {
+        global.fetch('/grubbery/tiles/launcher', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ theme: next })
+        }).catch(function() {});
+      } catch (e) {}
+    }
+    if (typeof global.dispatchEvent === 'function' && typeof global.CustomEvent === 'function') {
+      try {
+        global.dispatchEvent(new global.CustomEvent('grubbery-theme-sync', { detail: { theme: next } }));
+      } catch (e) {}
+    }
+    return next;
+  }
+
+  // SVG Icons
+  var ICO_SPARKLE = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/></svg>';
+  var ICO_MATRIX = '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="5" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="12" cy="19" r="2"/><circle cx="19" cy="19" r="2"/></svg>';
+  var ICO_KEY = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>';
+  var ICO_GEAR = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
+  var ICO_CARD = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>';
+  var ICO_BELL = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
+  var ICO_SUN = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
+  var ICO_MOON = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+  var ICO_HOME = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>';
+  var ICO_PLUS = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
+  var ICO_SEARCH = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
+  var ICO_COPY = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+
+  var SHADOW_CSS = [
+    ':host {',
+    '  --_bg: var(--gtb-bg, #f5f4f0);',
+    '  --_surface: var(--gtb-surface, #ffffff);',
+    '  --_surface-hover: var(--gtb-surface-hover, #faf9f6);',
+    '  --_surface-muted: var(--gtb-surface-muted, #f2f1ec);',
+    '  --_border: var(--gtb-border, rgba(20, 22, 28, 0.09));',
+    '  --_border-strong: var(--gtb-border-strong, rgba(20, 22, 28, 0.16));',
+    '  --_text: var(--gtb-text, #14161c);',
+    '  --_text-secondary: var(--gtb-text-secondary, #5c6370);',
+    '  --_text-muted: var(--gtb-text-muted, #8a919e);',
+    '  --_accent: var(--gtb-accent, #5b46c4);',
+    '  --_accent-hover: var(--gtb-accent-hover, #4c38b0);',
+    '  --_on-accent: var(--gtb-on-accent, #ffffff);',
+    '  --_accent-soft: var(--gtb-accent-soft, rgba(91, 70, 196, 0.09));',
+    '  --_accent-border: var(--gtb-accent-border, rgba(91, 70, 196, 0.24));',
+    '  --_green: var(--gtb-green, #176b46);',
+    '  --_green-soft: var(--gtb-green-soft, rgba(23, 107, 70, 0.11));',
+    '  --_amber: var(--gtb-amber, #9a5506);',
+    '  --_on-amber: var(--gtb-on-amber, #ffffff);',
+    '  --_amber-soft: var(--gtb-amber-soft, #fef7eb);',
+    '  --_amber-border: var(--gtb-amber-border, rgba(204, 134, 38, 0.34));',
+    '  --_red: var(--gtb-red, #c23b2b);',
+    '  --_red-soft: var(--gtb-red-soft, #fef2f2);',
+    '  --_red-border: var(--gtb-red-border, rgba(194, 59, 43, 0.28));',
+    '  --_shadow: var(--gtb-shadow, 0 14px 36px rgba(20, 22, 28, 0.14), 0 2px 6px rgba(20, 22, 28, 0.06));',
+    '  --_font: var(--gtb-font-sans, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);',
+    '  --_mono: var(--gtb-font-mono, ui-monospace, "SFMono-Regular", Menlo, Monaco, monospace);',
+    '  display: block;',
+    '  font-family: var(--_font);',
+    '  color: var(--_text);',
+    '  box-sizing: border-box;',
+    '  -webkit-font-smoothing: antialiased;',
+    '}',
+    ':host([data-theme="dark"]) {',
+    '  color-scheme: dark;',
+    '  --_bg: var(--gtb-bg, #0f1116);',
+    '  --_surface: var(--gtb-surface, #161922);',
+    '  --_surface-hover: var(--gtb-surface-hover, #1c202b);',
+    '  --_surface-muted: var(--gtb-surface-muted, #1e222e);',
+    '  --_border: var(--gtb-border, rgba(255, 255, 255, 0.09));',
+    '  --_border-strong: var(--gtb-border-strong, rgba(255, 255, 255, 0.16));',
+    '  --_text: var(--gtb-text, #f0f2f7);',
+    '  --_text-secondary: var(--gtb-text-secondary, #a1a8b8);',
+    '  --_text-muted: var(--gtb-text-muted, #6f7787);',
+    '  --_accent: var(--gtb-accent, #9582ff);',
+    '  --_accent-hover: var(--gtb-accent-hover, #a99aff);',
+    '  --_on-accent: var(--gtb-on-accent, #0f1116);',
+    '  --_accent-soft: var(--gtb-accent-soft, rgba(149, 130, 255, 0.15));',
+    '  --_accent-border: var(--gtb-accent-border, rgba(149, 130, 255, 0.32));',
+    '  --_green: var(--gtb-green, #3cd08c);',
+    '  --_green-soft: var(--gtb-green-soft, rgba(60, 208, 140, 0.13));',
+    '  --_amber: var(--gtb-amber, #f5b352);',
+    '  --_on-amber: var(--gtb-on-amber, #14161c);',
+    '  --_amber-soft: var(--gtb-amber-soft, rgba(245, 179, 82, 0.12));',
+    '  --_amber-border: var(--gtb-amber-border, rgba(245, 179, 82, 0.32));',
+    '  --_red: var(--gtb-red, #f87171);',
+    '  --_red-soft: var(--gtb-red-soft, rgba(248, 113, 113, 0.14));',
+    '  --_red-border: var(--gtb-red-border, rgba(248, 113, 113, 0.34));',
+    '  --_shadow: var(--gtb-shadow, 0 18px 44px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35));',
+    '}',
+    ':host([mode="controls"]) { display: inline-flex; width: auto; }',
+    '*, *::before, *::after { box-sizing: border-box; }',
+
+    /* Bar shell */
+    '.gtb-bar {',
+    '  display: grid;',
+    '  grid-template-columns: minmax(0, 1fr) minmax(0, 440px) auto;',
+    '  align-items: center;',
+    '  gap: 14px;',
+    '  min-height: var(--gtb-height, 58px);',
+    '  padding: 10px 20px;',
+    '  background: var(--_bg);',
+    '  border-bottom: 1px solid var(--_border);',
+    '}',
+    ':host([mode="controls"]) .gtb-bar {',
+    '  display: inline-flex;',
+    '  align-items: center;',
+    '  gap: 0;',
+    '  min-height: 0;',
+    '  padding: 0;',
+    '  background: transparent;',
+    '  border-bottom: none;',
+    '}',
+    ':host([mode="controls"]) .gtb-left,',
+    ':host([mode="controls"]) .gtb-center { display: none; }',
+    '.gtb-left { display: flex; align-items: center; gap: 10px; min-width: 0; }',
+    '.gtb-center { display: flex; align-items: center; min-width: 0; width: 100%; }',
+    '.gtb-right { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-shrink: 0; }',
+
+    /* Default left brand for external apps (Lattice, Calendar, etc.) */
+    '.gtb-brand {',
+    '  display: inline-flex; align-items: center; gap: 9px;',
+    '  text-decoration: none; color: var(--_text); min-width: 0;',
+    '  padding: 3px 6px 3px 3px; border-radius: 10px;',
+    '  transition: background 0.12s ease;',
+    '}',
+    '.gtb-brand:hover { background: var(--_surface-muted); }',
+    '.gtb-brand-ico {',
+    '  width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0;',
+    '  background: var(--_surface); border: 1px solid var(--_border);',
+    '  display: inline-flex; align-items: center; justify-content: center; overflow: hidden;',
+    '}',
+    '.gtb-brand-ico img { width: 20px; height: 20px; display: block; object-fit: contain; }',
+    '.gtb-brand-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }',
+    '.gtb-app-name { font-size: 14px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+    '.gtb-ship-sub { font-family: var(--_mono); font-size: 11px; color: var(--_text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+
+    /* Trinity cluster: persistent 3-part upper-right controls */
+    '.gtb-trinity { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; }',
+    '.gtb-btn {',
+    '  position: relative; appearance: none; border: 1px solid var(--_border);',
+    '  background: var(--_surface); color: var(--_text-secondary);',
+    '  height: 36px; border-radius: 999px;',
+    '  display: inline-flex; align-items: center; justify-content: center; gap: 6px;',
+    '  font-family: inherit; font-size: 12.5px; font-weight: 600;',
+    '  cursor: pointer; flex-shrink: 0; padding: 0 12px;',
+    '  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;',
+    '}',
+    '.gtb-btn:hover { background: var(--_surface-hover); color: var(--_text); border-color: var(--_border-strong); }',
+    '.gtb-btn:focus-visible { outline: 2px solid var(--_accent); outline-offset: 2px; }',
+    '.gtb-btn[aria-expanded="true"] { background: var(--_accent-soft); color: var(--_accent); border-color: var(--_accent-border); }',
+    '.gtb-ai-btn {',
+    '  background: var(--_accent-soft); color: var(--_accent); border-color: var(--_accent-border);',
+    '  padding: 0 13px 0 11px;',
+    '}',
+    '.gtb-ai-btn:hover { background: var(--_accent); color: var(--_on-accent); border-color: var(--_accent); }',
+    '.gtb-ai-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--_green); flex-shrink: 0; }',
+    '.gtb-ai-btn.is-amber .gtb-ai-dot { background: var(--_amber); }',
+    '.gtb-ai-btn.is-muted .gtb-ai-dot { background: var(--_text-muted); opacity: 0.6; }',
+    '.gtb-ai-btn:hover .gtb-ai-dot { background: currentColor; }',
+    '.gtb-matrix-btn { width: 36px; padding: 0; border-radius: 10px; }',
+    '.gtb-profile-btn {',
+    '  width: 36px; height: 36px; padding: 0; border-radius: 50%; overflow: visible;',
+    '  border: 1.5px solid var(--_border-strong); background: var(--_surface-muted); color: var(--_text);',
+    '}',
+    '.gtb-profile-btn:hover { border-color: var(--_accent); box-shadow: 0 0 0 3px var(--_accent-soft); }',
+    '.gtb-avatar-wrap {',
+    '  width: 100%; height: 100%; border-radius: 50%; overflow: hidden;',
+    '  display: inline-flex; align-items: center; justify-content: center;',
+    '  font-family: var(--_mono); font-size: 13px; font-weight: 700;',
+    '}',
+    '.gtb-avatar-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }',
+    '.gtb-pip {',
+    '  position: absolute; top: -2px; right: -2px; width: 10px; height: 10px;',
+    '  border-radius: 50%; background: var(--_accent); border: 2px solid var(--_bg);',
+    '  display: none;',
+    '}',
+    '.gtb-pip.show { display: block; }',
+    '.gtb-pip.warn { background: var(--_amber); }',
+
+    /* Floating Popovers (fixed to avoid host overflow clipping) */
+    '.gtb-pop {',
+    '  display: none; position: fixed; z-index: 2147483000;',
+    '  background: var(--_surface); color: var(--_text);',
+    '  border: 1px solid var(--_border-strong); border-radius: 16px;',
+    '  box-shadow: var(--_shadow); overflow: hidden;',
+    '  flex-direction: column; max-height: min(560px, calc(100dvh - 76px));',
+    '}',
+    '.gtb-pop.open { display: flex; }',
+
+    /* 3x3 App Matrix Popover */
+    '#gtb-matrix-pop { width: min(344px, calc(100vw - 20px)); }',
+    '.gtb-m-head {',
+    '  display: flex; align-items: center; gap: 8px; padding: 10px 12px;',
+    '  border-bottom: 1px solid var(--_border); background: var(--_surface-hover);',
+    '}',
+    '.gtb-m-search {',
+    '  flex: 1; display: flex; align-items: center; gap: 7px;',
+    '  background: var(--_surface); border: 1px solid var(--_border);',
+    '  border-radius: 10px; padding: 0 9px; height: 32px; color: var(--_text-muted);',
+    '}',
+    '.gtb-m-search:focus-within { border-color: var(--_accent-border); box-shadow: 0 0 0 2px var(--_accent-soft); }',
+    '.gtb-m-search input {',
+    '  flex: 1; min-width: 0; border: none; outline: none; background: transparent;',
+    '  color: var(--_text); font: inherit; font-size: 12.5px;',
+    '}',
+    '.gtb-m-search input::placeholder { color: var(--_text-muted); }',
+    '.gtb-m-body { flex: 1; overflow-y: auto; padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 12px; }',
+    '.gtb-m-sec-title {',
+    '  font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em;',
+    '  color: var(--_text-muted); margin: 0 0 7px 2px; display: flex; align-items: center; justify-content: space-between;',
+    '}',
+    '.gtb-m-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }',
+    '.gtb-m-cell {',
+    '  position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px;',
+    '  padding: 10px 6px 8px; border-radius: 12px; text-decoration: none; color: var(--_text);',
+    '  border: 1px solid transparent; transition: background 0.1s ease, border-color 0.1s ease;',
+    '  min-width: 0; text-align: center;',
+    '}',
+    '.gtb-m-cell:hover { background: var(--_surface-hover); border-color: var(--_border); }',
+    '.gtb-m-cell.is-active { background: var(--_accent-soft); border-color: var(--_accent-border); }',
+    '.gtb-m-cell.is-disabled { opacity: 0.55; cursor: default; }',
+    '.gtb-m-ico {',
+    '  position: relative; width: 42px; height: 42px; border-radius: 11px; overflow: hidden;',
+    '  display: inline-flex; align-items: center; justify-content: center;',
+    '  font-size: 16px; font-weight: 700; color: #ffffff; flex-shrink: 0;',
+    '  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);',
+    '}',
+    '.gtb-m-ico.light-bg { color: #14161c; }',
+    '.gtb-m-ico img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }',
+    '.gtb-m-warn {',
+    '  position: absolute; top: 6px; right: 8px; width: 8px; height: 8px;',
+    '  border-radius: 50%; background: var(--_amber); border: 1.5px solid var(--_surface);',
+    '}',
+    '.gtb-m-label {',
+    '  font-size: 11.5px; font-weight: 550; line-height: 1.25; color: var(--_text);',
+    '  width: 100%; overflow: hidden; text-overflow: ellipsis;',
+    '  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;',
+    '}',
+    '.gtb-m-empty { padding: 20px 8px; text-align: center; font-size: 12.5px; color: var(--_text-muted); }',
+    '.gtb-m-foot {',
+    '  display: flex; align-items: center; justify-content: space-between; gap: 6px;',
+    '  padding: 9px 10px; border-top: 1px solid var(--_border); background: var(--_surface-hover);',
+    '}',
+    '.gtb-m-foot-btn {',
+    '  appearance: none; border: 1px solid var(--_border); background: var(--_surface);',
+    '  color: var(--_text-secondary); text-decoration: none; border-radius: 8px;',
+    '  padding: 5px 9px; font: inherit; font-size: 11.5px; font-weight: 600;',
+    '  display: inline-flex; align-items: center; gap: 5px; cursor: pointer;',
+    '}',
+    '.gtb-m-foot-btn:hover { background: var(--_surface-muted); color: var(--_text); border-color: var(--_border-strong); }',
+
+    /* Profile / Account Popover */
+    '#gtb-profile-pop { width: min(320px, calc(100vw - 20px)); }',
+    '.gtb-p-head {',
+    '  display: flex; align-items: center; gap: 11px; padding: 14px 14px 12px;',
+    '  border-bottom: 1px solid var(--_border); background: var(--_surface-hover);',
+    '}',
+    '.gtb-p-avatar {',
+    '  width: 44px; height: 44px; border-radius: 50%; overflow: hidden; flex-shrink: 0;',
+    '  background: var(--_surface-muted); border: 1px solid var(--_border-strong);',
+    '  display: inline-flex; align-items: center; justify-content: center;',
+    '  font-family: var(--_mono); font-size: 16px; font-weight: 700; color: var(--_text);',
+    '}',
+    '.gtb-p-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }',
+    '.gtb-p-id { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }',
+    '.gtb-p-nick { font-size: 14px; font-weight: 700; color: var(--_text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+    '.gtb-p-ship {',
+    '  appearance: none; border: none; background: none; padding: 0;',
+    '  display: inline-flex; align-items: center; gap: 5px; max-width: 100%;',
+    '  font-family: var(--_mono); font-size: 11.5px; color: var(--_text-muted);',
+    '  cursor: pointer; text-align: left;',
+    '}',
+    '.gtb-p-ship span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+    '.gtb-p-ship:hover { color: var(--_accent); }',
+    '.gtb-p-edit {',
+    '  appearance: none; border: 1px solid var(--_border); background: var(--_surface);',
+    '  color: var(--_text-secondary); text-decoration: none; border-radius: 8px;',
+    '  padding: 4px 9px; font: inherit; font-size: 11.5px; font-weight: 600;',
+    '  cursor: pointer; flex-shrink: 0;',
+    '}',
+    '.gtb-p-edit:hover { background: var(--_surface-muted); color: var(--_text); }',
+    '.gtb-p-list { padding: 8px; display: flex; flex-direction: column; gap: 3px; overflow-y: auto; }',
+    '.gtb-p-item {',
+    '  appearance: none; width: 100%; border: 1px solid transparent; background: transparent;',
+    '  color: var(--_text); text-decoration: none; border-radius: 10px;',
+    '  padding: 8px 10px; display: flex; align-items: center; gap: 10px;',
+    '  font: inherit; text-align: left; cursor: pointer; transition: background 0.1s ease;',
+    '}',
+    '.gtb-p-item:hover { background: var(--_surface-hover); border-color: var(--_border); }',
+    '.gtb-p-item-ico {',
+    '  width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0;',
+    '  background: var(--_surface-muted); color: var(--_text-secondary);',
+    '  display: inline-flex; align-items: center; justify-content: center;',
+    '}',
+    '.gtb-p-item-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }',
+    '.gtb-p-item-title { font-size: 13px; font-weight: 600; color: var(--_text); }',
+    '.gtb-p-item-sub { font-size: 11.5px; color: var(--_text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+    '.gtb-pill {',
+    '  font-family: var(--_mono); font-size: 10.5px; font-weight: 700;',
+    '  padding: 2px 7px; border-radius: 999px; white-space: nowrap; flex-shrink: 0;',
+    '  background: var(--_surface-muted); color: var(--_text-secondary); border: 1px solid var(--_border);',
+    '}',
+    '.gtb-pill.ok { background: var(--_green-soft); color: var(--_green); border-color: transparent; }',
+    '.gtb-pill.warn { background: var(--_amber-soft); color: var(--_amber); border-color: var(--_amber-border); }',
+    '.gtb-pill.accent { background: var(--_accent-soft); color: var(--_accent); border-color: var(--_accent-border); }',
+    '.gtb-pill.bad { background: var(--_red-soft); color: var(--_red); border-color: var(--_red-border); }',
+    '.gtb-p-sublinks {',
+    '  display: flex; align-items: center; gap: 6px; padding: 0 10px 6px 50px; flex-wrap: wrap;',
+    '}',
+    '.gtb-p-chip {',
+    '  appearance: none; border: 1px solid var(--_border); background: var(--_surface-muted);',
+    '  color: var(--_text-secondary); text-decoration: none; border-radius: 7px;',
+    '  padding: 3px 8px; font: inherit; font-size: 11px; font-weight: 600; cursor: pointer;',
+    '}',
+    '.gtb-p-chip:hover { color: var(--_accent); border-color: var(--_accent-border); background: var(--_accent-soft); }',
+    '.gtb-p-sep { height: 1px; background: var(--_border); margin: 4px 6px; }',
+    '.gtb-theme-row {',
+    '  display: flex; align-items: center; justify-content: space-between; gap: 10px;',
+    '  padding: 8px 12px 10px; border-top: 1px solid var(--_border); background: var(--_surface-hover);',
+    '}',
+    '.gtb-theme-label { font-size: 12px; font-weight: 600; color: var(--_text-secondary); }',
+    '.gtb-theme-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--_surface-muted); border: 1px solid var(--_border); }',
+    '.gtb-theme-opt {',
+    '  appearance: none; border: none; background: transparent; color: var(--_text-secondary);',
+    '  font: inherit; font-size: 11.5px; font-weight: 600; padding: 4px 9px; border-radius: 7px;',
+    '  display: inline-flex; align-items: center; gap: 4px; cursor: pointer;',
+    '}',
+    '.gtb-theme-opt.active { background: var(--_surface); color: var(--_text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }',
+
+    /* Built-in Ask Jake Modal (used when host app does not intercept trinity-ai-open) */
+    '.gtb-modal-back {',
+    '  display: none; position: fixed; inset: 0; z-index: 2147483002;',
+    '  background: rgba(10, 12, 18, 0.44); backdrop-filter: blur(3px);',
+    '  align-items: center; justify-content: center; padding: 16px;',
+    '}',
+    '.gtb-modal-back.open { display: flex; }',
+    '.gtb-ai-panel {',
+    '  width: min(640px, calc(100vw - 24px)); max-height: 82dvh;',
+    '  background: var(--_surface); color: var(--_text);',
+    '  border: 1px solid var(--_border-strong); border-radius: 16px;',
+    '  box-shadow: var(--_shadow); display: flex; flex-direction: column; overflow: hidden;',
+    '}',
+    '.gtb-ai-head {',
+    '  display: flex; align-items: center; justify-content: space-between; gap: 10px;',
+    '  padding: 13px 16px; border-bottom: 1px solid var(--_border); flex-wrap: wrap;',
+    '}',
+    '.gtb-ai-head-l { display: flex; align-items: center; gap: 8px; }',
+    '.gtb-ai-mark {',
+    '  width: 26px; height: 26px; border-radius: 8px;',
+    '  background: var(--_accent-soft); border: 1px solid var(--_accent-border); color: var(--_accent);',
+    '  display: inline-flex; align-items: center; justify-content: center;',
+    '}',
+    '.gtb-ai-title { font-size: 15px; font-weight: 700; }',
+    '.gtb-ai-head-r { display: flex; align-items: center; gap: 7px; }',
+    '.gtb-hdr-btn {',
+    '  appearance: none; border: 1px solid var(--_border-strong); background: var(--_surface);',
+    '  color: var(--_text-secondary); border-radius: 9px; padding: 5px 11px;',
+    '  font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; text-decoration: none;',
+    '}',
+    '.gtb-hdr-btn:hover { background: var(--_surface-muted); color: var(--_text); }',
+    '.gtb-hdr-btn.primary { background: var(--_accent); border-color: var(--_accent); color: var(--_on-accent); }',
+    '.gtb-hdr-btn.primary:hover { background: var(--_accent-hover); }',
+    '.gtb-hdr-btn:disabled { opacity: 0.5; cursor: default; }',
+    '.gtb-ai-topup {',
+    '  display: none; flex-direction: column; gap: 9px; padding: 11px 16px;',
+    '  border-bottom: 1px solid var(--_border); background: var(--_surface-hover);',
+    '}',
+    '.gtb-ai-topup.open { display: flex; }',
+    '.gtb-tu-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }',
+    '.gtb-tu-title { font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--_text-secondary); }',
+    '.gtb-tu-presets { display: flex; flex-wrap: wrap; gap: 6px; }',
+    '.gtb-tu-preset {',
+    '  appearance: none; border: 1px solid var(--_border-strong); background: var(--_surface);',
+    '  color: var(--_text); font: inherit; font-size: 12px; font-weight: 600;',
+    '  padding: 5px 10px; border-radius: 8px; cursor: pointer;',
+    '}',
+    '.gtb-tu-preset:hover:not(:disabled) { background: var(--_accent-soft); border-color: var(--_accent-border); color: var(--_accent); }',
+    '.gtb-tu-form { display: flex; align-items: center; gap: 8px; }',
+    '.gtb-tu-amt {',
+    '  display: flex; align-items: center; gap: 4px; max-width: 180px; flex: 1;',
+    '  background: var(--_surface); border: 1px solid var(--_border-strong); border-radius: 8px;',
+    '  padding: 0 9px; font-family: var(--_mono); font-size: 12.5px; color: var(--_text-muted);',
+    '}',
+    '.gtb-tu-amt input { border: none; outline: none; background: transparent; color: var(--_text); font: inherit; width: 100%; padding: 6px 0; }',
+    '.gtb-tu-status { font-size: 12px; padding: 7px 10px; border-radius: 8px; background: var(--_surface); border: 1px solid var(--_border); color: var(--_text-secondary); }',
+    '.gtb-tu-status.ok { background: var(--_green-soft); color: var(--_green); border-color: transparent; }',
+    '.gtb-tu-status.bad { background: var(--_red-soft); color: var(--_red); border-color: var(--_red-border); }',
+    '.gtb-tu-status a { color: var(--_accent); font-weight: 600; }',
+    '.gtb-ai-body { flex: 1; min-height: 170px; overflow-y: auto; padding: 15px 16px; display: flex; flex-direction: column; gap: 12px; }',
+    '.gtb-ai-welcome { display: flex; flex-direction: column; gap: 10px; }',
+    '.gtb-ai-welcome p { margin: 0; font-size: 13px; color: var(--_text-secondary); line-height: 1.5; }',
+    '.gtb-starters { display: flex; flex-wrap: wrap; gap: 6px; }',
+    '.gtb-starter {',
+    '  appearance: none; border: 1px solid var(--_border-strong); background: var(--_surface-hover);',
+    '  color: var(--_text); font: inherit; font-size: 12px; padding: 6px 10px; border-radius: 10px;',
+    '  cursor: pointer; text-align: left;',
+    '}',
+    '.gtb-starter:hover { border-color: var(--_accent-border); background: var(--_accent-soft); color: var(--_accent); }',
+    '.gtb-turn-q {',
+    '  align-self: flex-end; max-width: 86%; background: var(--_accent-soft);',
+    '  border: 1px solid var(--_accent-border); border-radius: 13px 13px 4px 13px;',
+    '  padding: 8px 12px; font-size: 13px; font-weight: 550; line-height: 1.45; overflow-wrap: anywhere;',
+    '}',
+    '.gtb-turn-a {',
+    '  background: var(--_surface-hover); border: 1px solid var(--_border);',
+    '  border-radius: 13px 13px 13px 4px; padding: 12px 14px; font-size: 13px;',
+    '  line-height: 1.55; overflow-wrap: anywhere;',
+    '}',
+    '.gtb-turn-a > :first-child { margin-top: 0; }',
+    '.gtb-turn-a > :last-child { margin-bottom: 0; }',
+    '.gtb-turn-a p { margin: 0 0 8px; }',
+    '.gtb-turn-a ul, .gtb-turn-a ol { margin: 0 0 8px; padding-left: 18px; }',
+    '.gtb-turn-a code { font-family: var(--_mono); font-size: 11.5px; background: var(--_surface-muted); padding: 1px 4px; border-radius: 4px; }',
+    '.gtb-turn-a pre { margin: 6px 0; padding: 9px; border-radius: 8px; background: var(--_surface-muted); overflow-x: auto; }',
+    '.gtb-turn-a pre code { background: none; padding: 0; }',
+    '.gtb-turn-a a { color: var(--_accent); font-weight: 600; }',
+    '.gtb-ai-err { padding: 10px 12px; border-radius: 10px; background: var(--_red-soft); border: 1px solid var(--_red-border); color: var(--_red); font-size: 12.5px; display: flex; flex-direction: column; gap: 7px; }',
+    '.gtb-ai-note { padding: 10px 12px; border-radius: 10px; background: var(--_amber-soft); border: 1px solid var(--_amber-border); color: var(--_amber); font-size: 12.5px; line-height: 1.45; }',
+    '.gtb-ai-foot { border-top: 1px solid var(--_border); background: var(--_surface-hover); padding: 11px 16px; display: flex; flex-direction: column; gap: 6px; }',
+    '.gtb-ai-form { display: flex; gap: 8px; }',
+    '.gtb-ai-form input {',
+    '  flex: 1; min-width: 0; font: inherit; font-size: 13px; color: var(--_text);',
+    '  background: var(--_surface); border: 1px solid var(--_border-strong);',
+    '  border-radius: 10px; padding: 8px 11px; outline: none;',
+    '}',
+    '.gtb-ai-form input:focus { border-color: var(--_accent); box-shadow: 0 0 0 3px var(--_accent-soft); }',
+    '.gtb-ai-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--_text-muted); gap: 8px; }',
+    '.gtb-ai-meta a { color: var(--_accent); text-decoration: none; font-weight: 600; }',
+
+    '@media (max-width: 900px) {',
+    '  .gtb-bar { grid-template-columns: minmax(0, 1fr) auto; gap: 10px 12px; padding: 10px 14px; }',
+    '  .gtb-center { grid-column: 1 / -1; order: 3; }',
+    '}',
+    '@media (max-width: 640px) {',
+    '  .gtb-ai-label { display: none; }',
+    '  .gtb-ai-btn { width: 36px; padding: 0; }',
+    '  .gtb-ai-dot { position: absolute; top: 5px; right: 5px; }',
+    '}'
+  ].join('\n');
+
+  function buildTemplateHtml() {
+    return (
+      '<style>' + SHADOW_CSS + '</style>' +
+      '<div class="gtb-bar" part="bar">' +
+        '<div class="gtb-left" part="left">' +
+          '<slot name="left">' +
+            '<a id="gtb-brand-link" class="gtb-brand" href="/apps/grubbery" title="Home">' +
+              '<span class="gtb-brand-ico"><img id="gtb-brand-img" src="/apps/grubbery/icon.svg" alt=""></span>' +
+              '<span class="gtb-brand-text">' +
+                '<span id="gtb-app-name" class="gtb-app-name">Grubbery</span>' +
+                '<span id="gtb-ship-sub" class="gtb-ship-sub"></span>' +
+              '</span>' +
+            '</a>' +
+          '</slot>' +
+        '</div>' +
+        '<div class="gtb-center" part="center"><slot name="center"></slot></div>' +
+        '<div class="gtb-right" part="right">' +
+          '<slot name="right-before"></slot>' +
+          '<div class="gtb-trinity" part="trinity" role="toolbar" aria-label="Ship navigation">' +
+            '<button id="gtb-ai-btn" class="gtb-btn gtb-ai-btn" type="button" part="ai-button" data-trinity="ai" aria-label="Ask Jake" aria-haspopup="dialog" aria-expanded="false" title="Ask Jake (AI Assistant)">' +
+              ICO_SPARKLE +
+              '<span class="gtb-ai-label">Ask Jake</span>' +
+              '<span id="gtb-ai-dot" class="gtb-ai-dot" aria-hidden="true"></span>' +
+            '</button>' +
+            '<button id="gtb-matrix-btn" class="gtb-btn gtb-matrix-btn" type="button" part="matrix-button" data-trinity="matrix" aria-label="Apps and utilities" aria-haspopup="dialog" aria-expanded="false" title="Apps and utilities">' +
+              ICO_MATRIX +
+            '</button>' +
+            '<button id="gtb-profile-btn" class="gtb-btn gtb-profile-btn" type="button" part="profile-button" data-trinity="profile" aria-label="Profile and account" aria-haspopup="dialog" aria-expanded="false" title="Profile and account">' +
+              '<span id="gtb-avatar-wrap" class="gtb-avatar-wrap">~</span>' +
+              '<span id="gtb-profile-pip" class="gtb-pip" aria-hidden="true"></span>' +
+            '</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+
+      /* 3x3 App Matrix Popover */
+      '<div id="gtb-matrix-pop" class="gtb-pop" role="dialog" aria-label="Apps and utilities" part="matrix-popover">' +
+        '<div class="gtb-m-head">' +
+          '<div class="gtb-m-search">' +
+            ICO_SEARCH +
+            '<input id="gtb-matrix-filter" type="text" placeholder="Filter apps & utilities\u2026" autocomplete="off" spellcheck="false" aria-label="Filter apps and utilities">' +
+          '</div>' +
+        '</div>' +
+        '<div id="gtb-matrix-body" class="gtb-m-body"></div>' +
+        '<div class="gtb-m-foot">' +
+          '<a id="gtb-m-home" class="gtb-m-foot-btn" href="/apps/grubbery">' + ICO_HOME + '<span>Home</span></a>' +
+          '<a id="gtb-m-inbox" class="gtb-m-foot-btn" href="/grubbery/inbox">' + ICO_BELL + '<span>Inbox</span><span id="gtb-m-inbox-cnt" class="gtb-pill accent" style="display:none"></span></a>' +
+          '<a id="gtb-m-install" class="gtb-m-foot-btn" href="/apps/grubbery#install">' + ICO_PLUS + '<span>Install</span></a>' +
+        '</div>' +
+      '</div>' +
+
+      /* Profile / Account Popover */
+      '<div id="gtb-profile-pop" class="gtb-pop" role="dialog" aria-label="Profile and account" part="profile-popover">' +
+        '<div class="gtb-p-head">' +
+          '<div id="gtb-p-avatar" class="gtb-p-avatar">~</div>' +
+          '<div class="gtb-p-id">' +
+            '<div id="gtb-p-nick" class="gtb-p-nick">Your ship</div>' +
+            '<button id="gtb-p-ship" class="gtb-p-ship" type="button" title="Copy ship @p"><span id="gtb-p-ship-txt">\u2026</span>' + ICO_COPY + '</button>' +
+          '</div>' +
+          '<a id="gtb-p-edit" class="gtb-p-edit" href="/grubbery/contacts">Edit</a>' +
+        '</div>' +
+        '<div class="gtb-p-list">' +
+          '<a id="gtb-p-keys" class="gtb-p-item" data-action="keys" href="/apps/grubbery/permits">' +
+            '<span class="gtb-p-item-ico">' + ICO_KEY + '</span>' +
+            '<span class="gtb-p-item-body"><span class="gtb-p-item-title">Keys &amp; Permissions</span><span class="gtb-p-item-sub">App access, ship keys &amp; MCP tools</span></span>' +
+            '<span id="gtb-p-asks-badge" class="gtb-pill warn" style="display:none"></span>' +
+          '</a>' +
+          '<div class="gtb-p-sublinks">' +
+            '<a class="gtb-p-chip" href="/apps/grubbery/permits">Permissions</a>' +
+            '<a class="gtb-p-chip" href="/grubbery/tools">MCP Keys</a>' +
+            '<a class="gtb-p-chip" href="/apps/armillary">AI Keys</a>' +
+          '</div>' +
+          '<a id="gtb-p-settings" class="gtb-p-item" data-action="settings" href="/apps/grubbery#settings">' +
+            '<span class="gtb-p-item-ico">' + ICO_GEAR + '</span>' +
+            '<span class="gtb-p-item-body"><span class="gtb-p-item-title">Settings</span><span class="gtb-p-item-sub">Update window, installed apps &amp; layout</span></span>' +
+          '</a>' +
+          '<a id="gtb-p-billing" class="gtb-p-item" data-action="billing" href="/apps/armillary">' +
+            '<span class="gtb-p-item-ico">' + ICO_CARD + '</span>' +
+            '<span class="gtb-p-item-body"><span class="gtb-p-item-title">Billing &amp; Subscriptions</span><span id="gtb-p-billing-sub" class="gtb-p-item-sub">Armillary AI balance &amp; plans</span></span>' +
+            '<span id="gtb-p-bal-badge" class="gtb-pill" style="display:none"></span>' +
+          '</a>' +
+          '<div id="gtb-p-billing-acts" class="gtb-p-sublinks" style="display:none">' +
+            '<button id="gtb-p-topup" class="gtb-p-chip" type="button">Quick top up</button>' +
+            '<a class="gtb-p-chip" href="/apps/armillary">Manage Armillary</a>' +
+          '</div>' +
+          '<div class="gtb-p-sep" role="separator"></div>' +
+          '<a id="gtb-p-inbox" class="gtb-p-item" data-action="inbox" href="/grubbery/inbox">' +
+            '<span class="gtb-p-item-ico">' + ICO_BELL + '</span>' +
+            '<span class="gtb-p-item-body"><span class="gtb-p-item-title">Inbox &amp; Notifications</span><span class="gtb-p-item-sub">Alerts and permission requests</span></span>' +
+            '<span id="gtb-p-inbox-badge" class="gtb-pill accent" style="display:none"></span>' +
+          '</a>' +
+        '</div>' +
+        '<div class="gtb-theme-row" data-action="theme">' +
+          '<span class="gtb-theme-label">Theme</span>' +
+          '<div class="gtb-theme-seg" role="group" aria-label="Color theme">' +
+            '<button id="gtb-theme-light" class="gtb-theme-opt" type="button" data-theme-choice="light" aria-pressed="false">' + ICO_SUN + '<span>Light</span></button>' +
+            '<button id="gtb-theme-dark" class="gtb-theme-opt" type="button" data-theme-choice="dark" aria-pressed="false">' + ICO_MOON + '<span>Dark</span></button>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+
+      /* Standalone Ask Jake Modal */
+      '<div id="gtb-ai-back" class="gtb-modal-back">' +
+        '<div id="gtb-ai-panel" class="gtb-ai-panel" role="dialog" aria-modal="true" aria-labelledby="gtb-ai-title" tabindex="-1">' +
+          '<div class="gtb-ai-head">' +
+            '<div class="gtb-ai-head-l">' +
+              '<span class="gtb-ai-mark">' + ICO_SPARKLE + '</span>' +
+              '<span id="gtb-ai-title" class="gtb-ai-title">Ask Jake</span>' +
+            '</div>' +
+            '<div class="gtb-ai-head-r">' +
+              '<a id="gtb-ai-bal" class="gtb-pill" href="/apps/armillary" target="_blank" rel="noopener" style="display:none"></a>' +
+              '<button id="gtb-ai-topup-btn" class="gtb-hdr-btn" type="button" style="display:none">Top up</button>' +
+              '<button id="gtb-ai-close" class="gtb-hdr-btn" type="button">Close</button>' +
+            '</div>' +
+          '</div>' +
+          '<div id="gtb-ai-topup" class="gtb-ai-topup">' +
+            '<div class="gtb-tu-head">' +
+              '<span class="gtb-tu-title">Quick top up</span>' +
+              '<div class="gtb-theme-seg" role="radiogroup" aria-label="Payment method">' +
+                '<button id="gtb-rail-stripe" class="gtb-theme-opt active" type="button" data-rail="stripe">Card</button>' +
+                '<button id="gtb-rail-btc" class="gtb-theme-opt" type="button" data-rail="btcpay">Bitcoin</button>' +
+              '</div>' +
+            '</div>' +
+            '<div id="gtb-tu-presets" class="gtb-tu-presets"></div>' +
+            '<form id="gtb-tu-form" class="gtb-tu-form">' +
+              '<label class="gtb-tu-amt"><span>$</span><input id="gtb-tu-input" type="text" inputmode="decimal" placeholder="Other amount" autocomplete="off" aria-label="Top up amount in US dollars"></label>' +
+              '<button id="gtb-tu-go" class="gtb-hdr-btn primary" type="submit">Pay</button>' +
+            '</form>' +
+            '<div id="gtb-tu-status" class="gtb-tu-status" style="display:none"></div>' +
+          '</div>' +
+          '<div id="gtb-ai-body" class="gtb-ai-body"></div>' +
+          '<div class="gtb-ai-foot">' +
+            '<form id="gtb-ai-form" class="gtb-ai-form">' +
+              '<input id="gtb-ai-input" type="text" placeholder="Ask Jake anything about your ship\u2026" autocomplete="off" maxlength="2000" aria-label="Ask Jake">' +
+              '<button id="gtb-ai-send" class="gtb-hdr-btn primary" type="submit">Ask</button>' +
+            '</form>' +
+            '<div id="gtb-ai-meta" class="gtb-ai-meta"><span>Powered by Armillary</span><a href="/apps/armillary" target="_blank" rel="noopener">Manage in Armillary</a></div>' +
+          '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function defineElements() {
+    if (typeof global.HTMLElement !== 'function' || !global.customElements) return null;
+
+    var tpl = null;
+    function getTemplate() {
+      if (!tpl && global.document && global.document.createElement) {
+        tpl = global.document.createElement('template');
+        tpl.innerHTML = buildTemplateHtml();
+      }
+      return tpl;
+    }
+
+    class GrubberyTopbar extends global.HTMLElement {
+      static get observedAttributes() {
+        return ['app', 'app-icon', 'home-href', 'active-href', 'mode', 'theme'];
+      }
+
+      constructor() {
+        super();
+        this._openPanel = null; // 'matrix' | 'profile' | 'ai' | null
+        this._matrixFilter = '';
+        this._state = {
+          ship: '',
+          profile: { avatar: '', color: '', nickname: '' },
+          tiles: [],
+          prefs: {},
+          pendingAsks: {},
+          pendingCount: 0,
+          unreadInbox: 0,
+          helperStatus: {
+            ready: false, configured: false, funded: false, free: false,
+            balance_micro: 0, balance_text: '', mode: 'none', vendor: '', model: ''
+          }
+        };
+        this._aiTurns = [];
+        this._aiBusy = false;
+        this._aiSeq = 0;
+        this._aiLastModel = '';
+        this._topupOpen = false;
+        this._topupRail = 'stripe';
+        this._topupBusy = false;
+        this._topupPlans = null;
+        this._topupSeq = 0;
+        this._timers = [];
+        this._themeObs = null;
+        this._copyTimer = null;
+
+        this.attachShadow({ mode: 'open' });
+        var template = getTemplate();
+        if (template && template.content) {
+          this.shadowRoot.appendChild(template.content.cloneNode(true));
+        } else {
+          this.shadowRoot.innerHTML = buildTemplateHtml();
+        }
+        this._bindEvents();
+      }
+
+      connectedCallback() {
+        this._syncAttrs();
+        this._syncThemeFromDoc();
+        this._renderAll();
+
+        var doc = global.document;
+        this._onDocPointerDown = (e) => {
+          if (!this._openPanel || this._openPanel === 'ai') return;
+          var path = typeof e.composedPath === 'function' ? e.composedPath() : null;
+          if (path ? path.indexOf(this) >= 0 : (this.contains && this.contains(e.target))) return;
+          this.closePanels(false);
+        };
+        this._onDocKeyDown = (e) => {
+          if (e.key === 'Escape' && this._openPanel) {
+            e.preventDefault();
+            this.closePanels(true);
+          }
+        };
+        this._onWinResize = () => {
+          if (this._openPanel === 'matrix' || this._openPanel === 'profile') {
+            this._positionPopover(this._openPanel);
+          }
+        };
+        this._onThemeSync = (e) => {
+          var t = (e && e.detail && e.detail.theme) || getStoredTheme();
+          this._applyShadowTheme(t);
+        };
+        if (doc && doc.addEventListener) {
+          doc.addEventListener('pointerdown', this._onDocPointerDown);
+          doc.addEventListener('keydown', this._onDocKeyDown);
+        }
+        if (global.addEventListener) {
+          global.addEventListener('resize', this._onWinResize);
+          global.addEventListener('grubbery-theme-sync', this._onThemeSync);
+        }
+        if (typeof global.MutationObserver === 'function' && doc && doc.documentElement) {
+          this._themeObs = new global.MutationObserver(() => this._syncThemeFromDoc());
+          this._themeObs.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+        }
+
+        if (!this.hasAttribute('no-auto-fetch')) {
+          this.refresh();
+        }
+      }
+
+      disconnectedCallback() {
+        var doc = global.document;
+        if (doc && doc.removeEventListener) {
+          doc.removeEventListener('pointerdown', this._onDocPointerDown);
+          doc.removeEventListener('keydown', this._onDocKeyDown);
+        }
+        if (global.removeEventListener) {
+          global.removeEventListener('resize', this._onWinResize);
+          global.removeEventListener('grubbery-theme-sync', this._onThemeSync);
+        }
+        if (this._themeObs) {
+          this._themeObs.disconnect();
+          this._themeObs = null;
+        }
+        this._clearTimers();
+      }
+
+      attributeChangedCallback(name) {
+        if (name === 'theme') this._syncThemeFromDoc();
+        this._syncAttrs();
+        if (name === 'active-href') this._renderMatrix();
+      }
+
+      $(id) {
+        return this.shadowRoot ? this.shadowRoot.getElementById(id) : null;
+      }
+
+      _clearTimers() {
+        this._topupSeq++;
+        this._topupBusy = false;
+        while (this._timers.length) {
+          var id = this._timers.pop();
+          if (typeof global.clearTimeout === 'function') global.clearTimeout(id);
+          if (typeof global.clearInterval === 'function') global.clearInterval(id);
+        }
+        if (this._copyTimer && typeof global.clearTimeout === 'function') {
+          global.clearTimeout(this._copyTimer);
+          this._copyTimer = null;
+        }
+      }
+
+      _emit(name, detail, cancelable) {
+        if (typeof global.CustomEvent !== 'function') return true;
+        var ev = new global.CustomEvent(name, {
+          bubbles: true,
+          composed: true,
+          cancelable: !!cancelable,
+          detail: detail || {}
+        });
+        return this.dispatchEvent(ev);
+      }
+
+      _syncAttrs() {
+        var homeHref = this.getAttribute('home-href') || '/apps/grubbery';
+        if (!safeUrl(homeHref)) homeHref = '/apps/grubbery';
+        var brandLink = this.$('gtb-brand-link');
+        if (brandLink) brandLink.href = homeHref;
+        var mHome = this.$('gtb-m-home');
+        if (mHome) mHome.href = homeHref;
+        var appName = this.$('gtb-app-name');
+        if (appName) appName.textContent = this.getAttribute('app') || 'Grubbery';
+        var iconUrl = this.getAttribute('app-icon') || '/apps/grubbery/icon.svg';
+        var brandImg = this.$('gtb-brand-img');
+        if (brandImg && safeUrl(iconUrl)) brandImg.src = iconUrl;
+      }
+
+      _syncThemeFromDoc() {
+        var explicit = this.getAttribute('theme');
+        var theme = (explicit === 'dark' || explicit === 'light') ? explicit : getStoredTheme();
+        this._applyShadowTheme(theme);
+      }
+
+      _applyShadowTheme(theme) {
+        var dark = theme === 'dark';
+        if (dark) this.setAttribute('data-theme', 'dark');
+        else this.removeAttribute('data-theme');
+        var lBtn = this.$('gtb-theme-light');
+        var dBtn = this.$('gtb-theme-dark');
+        if (lBtn) {
+          lBtn.classList.toggle('active', !dark);
+          lBtn.setAttribute('aria-pressed', dark ? 'false' : 'true');
+        }
+        if (dBtn) {
+          dBtn.classList.toggle('active', dark);
+          dBtn.setAttribute('aria-pressed', dark ? 'true' : 'false');
+        }
+      }
+
+      setTheme(theme, persist) {
+        var next = applyDocumentTheme(theme, persist !== false);
+        this._applyShadowTheme(next);
+        this._emit('trinity-theme-change', { theme: next }, false);
+        return next;
+      }
+
+      toggleTheme() {
+        var isDark = this.getAttribute('data-theme') === 'dark';
+        return this.setTheme(isDark ? 'light' : 'dark', true);
+      }
+
+      setData(patch) {
+        if (!patch || typeof patch !== 'object') return;
+        if (typeof patch.ship === 'string') this._state.ship = patch.ship;
+        if (patch.profile && typeof patch.profile === 'object') {
+          this._state.profile = Object.assign({}, this._state.profile, patch.profile);
+        }
+        if (Array.isArray(patch.tiles)) this._state.tiles = patch.tiles;
+        if (patch.prefs && typeof patch.prefs === 'object') {
+          this._state.prefs = patch.prefs;
+          if (patch.prefs.theme === 'dark' || patch.prefs.theme === 'light') {
+            this._applyShadowTheme(patch.prefs.theme);
+          }
+        }
+        if (patch.pendingAsks && typeof patch.pendingAsks === 'object') {
+          this._state.pendingAsks = patch.pendingAsks;
+          this._state.pendingCount = Object.keys(patch.pendingAsks).length;
+        }
+        if (typeof patch.pendingCount === 'number') this._state.pendingCount = patch.pendingCount;
+        if (typeof patch.unreadInbox === 'number') this._state.unreadInbox = patch.unreadInbox;
+        if (patch.helperStatus && typeof patch.helperStatus === 'object') {
+          this._state.helperStatus = Object.assign({}, this._state.helperStatus, patch.helperStatus);
+        }
+        this._renderAll();
+      }
+
+      refresh() {
+        if (typeof global.fetch !== 'function') return Promise.resolve();
+        var self = this;
+        var fJson = function(url, fallback) {
+          return global.fetch(url)
+            .then(function(r) { return r && r.ok ? r.json() : fallback; })
+            .catch(function() { return fallback; });
+        };
+        var readContactsSelf = function() {
+          return fJson('/~/scry/contacts/v1/self.json', null).then(function(c) {
+            if (c && typeof c === 'object') return c;
+            return fJson('/~/scry/contacts/self.json', null);
+          });
+        };
+        return Promise.all([
+          fJson('/apps/grubbery/profile.json', null),
+          fJson('/grubbery/contacts/api/facets', null),
+          readContactsSelf(),
+          fJson('/grubbery/tiles/tiles.json', null),
+          fJson('/apps/grubbery/launcher.json', null),
+          fJson('/apps/grubbery/helper/status', null),
+          fJson('/apps/grubbery/asks.json', null),
+          fJson('/apps/grubbery/approved.json', null),
+          fJson('/grubbery/ball/apps/shell/notifications/inbox.inbox?blot=/json', null)
+        ]).then(function(res) {
+          var prof = res[0], facets = res[1], cself = res[2];
+          var tiles = res[3], prefs = res[4], hstat = res[5];
+          var asks = res[6], approved = res[7], inbox = res[8];
+          var patch = {};
+          if (prof && typeof prof.ship === 'string') patch.ship = prof.ship;
+          var pub = (facets && typeof facets === 'object' && facets['/public']) || {};
+          var cs = (cself && typeof cself === 'object') ? cself : {};
+          var avatar = profileField(pub, 'avatar') || profileField(pub, 'image') ||
+            profileField(pub, 'picture') || profileField(cs, 'avatar');
+          var color = profileField(pub, 'color') || profileField(cs, 'color');
+          var nickname = profileField(pub, 'nickname') || profileField(cs, 'nickname');
+          if (facets !== null || cself !== null) {
+            patch.profile = { avatar: avatar, color: color, nickname: nickname };
+          }
+          if (Array.isArray(tiles)) patch.tiles = tiles;
+          if (prefs && typeof prefs === 'object') {
+            patch.prefs = prefs;
+            if (!self.getAttribute('theme') && (prefs.theme === 'dark' || prefs.theme === 'light')) {
+              applyDocumentTheme(prefs.theme, false);
+            }
+          }
+          if (hstat && typeof hstat === 'object') patch.helperStatus = hstat;
+          if (Array.isArray(asks)) {
+            var ps = global.grubberyPermitSummary;
+            var appMap = (approved && typeof approved === 'object') ? approved : {};
+            var pend = {};
+            asks.forEach(function(a) {
+              if (!a || !a.app) return;
+              var isPend = ps && typeof ps.isAskPending === 'function'
+                ? ps.isAskPending(a, appMap[a.app])
+                : !appMap[a.app];
+              if (isPend) pend[a.app] = true;
+            });
+            patch.pendingAsks = pend;
+            patch.pendingCount = Object.keys(pend).length;
+          }
+          if (Array.isArray(inbox)) {
+            patch.unreadInbox = inbox.filter(function(n) { return n && n.mack == null; }).length;
+          }
+          self.setData(patch);
+        }).catch(function() {});
+      }
+
+      _bindEvents() {
+        var self = this;
+        var aiBtn = this.$('gtb-ai-btn');
+        var matBtn = this.$('gtb-matrix-btn');
+        var profBtn = this.$('gtb-profile-btn');
+        if (aiBtn) aiBtn.addEventListener('click', function() { self.openAskJake(''); });
+        if (matBtn) matBtn.addEventListener('click', function() {
+          if (self._openPanel === 'matrix') self.closePanels(false);
+          else self.openPanel('matrix');
+        });
+        if (profBtn) profBtn.addEventListener('click', function() {
+          if (self._openPanel === 'profile') self.closePanels(false);
+          else self.openPanel('profile');
+        });
+
+        var filterInp = this.$('gtb-matrix-filter');
+        if (filterInp) {
+          filterInp.addEventListener('input', function() {
+            self._matrixFilter = filterInp.value || '';
+            self._renderMatrix();
+          });
+        }
+
+        var shipCopy = this.$('gtb-p-ship');
+        if (shipCopy) {
+          shipCopy.addEventListener('click', function() { self._copyShip(); });
+        }
+
+        var wireCancelable = function(id, eventName, detailFn) {
+          var el = self.$(id);
+          if (!el) return;
+          el.addEventListener('click', function(e) {
+            if (e && (e.metaKey || e.ctrlKey || e.shiftKey)) return;
+            var detail = detailFn ? detailFn() : {};
+            var allowed = self._emit(eventName, detail, true);
+            if (!allowed) {
+              e.preventDefault();
+              self.closePanels(false);
+            }
+          });
+        };
+        wireCancelable('gtb-p-edit', 'trinity-profile', function() {
+          return { ship: self._state.ship, profile: self._state.profile };
+        });
+        wireCancelable('gtb-p-settings', 'trinity-settings');
+        wireCancelable('gtb-p-inbox', 'trinity-inbox', function() {
+          return { unread: self._state.unreadInbox, asks: self._state.pendingCount };
+        });
+        wireCancelable('gtb-m-inbox', 'trinity-inbox', function() {
+          return { unread: self._state.unreadInbox, asks: self._state.pendingCount };
+        });
+        wireCancelable('gtb-m-install', 'trinity-install');
+
+        var topupChip = this.$('gtb-p-topup');
+        if (topupChip) {
+          topupChip.addEventListener('click', function() {
+            self.openAskJake('', { openTopup: true });
+          });
+        }
+
+        var lightBtn = this.$('gtb-theme-light');
+        var darkBtn = this.$('gtb-theme-dark');
+        if (lightBtn) lightBtn.addEventListener('click', function() { self.setTheme('light', true); });
+        if (darkBtn) darkBtn.addEventListener('click', function() { self.setTheme('dark', true); });
+
+        /* Standalone Ask Jake modal bindings */
+        var aiBack = this.$('gtb-ai-back');
+        if (aiBack) {
+          aiBack.addEventListener('click', function(e) {
+            if (e.target === aiBack) self.closePanels(true);
+          });
+        }
+        var aiClose = this.$('gtb-ai-close');
+        if (aiClose) aiClose.addEventListener('click', function() { self.closePanels(true); });
+        var aiForm = this.$('gtb-ai-form');
+        if (aiForm) {
+          aiForm.addEventListener('submit', function(e) {
+            e.preventDefault();
+            var inp = self.$('gtb-ai-input');
+            if (!inp || self._aiBusy) return;
+            var q = String(inp.value || '').trim();
+            if (!q) return;
+            inp.value = '';
+            self._askJakeSend(q);
+          });
+        }
+        var aiTopupBtn = this.$('gtb-ai-topup-btn');
+        if (aiTopupBtn) {
+          aiTopupBtn.addEventListener('click', function() { self._toggleTopup(); });
+        }
+        var railStripe = this.$('gtb-rail-stripe');
+        var railBtc = this.$('gtb-rail-btc');
+        if (railStripe) railStripe.addEventListener('click', function() { self._setTopupRail('stripe'); });
+        if (railBtc) railBtc.addEventListener('click', function() { self._setTopupRail('btcpay'); });
+        var tuForm = this.$('gtb-tu-form');
+        if (tuForm) {
+          tuForm.addEventListener('submit', function(e) {
+            e.preventDefault();
+            self._submitTopupCustom();
+          });
+        }
+      }
+
+      _positionPopover(which) {
+        var pop = this.$(which === 'matrix' ? 'gtb-matrix-pop' : 'gtb-profile-pop');
+        var anchor = this.$(which === 'matrix' ? 'gtb-matrix-btn' : 'gtb-profile-btn');
+        if (!pop || !anchor || !anchor.getBoundingClientRect) return;
+        var r = anchor.getBoundingClientRect();
+        var vw = global.innerWidth || 1024;
+        var pad = 10;
+        var top = Math.max(pad, Math.round(r.bottom + 8));
+        var right = Math.max(pad, Math.round(vw - r.right));
+        pop.style.top = top + 'px';
+        pop.style.right = right + 'px';
+        pop.style.left = '';
+      }
+
+      openPanel(which) {
+        if (which !== 'matrix' && which !== 'profile' && which !== 'ai') return;
+        this._openPanel = which;
+        var mPop = this.$('gtb-matrix-pop');
+        var pPop = this.$('gtb-profile-pop');
+        var aBack = this.$('gtb-ai-back');
+        var mBtn = this.$('gtb-matrix-btn');
+        var pBtn = this.$('gtb-profile-btn');
+        var aBtn = this.$('gtb-ai-btn');
+        if (mPop) mPop.classList.toggle('open', which === 'matrix');
+        if (pPop) pPop.classList.toggle('open', which === 'profile');
+        if (aBack) aBack.classList.toggle('open', which === 'ai');
+        if (mBtn) mBtn.setAttribute('aria-expanded', which === 'matrix' ? 'true' : 'false');
+        if (pBtn) pBtn.setAttribute('aria-expanded', which === 'profile' ? 'true' : 'false');
+        if (aBtn) aBtn.setAttribute('aria-expanded', which === 'ai' ? 'true' : 'false');
+
+        if (which === 'matrix') {
+          this._renderMatrix();
+          this._positionPopover('matrix');
+          var f = this.$('gtb-matrix-filter');
+          if (f && f.focus) f.focus();
+        } else if (which === 'profile') {
+          this._renderProfile();
+          this._positionPopover('profile');
+        } else if (which === 'ai') {
+          this._renderAiModal();
+          var inp = this.$('gtb-ai-input');
+          if (inp && !inp.disabled && inp.focus) inp.focus();
+          else {
+            var panel = this.$('gtb-ai-panel');
+            if (panel && panel.focus) panel.focus();
+          }
+        }
+        this._emit('trinity-panel-change', { panel: which }, false);
+      }
+
+      closePanels(restoreFocus) {
+        var prev = this._openPanel;
+        if (!prev) return;
+        this._openPanel = null;
+        if (prev === 'ai') {
+          this._aiSeq++;
+          this._aiBusy = false;
+          this._topupOpen = false;
+        }
+        var mPop = this.$('gtb-matrix-pop');
+        var pPop = this.$('gtb-profile-pop');
+        var aBack = this.$('gtb-ai-back');
+        var mBtn = this.$('gtb-matrix-btn');
+        var pBtn = this.$('gtb-profile-btn');
+        var aBtn = this.$('gtb-ai-btn');
+        if (mPop) mPop.classList.remove('open');
+        if (pPop) pPop.classList.remove('open');
+        if (aBack) aBack.classList.remove('open');
+        if (mBtn) mBtn.setAttribute('aria-expanded', 'false');
+        if (pBtn) pBtn.setAttribute('aria-expanded', 'false');
+        if (aBtn) aBtn.setAttribute('aria-expanded', 'false');
+        if (restoreFocus) {
+          var btn = prev === 'matrix' ? mBtn : (prev === 'profile' ? pBtn : aBtn);
+          if (btn && btn.focus) btn.focus();
+        }
+        this._emit('trinity-panel-change', { panel: null }, false);
+      }
+
+      openAskJake(prompt, opts) {
+        var q = String(prompt || '').trim();
+        var openTopup = !!(opts && opts.openTopup);
+        this.closePanels(false);
+        var allowed = this._emit('trinity-ai-open', {
+          prompt: q,
+          openTopup: openTopup,
+          status: this._state.helperStatus
+        }, true);
+        if (!allowed) return;
+        this.openPanel('ai');
+        if (openTopup || this._aiNeedsTopup()) {
+          this._toggleTopup(true);
+          if (q) {
+            var inp = this.$('gtb-ai-input');
+            if (inp) inp.value = q;
+          }
+          return;
+        }
+        if (q) this._askJakeSend(q);
+      }
+
+      _aiNeedsTopup() {
+        var st = this._state.helperStatus || {};
+        return !!(st.configured && !st.funded && !st.free);
+      }
+
+      _copyShip() {
+        var ship = this._state.ship;
+        if (!ship) return;
+        var txt = this.$('gtb-p-ship-txt');
+        var flash = (msg) => {
+          if (!txt) return;
+          txt.textContent = msg;
+          if (this._copyTimer && typeof global.clearTimeout === 'function') global.clearTimeout(this._copyTimer);
+          if (typeof global.setTimeout === 'function') {
+            this._copyTimer = global.setTimeout(() => {
+              txt.textContent = this._state.ship || '\u2026';
+            }, 1400);
+          }
+        };
+        if (global.navigator && global.navigator.clipboard && global.navigator.clipboard.writeText) {
+          global.navigator.clipboard.writeText(ship).then(
+            function() { flash('Copied ' + ship); },
+            function() { flash('Could not copy'); }
+          );
+        } else {
+          flash('Could not copy');
+        }
+      }
+
+      _renderAll() {
+        this._renderAiTrigger();
+        this._renderAvatarAndBadges();
+        if (this._openPanel === 'matrix') this._renderMatrix();
+        if (this._openPanel === 'profile') this._renderProfile();
+        if (this._openPanel === 'ai') this._renderAiModal();
+      }
+
+      _renderAiTrigger() {
+        var btn = this.$('gtb-ai-btn');
+        if (!btn) return;
+        var st = this._state.helperStatus || {};
+        btn.classList.toggle('is-amber', this._aiNeedsTopup());
+        btn.classList.toggle('is-muted', !st.ready && !this._aiNeedsTopup());
+        btn.title = st.ready
+          ? ('Ask Jake (' + (st.free ? 'Free' : (st.balance_text || 'Ready')) + ')')
+          : (this._aiNeedsTopup() ? 'Ask Jake (Armillary balance empty — top up)' : 'Ask Jake');
+      }
+
+      _fillAvatarBox(el, profile, ship) {
+        if (!el) return;
+        var color = parseProfileHex((profile && profile.color) || '');
+        var init = avatarInitial(profile, ship);
+        el.innerHTML = '';
+        if (color) {
+          el.style.backgroundColor = color;
+          el.style.color = isLightColor(color) ? '#14161c' : '#ffffff';
+        } else {
+          el.style.backgroundColor = '';
+          el.style.color = '';
+        }
+        var avatar = (profile && profile.avatar) || '';
+        if (avatar && safeUrl(avatar) && global.document && global.document.createElement) {
+          var img = global.document.createElement('img');
+          img.referrerPolicy = 'no-referrer';
+          img.src = avatar;
+          img.alt = '';
+          img.onerror = function() {
+            if (this.parentNode !== el) return;
+            this.remove();
+            el.textContent = init;
+          };
+          el.appendChild(img);
+        } else {
+          el.textContent = init;
+        }
+      }
+
+      _renderAvatarAndBadges() {
+        var shipSub = this.$('gtb-ship-sub');
+        if (shipSub) shipSub.textContent = this._state.ship || '';
+        this._fillAvatarBox(this.$('gtb-avatar-wrap'), this._state.profile, this._state.ship);
+
+        var totalAlert = (this._state.unreadInbox || 0) + (this._state.pendingCount || 0);
+        var pip = this.$('gtb-profile-pip');
+        if (pip) {
+          pip.classList.toggle('show', totalAlert > 0);
+          pip.classList.toggle('warn', (this._state.pendingCount || 0) > 0);
+        }
+        var mInboxCnt = this.$('gtb-m-inbox-cnt');
+        if (mInboxCnt) {
+          mInboxCnt.textContent = totalAlert > 99 ? '99+' : String(totalAlert);
+          mInboxCnt.style.display = totalAlert > 0 ? '' : 'none';
+          mInboxCnt.className = 'gtb-pill ' + ((this._state.pendingCount || 0) > 0 ? 'warn' : 'accent');
+        }
+      }
+
+      _renderProfile() {
+        var st = this._state;
+        this._fillAvatarBox(this.$('gtb-p-avatar'), st.profile, st.ship);
+        var nick = this.$('gtb-p-nick');
+        if (nick) nick.textContent = (st.profile && st.profile.nickname) || 'Your ship';
+        var shipTxt = this.$('gtb-p-ship-txt');
+        if (shipTxt) shipTxt.textContent = st.ship || '\u2026';
+
+        var asksBadge = this.$('gtb-p-asks-badge');
+        if (asksBadge) {
+          asksBadge.textContent = st.pendingCount ? (st.pendingCount + ' pending') : '';
+          asksBadge.style.display = st.pendingCount ? '' : 'none';
+        }
+
+        var hs = st.helperStatus || {};
+        var balBadge = this.$('gtb-p-bal-badge');
+        var billSub = this.$('gtb-p-billing-sub');
+        var billActs = this.$('gtb-p-billing-acts');
+        if (balBadge) {
+          var tone = balanceTone(hs);
+          if (hs.configured || hs.balance_text || hs.free) {
+            balBadge.textContent = hs.free ? 'Free' : (hs.balance_text || formatMicroUsd(hs.balance_micro, false));
+            balBadge.className = 'gtb-pill ' + (tone === 'free' ? 'accent' : (tone === 'ok' ? 'ok' : (tone === 'low' ? 'warn' : 'bad')));
+            balBadge.style.display = '';
+          } else {
+            balBadge.style.display = 'none';
+          }
+        }
+        if (billSub) {
+          billSub.textContent = hs.free
+            ? 'Self-hosted Armillary inference'
+            : (hs.vendor ? ('Armillary via ' + hs.vendor) : 'Armillary AI balance & subscriptions');
+        }
+        if (billActs) {
+          billActs.style.display = (hs.configured && !hs.free) ? '' : 'none';
+        }
+
+        var totalInbox = (st.unreadInbox || 0) + (st.pendingCount || 0);
+        var inboxBadge = this.$('gtb-p-inbox-badge');
+        if (inboxBadge) {
+          inboxBadge.textContent = totalInbox > 99 ? '99+' : String(totalInbox);
+          inboxBadge.style.display = totalInbox > 0 ? '' : 'none';
+          inboxBadge.className = 'gtb-pill ' + (st.pendingCount > 0 ? 'warn' : 'accent');
+        }
+      }
+
+      _renderMatrix() {
+        var body = this.$('gtb-matrix-body');
+        if (!body || !global.document || !global.document.createElement) return;
+        body.innerHTML = '';
+
+        var activeHref = this.getAttribute('active-href') ||
+          ((global.location && global.location.pathname) || '');
+        var groups = partitionMatrixTiles(this._state.tiles, this._state.prefs, this._matrixFilter);
+        var pend = this._state.pendingAsks || {};
+
+        var renderSection = (label, list) => {
+          if (!list.length) return;
+          var sec = global.document.createElement('div');
+          var head = global.document.createElement('div');
+          head.className = 'gtb-m-sec-title';
+          head.textContent = label + ' (' + list.length + ')';
+          sec.appendChild(head);
+
+          var grid = global.document.createElement('div');
+          grid.className = 'gtb-m-grid';
+          list.forEach((t) => {
+            var hasHref = !!(t.href && safeUrl(t.href));
+            var cell = global.document.createElement(hasHref ? 'a' : 'div');
+            cell.className = 'gtb-m-cell' +
+              (isActiveTile(t, activeHref) ? ' is-active' : '') +
+              (hasHref ? '' : ' is-disabled');
+            cell.dataset.tile = t.name || '';
+            cell.title = t.info ? ((t.title || t.name) + ' — ' + t.info) : (t.title || t.name || '');
+            if (hasHref) {
+              cell.href = t.href;
+              if (/^https?:/i.test(t.href)) {
+                cell.target = '_blank';
+                cell.rel = 'noopener';
+              }
+            }
+
+            var ico = global.document.createElement('span');
+            ico.className = 'gtb-m-ico' + (isLightColor(t.color) ? ' light-bg' : '');
+            ico.style.backgroundColor = t.color || '#333333';
+            var initial = ((t.title || t.name || '?').trim().charAt(0) || '?').toUpperCase();
+            ico.textContent = initial;
+            if (t.image && safeUrl(t.image)) {
+              var img = global.document.createElement('img');
+              img.src = t.image;
+              img.alt = '';
+              img.onerror = function() { this.style.display = 'none'; };
+              ico.appendChild(img);
+            }
+            cell.appendChild(ico);
+
+            if (t.root && pend[t.root]) {
+              var dot = global.document.createElement('span');
+              dot.className = 'gtb-m-warn';
+              dot.title = 'Needs permission approval';
+              cell.appendChild(dot);
+            }
+
+            var lbl = global.document.createElement('span');
+            lbl.className = 'gtb-m-label';
+            lbl.textContent = t.title || t.name || '';
+            cell.appendChild(lbl);
+            grid.appendChild(cell);
+          });
+          sec.appendChild(grid);
+          body.appendChild(sec);
+        };
+
+        renderSection('Apps', groups.apps);
+        renderSection('Utilities', groups.utilities);
+
+        if (!groups.apps.length && !groups.utilities.length) {
+          var emp = global.document.createElement('div');
+          emp.className = 'gtb-m-empty';
+          emp.textContent = this._matrixFilter.trim()
+            ? ('No apps or utilities matching "' + this._matrixFilter.trim() + '"')
+            : 'No apps loaded yet.';
+          body.appendChild(emp);
+        }
+      }
+
+      /* Standalone Ask Jake Modal (used in Lattice, Calendar, Permits, etc.) */
+      _renderAiModal() {
+        var st = this._state.helperStatus || {};
+        var bal = this.$('gtb-ai-bal');
+        var tuBtn = this.$('gtb-ai-topup-btn');
+        var tuBox = this.$('gtb-ai-topup');
+        var canTopup = !!(st.configured && !st.free);
+        if (!canTopup) this._topupOpen = false;
+        if (bal) {
+          if (st.configured || st.balance_text || st.free) {
+            var tone = balanceTone(st);
+            bal.textContent = st.free ? 'Armillary \u00b7 Free' : ('Armillary \u00b7 ' + (st.balance_text || formatMicroUsd(st.balance_micro, false)));
+            bal.className = 'gtb-pill ' + (tone === 'free' ? 'accent' : (tone === 'ok' ? 'ok' : (tone === 'low' ? 'warn' : 'bad')));
+            bal.style.display = '';
+          } else {
+            bal.style.display = 'none';
+          }
+        }
+        if (tuBtn) tuBtn.style.display = canTopup ? '' : 'none';
+        if (tuBox) tuBox.classList.toggle('open', canTopup && this._topupOpen);
+
+        var body = this.$('gtb-ai-body');
+        if (body && global.document && global.document.createElement) {
+          body.innerHTML = '';
+          if (!this._aiTurns.length && !this._aiBusy) {
+            if (this._aiNeedsTopup()) {
+              var note = global.document.createElement('div');
+              note.className = 'gtb-ai-note';
+              note.textContent = 'Your Armillary balance is ' + (st.balance_text || '$0.00') + '. Top up above to chat with Jake.';
+              body.appendChild(note);
+            } else if (!st.configured) {
+              var unc = global.document.createElement('div');
+              unc.className = 'gtb-ai-note';
+              unc.textContent = 'Armillary is not configured on this ship yet. Open Armillary to connect a vendor or model provider.';
+              body.appendChild(unc);
+            } else {
+              var wel = global.document.createElement('div');
+              wel.className = 'gtb-ai-welcome';
+              var wp = global.document.createElement('p');
+              wp.textContent = 'Ask Jake about your ship, apps, permissions, usergroups, or settings.';
+              wel.appendChild(wp);
+              var chips = global.document.createElement('div');
+              chips.className = 'gtb-starters';
+              STARTER_PROMPTS.forEach((promptText) => {
+                var b = global.document.createElement('button');
+                b.type = 'button';
+                b.className = 'gtb-starter';
+                b.textContent = promptText;
+                b.addEventListener('click', () => this._askJakeSend(promptText));
+                chips.appendChild(b);
+              });
+              wel.appendChild(chips);
+              body.appendChild(wel);
+            }
+          }
+          this._aiTurns.forEach((t) => {
+            var d = global.document.createElement('div');
+            if (t.role === 'user') {
+              d.className = 'gtb-turn-q';
+              d.textContent = t.content;
+            } else if (t.error) {
+              d.className = 'gtb-ai-err';
+              d.textContent = t.content;
+              if (t.emptyBalance) {
+                var tb = global.document.createElement('button');
+                tb.type = 'button';
+                tb.className = 'gtb-hdr-btn primary';
+                tb.textContent = 'Top up now';
+                tb.addEventListener('click', () => this._toggleTopup(true));
+                d.appendChild(tb);
+              }
+            } else {
+              d.className = 'gtb-turn-a';
+              d.innerHTML = renderMarkdown(t.content);
+            }
+            body.appendChild(d);
+          });
+          if (this._aiBusy) {
+            var ld = global.document.createElement('div');
+            ld.className = 'gtb-turn-a';
+            ld.textContent = st.model ? ('Asking ' + st.model + '\u2026') : 'Thinking\u2026';
+            body.appendChild(ld);
+          }
+          body.scrollTop = body.scrollHeight;
+        }
+
+        var inp = this.$('gtb-ai-input');
+        var send = this.$('gtb-ai-send');
+        var disabled = this._aiBusy || !st.ready;
+        if (inp) inp.disabled = disabled;
+        if (send) send.disabled = disabled;
+
+        var meta = this.$('gtb-ai-meta');
+        if (meta) {
+          var mod = this._aiLastModel || st.model || '';
+          meta.innerHTML = '<span>' + escHtml(mod ? ('Model: ' + mod) : 'Powered by Armillary') +
+            '</span><a href="/apps/armillary" target="_blank" rel="noopener">Manage in Armillary</a>';
+        }
+      }
+
+      _askJakeSend(question) {
+        if (this._aiBusy || !this._state.helperStatus.ready) return;
+        if (typeof global.fetch !== 'function') return;
+        var prior = buildPriorHistory(this._aiTurns);
+        var userTurn = { role: 'user', content: question };
+        this._aiTurns.push(userTurn);
+        this._aiBusy = true;
+        var seq = ++this._aiSeq;
+        this._renderAiModal();
+
+        global.fetch('/apps/grubbery/helper/ask', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: question, history: prior })
+        })
+          .then((r) => r.json().catch(function() { return {}; }).then(function(d) {
+            return { ok: r.ok, statusCode: r.status, data: d || {} };
+          }))
+          .then((res) => {
+            if (seq !== this._aiSeq) return;
+            this._aiBusy = false;
+            if (res.data.status) {
+              this._state.helperStatus = Object.assign({}, this._state.helperStatus, res.data.status);
+              this._renderAiTrigger();
+            }
+            if (res.ok && res.data.answer) {
+              if (res.data.model) this._aiLastModel = res.data.model;
+              this._aiTurns.push({ role: 'assistant', content: res.data.answer });
+            } else {
+              userTurn.failed = true;
+              this._aiTurns.push({
+                role: 'assistant',
+                content: res.data.error || ('Ask Jake failed (' + res.statusCode + ').'),
+                error: true,
+                emptyBalance: res.statusCode === 402
+              });
+            }
+            this._renderAiModal();
+          })
+          .catch(() => {
+            if (seq !== this._aiSeq) return;
+            this._aiBusy = false;
+            userTurn.failed = true;
+            this._aiTurns.push({
+              role: 'assistant',
+              content: 'Could not reach your ship to answer that question.',
+              error: true
+            });
+            this._renderAiModal();
+          });
+      }
+
+      _toggleTopup(forceOpen) {
+        var st = this._state.helperStatus || {};
+        if (!st.configured || st.free) return;
+        this._topupOpen = forceOpen === true ? true : !this._topupOpen;
+        this._renderAiModal();
+        if (!this._topupOpen) return;
+        this._renderTopupPresets();
+        if (this._topupPlans === null && typeof global.fetch === 'function') {
+          this._topupPlans = [];
+          global.fetch('/apps/armillary/api/plans')
+            .then(function(r) { return r && r.ok ? r.json() : []; })
+            .then((list) => {
+              this._topupPlans = Array.isArray(list) ? list : [];
+              if (this._topupOpen) this._renderTopupPresets();
+            })
+            .catch(function() {});
+        }
+      }
+
+      _setTopupRail(rail) {
+        this._topupRail = rail === 'btcpay' ? 'btcpay' : 'stripe';
+        var rs = this.$('gtb-rail-stripe');
+        var rb = this.$('gtb-rail-btc');
+        if (rs) rs.classList.toggle('active', this._topupRail === 'stripe');
+        if (rb) rb.classList.toggle('active', this._topupRail === 'btcpay');
+      }
+
+      _setTopupStatus(text, tone, html) {
+        var el = this.$('gtb-tu-status');
+        if (!el) return;
+        if (!text && !html) {
+          el.style.display = 'none';
+          el.textContent = '';
+          return;
+        }
+        el.style.display = '';
+        el.className = 'gtb-tu-status' + (tone ? (' ' + tone) : '');
+        if (html) el.innerHTML = html;
+        else el.textContent = text;
+      }
+
+      _renderTopupPresets() {
+        var box = this.$('gtb-tu-presets');
+        if (!box || !global.document || !global.document.createElement) return;
+        box.innerHTML = '';
+        extractTopupPlans(this._topupPlans).forEach((p) => {
+          var b = global.document.createElement('button');
+          b.type = 'button';
+          b.className = 'gtb-tu-preset';
+          b.disabled = this._topupBusy;
+          var priceTxt = formatMicroUsd(p.price, false);
+          b.textContent = (p.name || priceTxt) + ' \u00b7 ' + priceTxt;
+          b.addEventListener('click', () => this._startTopup({ rail: this._topupRail, plan: p.id }, priceTxt));
+          box.appendChild(b);
+        });
+        TOPUP_PRESETS.forEach((micro) => {
+          var lbl = formatMicroUsd(micro, false);
+          var b = global.document.createElement('button');
+          b.type = 'button';
+          b.className = 'gtb-tu-preset';
+          b.disabled = this._topupBusy;
+          b.textContent = lbl;
+          b.addEventListener('click', () => this._startTopup({ rail: this._topupRail, amount: micro }, lbl));
+          box.appendChild(b);
+        });
+      }
+
+      _submitTopupCustom() {
+        if (this._topupBusy) return;
+        var inp = this.$('gtb-tu-input');
+        if (!inp) return;
+        var micro = parseDollarsToMicro(inp.value);
+        if (!micro) {
+          this._setTopupStatus('Enter a dollar amount above zero.', 'bad');
+          return;
+        }
+        inp.value = '';
+        this._startTopup({ rail: this._topupRail, amount: micro }, formatMicroUsd(micro, false));
+      }
+
+      _startTopup(body, amountLabel) {
+        if (this._topupBusy || typeof global.fetch !== 'function') return;
+        var seq = ++this._topupSeq;
+        this._topupBusy = true;
+        this._renderTopupPresets();
+        var tab = null;
+        try {
+          if (typeof global.open === 'function') {
+            tab = global.open('', '_blank');
+            if (tab) { tab.opener = null; tab.document.title = 'Armillary Checkout'; }
+          }
+        } catch (e) { tab = null; }
+        this._setTopupStatus('Placing ' + amountLabel + ' top-up order\u2026');
+        var fail = (msg) => {
+          if (seq !== this._topupSeq) return;
+          this._topupBusy = false;
+          this._renderTopupPresets();
+          this._setTopupStatus(msg || 'Could not start checkout.', 'bad');
+        };
+        global.fetch('/apps/armillary/api/checkout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(Object.assign({}, body, { wait: false }))
+        })
+          .then((r) => r.json().catch(function() { return {}; }).then(function(d) {
+            if (!r.ok) throw new Error((d && d.error && d.error.message) || ('Checkout failed (' + r.status + ')'));
+            return d;
+          }))
+          .then((started) => {
+            if (seq !== this._topupSeq) return;
+            var nonce = started && started.nonce;
+            if (!nonce) throw new Error('Armillary did not return a checkout order.');
+            var polls = 0;
+            var t0 = Date.now();
+            var poll = () => {
+              if (seq !== this._topupSeq) return;
+              polls++;
+              global.fetch('/apps/armillary/api/checkout/' + encodeURIComponent(nonce) + (polls % 2 ? '' : '?nudge=1'))
+                .then((r) => r.json().catch(function() { return {}; }))
+                .then((p) => {
+                  if (seq !== this._topupSeq) return;
+                  if (p && p.phase === 'answered') {
+                    var payUrl = webUrl(p.url);
+                    if (!payUrl || p.status === 'refused' || p.status === 'unavailable') {
+                      fail('Vendor refused checkout: ' + (p.note || p.status || 'unavailable'));
+                      return;
+                    }
+                    this._topupBusy = false;
+                    this._renderTopupPresets();
+                    if (tab) {
+                      tab.location.replace(payUrl);
+                      this._setTopupStatus('Checkout opened in a new tab.');
+                    } else {
+                      this._setTopupStatus('', '', 'Checkout ready: <a href="' + escHtml(payUrl) + '" target="_blank" rel="noopener">open checkout</a>');
+                    }
+                    return;
+                  }
+                  if (Date.now() - t0 > 90000) {
+                    fail('Timed out waiting for checkout. Open Armillary under Checkouts.');
+                    return;
+                  }
+                  var tid = global.setTimeout(poll, 1500);
+                  this._timers.push(tid);
+                })
+                .catch((err) => fail(err && err.message));
+            };
+            poll();
+          })
+          .catch((err) => fail(err && err.message));
+      }
+    }
+
+    class GrubberyTrinity extends GrubberyTopbar {
+      connectedCallback() {
+        if (!this.hasAttribute('mode')) this.setAttribute('mode', 'controls');
+        super.connectedCallback();
+      }
+    }
+
+    if (!global.customElements.get('grubbery-topbar')) {
+      global.customElements.define('grubbery-topbar', GrubberyTopbar);
+    }
+    if (!global.customElements.get('grubbery-trinity')) {
+      global.customElements.define('grubbery-trinity', GrubberyTrinity);
+    }
+    return { GrubberyTopbar: GrubberyTopbar, GrubberyTrinity: GrubberyTrinity };
+  }
+
+  var classes = defineElements();
+
+  return {
+    UTILITY_KINDS: UTILITY_KINDS,
+    STARTER_PROMPTS: STARTER_PROMPTS,
+    escHtml: escHtml,
+    safeUrl: safeUrl,
+    webUrl: webUrl,
+    isLightColor: isLightColor,
+    parseProfileHex: parseProfileHex,
+    profileField: profileField,
+    avatarInitial: avatarInitial,
+    formatMicroUsd: formatMicroUsd,
+    balanceTone: balanceTone,
+    parseDollarsToMicro: parseDollarsToMicro,
+    extractTopupPlans: extractTopupPlans,
+    buildPriorHistory: buildPriorHistory,
+    renderMarkdown: renderMarkdown,
+    isUtilityTile: isUtilityTile,
+    partitionMatrixTiles: partitionMatrixTiles,
+    normalizePath: normalizePath,
+    isActiveTile: isActiveTile,
+    resolveDailyActions: resolveDailyActions,
+    getStoredTheme: getStoredTheme,
+    applyDocumentTheme: applyDocumentTheme,
+    GrubberyTopbar: classes ? classes.GrubberyTopbar : null,
+    GrubberyTrinity: classes ? classes.GrubberyTrinity : null
+  };
+});

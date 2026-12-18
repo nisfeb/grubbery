@@ -63,6 +63,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       bell.classList.toggle('has-asks', hasAsks);
     }
     if (typeof renderBento === 'function') renderBento();
+    if (typeof syncTrinityBar === 'function') syncTrinityBar();
   }
 
   function bellAgo(ms) {
@@ -959,6 +960,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       else document.documentElement.removeAttribute('data-theme');
     }
     try { localStorage.setItem('grubbery-theme', dark ? 'dark' : 'light'); } catch (e) {}
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      try { window.dispatchEvent(new CustomEvent('grubbery-theme-sync', { detail: { theme: dark ? 'dark' : 'light' } })); } catch (e) {}
+    }
   }
   function toggleTheme() {
     var isDark = typeof document !== 'undefined' && document.documentElement &&
@@ -1166,7 +1170,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       empty.className = 'cmd-res-empty';
       empty.setAttribute('role', 'status');
       empty.textContent = (q === '?' && (ready || needsTopup))
-        ? 'Type a question to ask Ship Helper\u2026'
+        ? 'Type a question to ask Jake\u2026'
         : ('No matching apps or utilities for \u201c' + q + '\u201d');
       box.appendChild(empty);
       if (inp) inp.removeAttribute('aria-activedescendant');
@@ -1300,15 +1304,15 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var eye = document.createElement('span');
       eye.className = 'cmd-res-eyebrow';
       eye.textContent = hItem.mode === 'ask'
-        ? 'Ship Helper'
-        : ('Ship Helper \u00b7 Armillary ' + (helperStatus.balance_text || '$0.00'));
+        ? 'Ask Jake'
+        : ('Ask Jake \u00b7 Armillary ' + (helperStatus.balance_text || '$0.00'));
       hBody.appendChild(eye);
 
       var hTtl = document.createElement('span');
       hTtl.className = 'cmd-res-title';
       hTtl.textContent = hItem.mode === 'ask'
         ? ('Ask about \u201c' + hItem.query + '\u201d')
-        : 'Top up Armillary to ask Ship Helper';
+        : 'Top up Armillary to ask Jake';
       hBody.appendChild(hTtl);
 
       var hSub = document.createElement('span');
@@ -1680,6 +1684,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             updateHelperBalanceUI();
             if (cmdQuery) renderCmdResults();
             if (helperModalOpen()) renderHelperBody();
+            if (typeof renderDailyActions === 'function') renderDailyActions();
+            if (typeof syncTrinityBar === 'function') syncTrinityBar();
           }
           var row = (acct && acct.checkouts && acct.checkouts[nonce]) || {};
           var age = Date.now() - started;
@@ -1855,7 +1861,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var q = helperUtil.stripQuestionPrefix(cmdQuery);
       if (ready && q) {
         askBtn.textContent = 'Ask';
-        askBtn.title = 'Ask Ship Helper (Shift+Enter)';
+        askBtn.title = 'Ask Jake (Shift+Enter)';
         askBtn.style.display = '';
       } else if (needsTopup && q) {
         askBtn.textContent = 'Top up';
@@ -1913,6 +1919,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     syncCmdBarHelperUI();
     updateHelperBalanceUI();
     if (cmdQuery) renderCmdResults();
+    if (typeof renderDailyActions === 'function') renderDailyActions();
+    if (typeof syncTrinityBar === 'function') syncTrinityBar();
   }
 
   function loadHelperStatus() {
@@ -1937,6 +1945,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           syncCmdBarHelperUI();
           updateHelperBalanceUI();
           if (cmdQuery) renderCmdResults();
+          if (typeof renderDailyActions === 'function') renderDailyActions();
+          if (typeof syncTrinityBar === 'function') syncTrinityBar();
         }
       })
       .catch(function() {});
@@ -1968,12 +1978,43 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         body.appendChild(ans);
       }
     });
-    if (!helperTurns.length && !helperBusy && helperNeedsTopup()) {
-      var note = document.createElement('div');
-      note.className = 'helper-empty-note';
-      note.textContent = 'Your Armillary balance is ' + (helperStatus.balance_text || '$0.00') +
-        '. Top up above to ask Ship Helper questions.';
-      body.appendChild(note);
+    if (!helperTurns.length && !helperBusy) {
+      if (helperNeedsTopup()) {
+        var note = document.createElement('div');
+        note.className = 'helper-empty-note';
+        note.textContent = 'Your Armillary balance is ' + (helperStatus.balance_text || '$0.00') +
+          '. Top up above to chat with Jake.';
+        body.appendChild(note);
+      } else if (!helperStatus.configured) {
+        var uncfg = document.createElement('div');
+        uncfg.className = 'helper-empty-note';
+        uncfg.textContent = 'Armillary is not configured on this ship yet. Open Armillary to connect a vendor or model provider.';
+        body.appendChild(uncfg);
+      } else {
+        var wel = document.createElement('div');
+        wel.className = 'helper-welcome';
+        var wp = document.createElement('p');
+        wp.textContent = 'Ask Jake anything about your ship, apps, permissions, usergroups, or settings.';
+        wel.appendChild(wp);
+        var starters = (window.grubberyTrinity && window.grubberyTrinity.STARTER_PROMPTS) || [
+          'What apps need permissions right now?',
+          'How do I share an app or page with usergroups?',
+          'How does Armillary billing work?',
+          'What utilities are installed on this ship?'
+        ];
+        var chipRow = document.createElement('div');
+        chipRow.className = 'helper-starters';
+        starters.forEach(function(promptText) {
+          var sb = document.createElement('button');
+          sb.type = 'button';
+          sb.className = 'helper-starter';
+          sb.textContent = promptText;
+          sb.onclick = function() { askHelper(promptText); };
+          chipRow.appendChild(sb);
+        });
+        wel.appendChild(chipRow);
+        body.appendChild(wel);
+      }
     }
     if (helperBusy) {
       var ld = document.createElement('div');
@@ -2013,6 +2054,22 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     updateHelperBalanceUI();
     focusHelperModal(false);
     askHelper(q);
+  }
+
+  function openAskJake(question) {
+    var q = helperUtil.stripQuestionPrefix(question || '');
+    if (q) { openHelper(q); return; }
+    if (helperBusy) return;
+    if (helperNeedsTopup()) { openHelperTopup(''); return; }
+    helperTurns = [];
+    helperLastModel = '';
+    var back = document.getElementById('helper-backdrop');
+    if (back) back.classList.add('open');
+    updateHelperBalanceUI();
+    renderHelperBody();
+    var fInp = document.getElementById('helper-followup');
+    if (fInp && !fInp.disabled && fInp.focus) fInp.focus();
+    else focusHelperModal(false);
   }
 
   function openHelperTopup(pendingQuestion) {
@@ -2240,10 +2297,17 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (v && typeof v === 'object' && typeof v.value === 'string') return v.value.trim();
     return '';
   }
+  var currentShipProfile = { avatar: '', color: '', nickname: '' };
   function renderShipAvatar(profile) {
+    profile = profile || {};
+    currentShipProfile = {
+      avatar: profile.avatar || '',
+      color: profile.color || '',
+      nickname: profile.nickname || ''
+    };
+    if (typeof syncTrinityBar === 'function') syncTrinityBar();
     var box = document.getElementById('ship-avatar');
     if (!box) return;
-    profile = profile || {};
     var avatar = profile.avatar || '';
     var color = parseProfileHex(profile.color || '');
     var label = (profile.nickname || profShip || '').replace(/^~/, '').trim();
@@ -2326,6 +2390,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           if (ch) fb.textContent = ch.toUpperCase();
         }
         renderBento();
+        if (typeof syncTrinityBar === 'function') syncTrinityBar();
       })
       .catch(function() {});
     loadShipAvatar();
@@ -3233,8 +3298,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       paintSuites();
       updateHiddenBtn(allTiles.filter(function(t) { return t.hidden; }).length);
       paintUtilitiesDock();
+      renderDailyActions();
       renderBento();
       renderCmdResults();
+      syncTrinityBar();
       return;
     }
     var visible = allTiles.filter(function(t) { return !t.hidden; });
@@ -3261,8 +3328,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     updateHiddenBtn(hidden.length);
     paintUtilitiesDock();
+    renderDailyActions();
     renderBento();
     renderCmdResults();
+    syncTrinityBar();
   }
 
   // drag-and-drop reordering on the tile grid: desktop HTML5 drag events,
@@ -4193,6 +4262,319 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
   };
 
+  // -- Trinity top bar sync, Daily Actions launchpad, Quick Call dialer --
+  var DAILY_ICO_AI = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/></svg>';
+  var DAILY_ICO_CHAT = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+  var DAILY_ICO_PHONE = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>';
+
+  function syncTrinityBar() {
+    var tb = document.getElementById('trinity-bar');
+    if (!tb || typeof tb.setData !== 'function') return;
+    var unreadInbox = bellNotes.filter(function(x) { return !x.ask && x.mack == null; }).length;
+    var pendingCount = Object.keys(needsGrant || {}).length;
+    var bellAsks = bellNotes.filter(function(x) { return !!x.ask; }).length;
+    if (bellAsks > pendingCount) pendingCount = bellAsks;
+    tb.setData({
+      ship: profShip || meShip || '',
+      profile: currentShipProfile,
+      tiles: allTiles,
+      prefs: prefs,
+      pendingAsks: needsGrant,
+      pendingCount: pendingCount,
+      unreadInbox: unreadInbox,
+      helperStatus: helperStatus
+    });
+  }
+
+  function wireTrinityBar() {
+    var tb = document.getElementById('trinity-bar');
+    if (!tb || !tb.addEventListener) return;
+    tb.addEventListener('trinity-ai-open', function(e) {
+      e.preventDefault();
+      var d = (e && e.detail) || {};
+      if (d.openTopup) openHelperTopup(d.prompt || '');
+      else openAskJake(d.prompt || '');
+    });
+    tb.addEventListener('trinity-settings', function(e) {
+      e.preventDefault();
+      openSettings();
+    });
+    tb.addEventListener('trinity-profile', function(e) {
+      e.preventDefault();
+      openMe();
+    });
+    tb.addEventListener('trinity-inbox', function(e) {
+      e.preventDefault();
+      openBell();
+    });
+    tb.addEventListener('trinity-install', function(e) {
+      e.preventDefault();
+      openAdd('ships');
+    });
+    tb.addEventListener('trinity-theme-change', function(e) {
+      var t = e && e.detail && e.detail.theme;
+      if (t === 'dark' || t === 'light') {
+        prefs.theme = t;
+      }
+    });
+  }
+
+  function resolveHomeDailyActions() {
+    if (typeof window !== 'undefined' && window.grubberyTrinity && typeof window.grubberyTrinity.resolveDailyActions === 'function') {
+      return window.grubberyTrinity.resolveDailyActions(allTiles, helperStatus);
+    }
+    var hs = helperStatus || {};
+    return {
+      ai: {
+        id: 'ask-jake',
+        label: 'Ask Jake',
+        subtitle: hs.ready ? 'AI chat powered by Armillary' : (helperNeedsTopup() ? 'Add Armillary credit to chat' : 'Connect Armillary to start chatting'),
+        badge: hs.ready ? (hs.free ? 'Free' : (hs.balance_text || 'Ready')) : (helperNeedsTopup() ? 'Top up' : 'AI'),
+        tone: hs.ready ? (hs.free ? 'accent' : 'green') : (helperNeedsTopup() ? 'amber' : 'muted'),
+        ready: !!hs.ready,
+        needsTopup: helperNeedsTopup()
+      },
+      chat: {
+        id: 'chat',
+        label: 'Groundwire Chat',
+        subtitle: 'Contacts & direct messages',
+        href: '/grubbery/contacts',
+        image: '',
+        color: '#176b46',
+        installed: false
+      },
+      dialer: {
+        id: 'dialer',
+        label: 'Quick Call',
+        subtitle: 'Dial a @p or contact',
+        href: '',
+        image: '',
+        color: '#2563eb',
+        installed: false
+      }
+    };
+  }
+
+  function buildDailyCard(opts) {
+    var isLink = !!(opts.href && safeUrl(opts.href));
+    var el = document.createElement(isLink ? 'a' : 'button');
+    el.className = 'daily-card' + (opts.extraClass ? (' ' + opts.extraClass) : '');
+    el.dataset.daily = opts.id;
+    if (isLink) {
+      el.href = opts.href;
+      el.target = '_blank';
+      el.rel = 'noopener';
+    } else {
+      el.type = 'button';
+      if (opts.onClick) el.onclick = opts.onClick;
+    }
+
+    var top = document.createElement('div');
+    top.className = 'daily-card-top';
+    var ico = document.createElement('span');
+    ico.className = 'daily-ico' + (opts.icoClass ? (' ' + opts.icoClass) : '');
+    if (opts.color && !opts.icoClass) ico.style.backgroundColor = opts.color;
+    if (opts.image && safeUrl(opts.image)) {
+      var img = document.createElement('img');
+      img.src = opts.image;
+      img.alt = '';
+      img.onerror = function() {
+        this.remove();
+        ico.innerHTML = opts.svg || '';
+      };
+      ico.appendChild(img);
+    } else {
+      ico.innerHTML = opts.svg || '';
+    }
+    top.appendChild(ico);
+
+    if (opts.badge) {
+      var bdg = document.createElement('span');
+      bdg.className = 'daily-badge' + (opts.tone ? (' ' + opts.tone) : '');
+      bdg.textContent = opts.badge;
+      top.appendChild(bdg);
+    }
+    el.appendChild(top);
+
+    var body = document.createElement('div');
+    body.className = 'daily-body';
+    var ttl = document.createElement('div');
+    ttl.className = 'daily-title';
+    ttl.textContent = opts.label || '';
+    body.appendChild(ttl);
+    if (opts.subtitle) {
+      var sub = document.createElement('div');
+      sub.className = 'daily-sub';
+      sub.textContent = opts.subtitle;
+      body.appendChild(sub);
+    }
+    el.appendChild(body);
+    return el;
+  }
+
+  function renderDailyActions() {
+    var sec = document.getElementById('daily-actions');
+    if (!sec) return;
+    if (showingHidden) {
+      sec.classList.add('is-hidden');
+      return;
+    }
+    sec.classList.remove('is-hidden');
+    sec.innerHTML = '';
+    var acts = resolveHomeDailyActions();
+
+    sec.appendChild(buildDailyCard({
+      id: 'ai',
+      extraClass: 'is-ai',
+      svg: DAILY_ICO_AI,
+      label: acts.ai.label,
+      subtitle: acts.ai.subtitle,
+      badge: acts.ai.badge,
+      tone: acts.ai.tone,
+      onClick: function() { openAskJake(''); }
+    }));
+
+    sec.appendChild(buildDailyCard({
+      id: 'chat',
+      icoClass: 'is-chat',
+      svg: DAILY_ICO_CHAT,
+      image: acts.chat.image,
+      color: acts.chat.color,
+      label: acts.chat.label,
+      subtitle: acts.chat.subtitle,
+      badge: acts.chat.installed ? 'Chat' : 'People',
+      tone: acts.chat.installed ? 'green' : '',
+      href: acts.chat.href
+    }));
+
+    sec.appendChild(buildDailyCard({
+      id: 'dialer',
+      icoClass: 'is-dialer',
+      svg: DAILY_ICO_PHONE,
+      image: acts.dialer.image,
+      color: acts.dialer.color,
+      label: acts.dialer.label,
+      subtitle: acts.dialer.subtitle,
+      badge: 'Call',
+      href: acts.dialer.installed ? acts.dialer.href : '',
+      onClick: acts.dialer.installed ? null : function() { openQuickDialer(); }
+    }));
+  }
+
+  var dialerContacts = [];
+  function renderDialerContacts(filter) {
+    var box = document.getElementById('dialer-contacts');
+    if (!box) return;
+    box.innerHTML = '';
+    var q = String(filter || '').trim().toLowerCase().replace(/^~/, '');
+    var matches = dialerContacts.filter(function(c) {
+      if (!q) return true;
+      return c.ship.replace(/^~/, '').toLowerCase().indexOf(q) >= 0 ||
+        (c.nick && c.nick.toLowerCase().indexOf(q) >= 0);
+    }).slice(0, 8);
+    if (!matches.length) {
+      var emp = document.createElement('div');
+      emp.className = 'dialer-empty';
+      emp.textContent = q ? 'No matching contacts. Press Call to dial this @p directly.' : 'No saved contacts yet. Enter any ~ship above.';
+      box.appendChild(emp);
+      return;
+    }
+    matches.forEach(function(c) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'dialer-row';
+      var nm = document.createElement('span');
+      nm.className = 'dialer-row-name';
+      nm.textContent = c.nick || c.ship;
+      var sp = document.createElement('span');
+      sp.className = 'dialer-row-ship';
+      sp.textContent = c.ship;
+      btn.appendChild(nm);
+      btn.appendChild(sp);
+      btn.onclick = function() { startQuickCall(c.ship, c.nick); };
+      box.appendChild(btn);
+    });
+  }
+  function startQuickCall(rawShip, nick) {
+    var s = String(rawShip || '').trim();
+    if (!s) return;
+    if (s.charAt(0) !== '~') s = '~' + s;
+    var st = document.getElementById('dialer-status');
+    var label = nick ? (nick + ' (' + s + ')') : s;
+    var uri = 'urb://' + s;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(s).catch(function() {});
+    }
+    if (st) {
+      st.style.display = '';
+      st.textContent = 'Ready to call ' + label + '. Ship handle copied (' + uri + '). Open Talon or Contacts to place the call.';
+    }
+  }
+  function submitQuickDial(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    var inp = document.getElementById('dialer-input');
+    if (!inp) return;
+    var v = inp.value.trim();
+    if (!v) return;
+    startQuickCall(v, '');
+  }
+  function openQuickDialer() {
+    var back = document.getElementById('dialer-backdrop');
+    if (!back) return;
+    back.classList.add('open');
+    var st = document.getElementById('dialer-status');
+    if (st) { st.style.display = 'none'; st.textContent = ''; }
+    var inp = document.getElementById('dialer-input');
+    if (inp) {
+      inp.value = '';
+      inp.oninput = function() { renderDialerContacts(inp.value); };
+      if (inp.focus) inp.focus();
+    }
+    fetch('/grubbery/contacts/api/overlays')
+      .then(function(r) { return r.ok ? r.json() : {}; })
+      .then(function(data) {
+        data = data || {};
+        dialerContacts = Object.keys(data).map(function(ship) {
+          var f = data[ship] || {};
+          var nick = (f.nickname && f.nickname.s) || f.nickname || '';
+          if (typeof nick !== 'string') nick = '';
+          return { ship: ship, nick: nick };
+        }).sort(function(a, b) {
+          return (a.nick || a.ship).localeCompare(b.nick || b.ship);
+        });
+        renderDialerContacts(inp ? inp.value : '');
+      })
+      .catch(function() {
+        dialerContacts = [];
+        renderDialerContacts('');
+      });
+  }
+  function closeDialer(e) {
+    if (e.target === document.getElementById('dialer-backdrop')) closeDialerNow();
+  }
+  function closeDialerNow() {
+    var back = document.getElementById('dialer-backdrop');
+    if (back) back.classList.remove('open');
+  }
+
+  function handleInitialHash() {
+    if (typeof location === 'undefined' || !location || !location.hash) return;
+    var h = String(location.hash).toLowerCase();
+    if (h === '#settings') openSettings();
+    else if (h === '#install') openAdd('ships');
+    else if (h === '#profile') openMe();
+    else if (h === '#inbox') openBell();
+    else if (h === '#ask') openAskJake('');
+    else if (h === '#dialer') openQuickDialer();
+    else return;
+    if (typeof history !== 'undefined' && history && history.replaceState) {
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+    }
+  }
+
+  wireTrinityBar();
+  renderDailyActions();
+  handleInitialHash();
   loadTiles();
   loadHeaderMeta();
   loadHelperStatus();
@@ -4298,6 +4680,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       dismissCmdDropdown();
     });
     document.addEventListener('keydown', function(e) {
+      var dialBack = document.getElementById('dialer-backdrop');
+      if (dialBack && dialBack.classList.contains('open')) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeDialerNow();
+        }
+        return;
+      }
       if (helperModalOpen()) {
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -4305,7 +4695,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         }
         return;
       }
-      var tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+      var realTarget = (typeof e.composedPath === 'function' && e.composedPath()[0]) || e.target;
+      var tag = (realTarget && realTarget.tagName) ? realTarget.tagName.toLowerCase() : '';
       var inField = tag === 'input' || tag === 'textarea' || tag === 'select';
       if (((e.metaKey || e.ctrlKey) && e.key && e.key.toLowerCase() === 'k') || (e.key === '/' && !inField)) {
         e.preventDefault();

@@ -19,6 +19,8 @@
 /<  app-js         shell/ui/app.js
 /<  permit-summary-js  shell/ui/permit-summary.js
 /<  push-js        shell/ui/push.js
+/<  trinity-bar-js   shell/ui/trinity-bar.js
+/<  trinity-bar-css  shell/ui/trinity-bar.css
 /<  app-css        shell/ui/style.css
 /<  permits-html   shell/ui/permits.html
 /<  home-html      shell/ui/home.html
@@ -100,6 +102,8 @@
           [%over %& [/ui %'app.js'] [[/ %mime] app-js]]
           [%over %& [/ui %'permit-summary.js'] [[/ %mime] permit-summary-js]]
           [%over %& [/ui %'push.js'] [[/ %mime] push-js]]
+          [%over %& [/ui %'trinity-bar.js'] [[/ %mime] trinity-bar-js]]
+          [%over %& [/ui %'trinity-bar.css'] [[/ %mime] trinity-bar-css]]
           [%over %& [/ui %'style.css'] [[/ %mime] app-css]]
           [%over %& [/ui %'permits.html'] [[/ %mime] permits-html]]
           [%fall %| /ui/peers empty-dir:loader]
@@ -1009,16 +1013,22 @@
           =/  =mime  !<(mime (need-vase:tarball sang.u.icon-file))
           ;<  ~  bind:m  (send-simple:http-res:io eyre-id (mime-response:http-utils mime))
           (pure:m ~)
-        ::  static assets: the shell's javascript and stylesheet. push.js is
-        ::  served from here and referenced absolutely by every shell page,
-        ::  because a device's subscription is per origin, not per page
+        ::  static assets: the shell's javascript and stylesheet. push.js and
+        ::  trinity-bar.{js,css} are served from here and referenced
+        ::  absolutely by every shell page and in-ship app (Lattice, Calendar,
+        ::  etc.) so navigation chrome and push state share one origin copy.
         ?:  ?|  ?=([%'app.js' ~] suffix)
                 ?=([%'permit-summary.js' ~] suffix)
                 ?=([%'push.js' ~] suffix)
+                ?=([%'trinity-bar.js' ~] suffix)
+                ?=([%'trinity-bar.css' ~] suffix)
                 ?=([%'style.css' ~] suffix)
             ==
           =/  fname=@ta  ?>(?=([@ ~] suffix) i.suffix)
-          =/  ctype=@t   ?:(?=([%'style.css' ~] suffix) 'text/css' 'text/javascript')
+          =/  ctype=@t
+            ?:  |(?=([%'style.css' ~] suffix) ?=([%'trinity-bar.css' ~] suffix))
+              'text/css'
+            'text/javascript'
           ;<  fv=view:nexus  bind:m
             (peek:io (nex-road:io rail [%& /ui fname]) `[/ %mime])
           ?.  ?=([%file *] fv)
@@ -5198,7 +5208,8 @@
         'groundwire'  'gw-base'     'node'        'bitcoin'
         'docket'      'garden'      'docs'        'silo'
         'forge'       'github'      'tools'       'explorer'
-        'mcp'
+        'mcp'         'hawk'        'webterm'     'terminal'
+        'obelisk'
     ==
   |=(n=@t [n s+'utility'])
 ::  +read-tile-kinds: the user's section preference — which launcher

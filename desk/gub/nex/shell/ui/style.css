@@ -547,6 +547,111 @@
   #bento-section { flex: none; }
   .bento-section-head { flex: none; }
 
+  /* ── Prominent Home Daily Actions Launchpad ── */
+  #daily-actions:empty, #daily-actions.is-hidden { display: none; }
+  .daily-actions {
+    flex: none;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    max-width: 720px;
+    width: 100%;
+  }
+  .daily-card {
+    appearance: none;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 15px 16px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    text-decoration: none;
+    text-align: left;
+    font: inherit;
+    cursor: pointer;
+    box-shadow: var(--shadow-card);
+    min-width: 0;
+    transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+  }
+  .daily-card:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-hover);
+    border-color: var(--border-strong);
+  }
+  .daily-card:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .daily-card.is-ai {
+    background: linear-gradient(155deg, var(--surface) 45%, var(--accent-soft) 100%);
+    border-color: var(--accent-border);
+  }
+  .daily-card.is-ai:hover { border-color: var(--accent); }
+  .daily-card-top {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .daily-ico {
+    width: 44px;
+    height: 44px;
+    border-radius: 13px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    overflow: hidden;
+    background: var(--accent);
+    color: var(--on-accent);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+  }
+  .daily-ico img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .daily-ico.is-chat { background: var(--green); color: #ffffff; }
+  .daily-ico.is-dialer { background: #2563eb; color: #ffffff; }
+  .daily-badge {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 650;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--surface-muted);
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  .daily-badge.green { background: var(--green-soft); color: var(--green); border-color: transparent; }
+  .daily-badge.accent { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+  .daily-badge.amber { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
+  .daily-body {
+    width: 100%;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .daily-title {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .daily-sub {
+    font-size: 12px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   /* ── Live Bento Today Section ── */
   #bento-section:empty, #bento-section.is-hidden { display: none; }
   .bento-section-head {
@@ -1354,8 +1459,8 @@
   .util-pill-menu:hover,
   .util-pill.menu-open .util-pill-menu { background: rgba(255, 255, 255, 0.14); color: var(--util-text); }
 
-  /* ── Modals, Settings, Bell, You, Install, Helper & Dialogs ── */
-  #bell-backdrop, #profile-backdrop, #me-backdrop, #get-backdrop, #helper-backdrop {
+  /* ── Modals, Settings, Bell, You, Install, Helper, Dialer & Dialogs ── */
+  #bell-backdrop, #profile-backdrop, #me-backdrop, #get-backdrop, #helper-backdrop, #dialer-backdrop {
     display: none;
     position: fixed;
     inset: 0;
@@ -1366,7 +1471,93 @@
     justify-content: center;
     padding: 16px;
   }
-  #bell-backdrop.open, #profile-backdrop.open, #me-backdrop.open, #get-backdrop.open, #helper-backdrop.open { display: flex; }
+  #bell-backdrop.open, #profile-backdrop.open, #me-backdrop.open, #get-backdrop.open, #helper-backdrop.open, #dialer-backdrop.open { display: flex; }
+  #dialer-panel {
+    width: min(420px, calc(100vw - 28px));
+    max-height: 80vh;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 16px;
+    box-shadow: 0 20px 52px rgba(0,0,0,0.3);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  #dialer-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  #dialer-head > span { font-size: 15px; font-weight: 700; color: var(--text); }
+  #dialer-body { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+  #dialer-form { display: flex; gap: 8px; }
+  #dialer-input {
+    flex: 1;
+    min-width: 0;
+    font: inherit;
+    font-size: 13.5px;
+    color: var(--text);
+    background: var(--surface-hover);
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    padding: 8px 11px;
+    outline: none;
+  }
+  #dialer-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .dialer-status {
+    font-size: 12.5px;
+    padding: 8px 11px;
+    border-radius: 9px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--text);
+    line-height: 1.45;
+  }
+  .dialer-contacts { display: flex; flex-direction: column; gap: 5px; }
+  .dialer-row {
+    appearance: none;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-hover);
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .dialer-row:hover { background: var(--surface-muted); border-color: var(--border-strong); }
+  .dialer-row-name { font-size: 13px; font-weight: 600; color: var(--text); }
+  .dialer-row-ship { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-muted); }
+  .dialer-empty { font-size: 12.5px; color: var(--text-muted); text-align: center; padding: 12px 4px; }
+  .helper-welcome { display: flex; flex-direction: column; gap: 10px; }
+  .helper-welcome p { margin: 0; font-size: 13.5px; color: var(--text-secondary); line-height: 1.5; }
+  .helper-starters { display: flex; flex-wrap: wrap; gap: 7px; }
+  .helper-starter {
+    appearance: none;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-hover);
+    color: var(--text);
+    font: inherit;
+    font-size: 12.5px;
+    padding: 7px 11px;
+    border-radius: 10px;
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
+  }
+  .helper-starter:hover {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+  }
   #bell-panel {
     width: min(520px, calc(100vw - 28px));
     max-height: 82vh;
@@ -2118,6 +2309,13 @@
     #app { padding: 14px 14px 28px; gap: 16px; }
     #header { margin: -14px -14px 0; padding: 14px 14px 12px; }
     #home-main { gap: 16px; }
+    .daily-actions { gap: 8px; max-width: none; }
+    .daily-card { padding: 12px 11px; gap: 8px; align-items: center; text-align: center; }
+    .daily-card-top { justify-content: center; }
+    .daily-badge { display: none; }
+    .daily-ico { width: 40px; height: 40px; border-radius: 11px; }
+    .daily-title { font-size: 13px; }
+    .daily-sub { display: none; }
     .bento-grid { gap: 10px; }
     .bento-card.col-4, .bento-card.col-5, .bento-card.col-6, .bento-card.col-7 { grid-column: span 12; }
     #tiles { grid-template-columns: 1fr; gap: 10px; }

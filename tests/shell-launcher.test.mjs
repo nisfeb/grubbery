@@ -387,7 +387,8 @@ test('Bento Today surface, Utilities dock, command filter, and mobile breakpoint
   assert.match(homeHtml, /id="bento-grid"/);
   assert.match(homeHtml, /id="cmd-input"/);
   assert.match(homeHtml, /id="utilities-dock"/);
-  assert.match(homeHtml, /id="theme-btn"/);
+  assert.match(homeHtml, /id="daily-actions"/);
+  assert.match(homeHtml, /<grubbery-trinity\b[^>]*id="trinity-bar"/);
   assert.match(styleCss, /@media\s*\(max-width:\s*900px\)/);
   assert.match(styleCss, /@media\s*\(max-width:\s*640px\)/);
   assert.match(styleCss, /@media\s*\(max-width:\s*420px\)/);

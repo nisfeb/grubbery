@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <link rel="icon" type="image/svg+xml" href="/apps/grubbery/icon.svg">
+  <link rel="stylesheet" href="/apps/grubbery/trinity-bar.css">
   <link rel="stylesheet" href="/grubbery/tiles/style.css">
   <script>(function(){try{var t=localStorage.getItem('grubbery-theme');if(t==='dark')document.documentElement.setAttribute('data-theme','dark');}catch(e){}})();</script>
 </head>
@@ -22,27 +23,13 @@
       <div class="cmd-bar" id="cmd-bar">
         <svg class="cmd-icon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
         <input id="cmd-input" type="text" placeholder="Jump to app or utility…" autocomplete="off" spellcheck="false" maxlength="2000" role="combobox" aria-autocomplete="list" aria-controls="cmd-results" aria-expanded="false" aria-label="Filter apps and utilities">
-        <button id="cmd-ask" class="cmd-ask" type="button" onclick="askFromCmdBar()" style="display:none" title="Ask Ship Helper (Shift+Enter)">Ask</button>
+        <button id="cmd-ask" class="cmd-ask" type="button" onclick="askFromCmdBar()" style="display:none" title="Ask Jake (Shift+Enter)">Ask</button>
         <button id="cmd-clear" class="cmd-clear" type="button" onclick="clearCmdSearch()" style="display:none" aria-label="Clear filter">&times;</button>
         <span class="kbd" aria-hidden="true">&#8984;K</span>
         <div id="cmd-results" class="cmd-results" role="listbox" aria-label="Search results" style="display:none"></div>
       </div>
       <div class="top-actions">
-        <a id="bell" class="icon-pill" href="#" onclick="openBell(event)" title="Notifications">
-          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-bell"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
-          <span class="act-label">Inbox</span>
-          <span id="bell-count" style="display:none"></span>
-        </a>
-        <button id="add-btn" class="icon-btn icon-pill" onclick="openAdd('ships')" title="Install apps">
-          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-plus"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-          <span class="act-label">Install</span>
-        </button>
-        <button id="theme-btn" class="icon-btn icon-pill sq" type="button" onclick="toggleTheme()" title="Toggle light or dark theme" aria-label="Toggle theme">
-          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
-        </button>
-        <button id="settings-btn" class="icon-btn icon-pill sq" onclick="openSettings()" title="Settings">
-          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-settings"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
-        </button>
+        <grubbery-trinity id="trinity-bar" active-href="/apps/grubbery" no-auto-fetch></grubbery-trinity>
       </div>
     </header>
     <div id="profile-backdrop" onclick="closeProfile(event)">
@@ -200,7 +187,7 @@
             <span class="helper-mark" aria-hidden="true">
               <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon></svg>
             </span>
-            <span id="helper-title">Ship Helper</span>
+            <span id="helper-title">Ask Jake</span>
           </div>
           <div class="helper-head-right">
             <a id="helper-balance" class="helper-balance" href="/apps/armillary" target="_blank" rel="noopener" style="display:none" title="Open Armillary"></a>
@@ -229,7 +216,7 @@
         <div id="helper-body"></div>
         <div id="helper-foot">
           <form id="helper-form" onsubmit="submitHelperFollowup(event)">
-            <input id="helper-followup" type="text" placeholder="Ask a follow-up question…" autocomplete="off" spellcheck="true" maxlength="2000" aria-label="Ask a follow-up question">
+            <input id="helper-followup" type="text" placeholder="Ask Jake anything about your ship…" autocomplete="off" spellcheck="true" maxlength="2000" aria-label="Ask Jake">
             <button id="helper-send" class="hdr-btn primary" type="submit">Ask</button>
           </form>
           <div id="helper-meta" class="helper-meta"></div>
@@ -255,7 +242,24 @@
         </div>
       </div>
     </div>
+    <div id="dialer-backdrop" onclick="closeDialer(event)">
+      <div id="dialer-panel" role="dialog" aria-modal="true" aria-labelledby="dialer-title" tabindex="-1">
+        <div id="dialer-head">
+          <span id="dialer-title">Quick Call</span>
+          <button class="hdr-btn" type="button" onclick="closeDialerNow()">close</button>
+        </div>
+        <div id="dialer-body">
+          <form id="dialer-form" onsubmit="submitQuickDial(event)">
+            <input id="dialer-input" type="text" placeholder="Enter ~ship or search contacts…" autocomplete="off" spellcheck="false" aria-label="Ship or contact to call">
+            <button class="hdr-btn primary" type="submit">Call</button>
+          </form>
+          <div id="dialer-status" class="dialer-status" style="display:none"></div>
+          <div id="dialer-contacts" class="dialer-contacts"></div>
+        </div>
+      </div>
+    </div>
     <main id="home-main">
+      <section id="daily-actions" class="daily-actions" aria-label="Daily actions"></section>
       <section id="bento-section" aria-label="Today on your ship">
         <div class="bento-section-head">
           <span class="eyebrow">Today</span>
@@ -297,6 +301,7 @@
   </div>
   <script src="/apps/grubbery/permit-summary.js"></script>
   <script src="/apps/grubbery/push.js"></script>
+  <script src="/apps/grubbery/trinity-bar.js"></script>
   <script src="/grubbery/tiles/app.js"></script>
 </body>
 </html>
