@@ -70,12 +70,13 @@
 /&  helper-prompt  shell/helper-prompt.md
 /&  tool-bundle    /lib/tool-bundle/
 /&  tools-icon     shell/ui/tools/icon.svg
-/&  trunk-icon     shell/ui/trunk/icon.svg
 /&  tools-html     shell/ui/tools/index.html
 /&  tools-js       shell/ui/tools/app.js
 /&  tools-css      shell/ui/tools/style.css
 ::  the explorer panes for a tools nexus and one of its tools
 /&  tools-panes-js  shell/ui/tools/panes.js
+::  curated launcher icon for classic %trunk docket desk
+/&  trunk-icon     shell/ui/trunk/icon.svg
 /&  tg-js          /lib/ui/tab-group.js
 /&  md-js          /lib/ui/modal-dialog.js
 =<  ^-  nexus:nexus

@@ -1068,6 +1068,9 @@
     margin-left: 4px;
     vertical-align: 1px;
   }
+  /* Kept in the DOM for details/tests, hidden on compact launchpad tiles
+     (full title + about text is shown on hover and via the menu's View
+     details modal on touch). Suite cards re-enable it for app counts. */
   .tile-desc {
     display: none;
     font-size: 11.5px;
@@ -2133,7 +2136,7 @@
   }
 
   @media (hover: none), (max-width: 720px) {
-    .tile-menu-btn, .util-pill-menu { opacity: 1; }
+    .tile-menu-btn, .suite-card .tile-edit, .util-pill-menu { opacity: 1; }
     .tile:not(.is-pinned) .tile-pin-btn { display: none; }
     .tile.is-pinned .tile-pin-btn { opacity: 1; }
   }
@@ -2154,11 +2157,11 @@
     #home-main { gap: 16px; }
     .bento-grid { gap: 10px; }
     .bento-card.col-4, .bento-card.col-5, .bento-card.col-6, .bento-card.col-7 { grid-column: span 12; }
-    #tiles { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px; }
+    #tiles { grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 10px; }
     .tile { padding: 18px 10px 12px; gap: 8px; min-height: 118px; border-radius: var(--radius-md); }
     #loading-tile { height: 118px; border-radius: var(--radius-md); }
-    .tile-icon { width: 48px; height: 48px; border-radius: 13px; }
-    .tile-initial { font-size: 19px; }
+    .tile-icon { width: 46px; height: 46px; border-radius: 12px; }
+    .tile-initial { font-size: 18px; }
     .tile-title { font-size: 12.5px; }
     .tile-actions { top: 5px; left: 5px; right: 5px; }
     .tile-edit, .tile-pin-btn { width: 22px; height: 22px; border-radius: 6px; }

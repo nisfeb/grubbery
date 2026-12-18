@@ -146,8 +146,10 @@
   |=  [dk=desk * * z=zest:clay *]
   ?:(=(%live z) ~ `dk)
 ::  +docket-icon-override: curated Grubbery-style tile icon and color
-::  for classic docket desks whose upstream icon predates the cohesive
-::  Grubbery launcher icon system.
+::  for classic Clay docket desks (applied only in +docket-tile, matched
+::  by desk slug) whose upstream icon predates the cohesive Grubbery
+::  launcher icon system. Native Grubbery desks and user-pinned links
+::  always keep their own declared tile.json and icon.svg.
 ::
 ++  docket-icon-override
   |=  dk=@ta

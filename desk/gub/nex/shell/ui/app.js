@@ -914,6 +914,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       e.stopPropagation();
       openTileMenu(d, btn, t.name, { x: e.clientX, y: e.clientY });
     });
+    var tip = (t.title && t.info)
+      ? (t.title + ' \u00b7 ' + t.info)
+      : (t.info || t.title || t.name || '');
     if (t.href && safeUrl(t.href)) {
       var a = document.createElement('a');
       a.className = 'tile-link';
@@ -922,7 +925,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       a.target = '_blank';
       a.rel = 'noopener';
       a.setAttribute('aria-label', t.title || t.name || '');
-      if (t.info) a.title = t.info;
+      if (tip) a.title = tip;
       a.onclick = function(e) {
         if (Date.now() < suppressClickUntil) {
           e.preventDefault();
@@ -930,8 +933,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         }
       };
       d.appendChild(a);
-    } else if (t.info) {
-      d.title = t.info;
+    } else if (tip) {
+      d.title = tip;
     }
     return d;
   }

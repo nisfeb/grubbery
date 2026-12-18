@@ -1266,20 +1266,38 @@ test('Trunk icon matches cohesive 64x64 Grubbery app icon style and wires throug
   const tilesHoon = fs.readFileSync(path.join(ROOT, 'desk/gub/lib/shell/tiles.hoon'), 'utf8');
 
   assert.match(trunkSvg, /^<svg\b[^>]*viewBox="0 0 64 64"/);
-  assert.match(trunkSvg, /<linearGradient\s+id="bg"/);
+  assert.match(trunkSvg, /<linearGradient\s+id="trunk-bg"/);
   assert.match(trunkSvg, /stop-color="#0f766e"/);
   assert.match(trunkSvg, /stop-color="#0b4f4a"/);
-  assert.match(trunkSvg, /<rect width="64" height="64" fill="url\(#bg\)"\/>/);
+  assert.match(trunkSvg, /<rect width="64" height="64" fill="url\(#trunk-bg\)"\/>/);
   assert.doesNotMatch(trunkSvg, /<rect[^>]*rx=/, 'full-bleed squircle source must not double-round corners');
+  assert.doesNotMatch(trunkSvg, /<script|foreignObject|\bon[a-z]+=/i, 'SVG must remain static and inert');
   assert.match(trunkSvg, /fill="#ffffff" fill-opacity="0\.16"/);
   assert.match(trunkSvg, /stroke="#f4f6fb"/);
   assert.match(trunkSvg, /<\/svg>\s*$/);
 
   assert.match(shellHoon, /\/&\s+trunk-icon\s+shell\/ui\/trunk\/icon\.svg/);
-  assert.match(shellHoon, /\[%over %& \[\/ui\/trunk %'icon\.svg'\] \[\[\/ %mime\] trunk-icon\]\]/);
+  assert.match(shellHoon, /\[%fall %\| \/ui\/trunk empty-dir:loader\][\s\S]*?\[%over %& \[\/ui\/trunk %'icon\.svg'\] \[\[\/ %mime\] trunk-icon\]\]/);
   assert.match(shellHoon, /\(docket-icon-override:tile-cat dk\)/);
+  assert.match(shellHoon, /\?:\s+\?=\(\[%apps \*\] segs\)\s+segs/, 'icon route resolves /apps/... paths to mount root');
   assert.match(tilesHoon, /\+\+\s+docket-icon-override[\s\S]*?'#0f766e'[\s\S]*?'\/grubbery\/tiles\/icon\/apps\/shell\/ui\/trunk'/);
 });
+
+function extractMediaBlock(css, query) {
+  const esc = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const m = new RegExp(esc + '\\s*\\{').exec(css);
+  if (!m) return '';
+  const open = m.index + m[0].length - 1;
+  let depth = 0;
+  for (let i = open; i < css.length; i++) {
+    if (css[i] === '{') depth++;
+    else if (css[i] === '}') {
+      depth--;
+      if (depth === 0) return css.slice(open + 1, i);
+    }
+  }
+  return '';
+}
 
 test('home dashboard app tiles use clean launchpad icon proportions and tooltip/badge placement', () => {
   // Desktop and mobile grids use compact auto-fill launchpad tracks, never wide oblong bars
@@ -1289,8 +1307,18 @@ test('home dashboard app tiles use clean launchpad icon proportions and tooltip/
   assert.match(styleCss, /\.tile-actions\s*\{[^}]*position:\s*absolute;/);
   assert.match(styleCss, /\.tile-pin-btn\s*\{\s*margin-right:\s*auto;\s*\}/);
   assert.match(styleCss, /\.suite-strip \.suite-card\s*\{[^}]*flex-direction:\s*row;/);
-  assert.match(styleCss, /@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?#tiles\s*\{\s*grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(104px,\s*1fr\)\)/);
-  assert.doesNotMatch(styleCss, /@media\s*\(max-width:\s*1024px\)\s*\{[^}]*#tiles\s*\{/);
+
+  const mq1024 = extractMediaBlock(styleCss, '@media (max-width: 1024px)');
+  assert.ok(mq1024.length > 0, '1024px breakpoint should exist');
+  assert.doesNotMatch(mq1024, /#tiles\b/, '1024px breakpoint must not revert #tiles to wide 2-column bars');
+
+  const mqTouch = extractMediaBlock(styleCss, '@media (hover: none), (max-width: 720px)');
+  assert.match(mqTouch, /\.suite-card \.tile-edit/, 'touch breakpoint should reveal suite-card view button');
+  assert.match(mqTouch, /\.tile:not\(\.is-pinned\) \.tile-pin-btn\s*\{\s*display:\s*none;\s*\}/);
+
+  const mq640 = extractMediaBlock(styleCss, '@media (max-width: 640px)');
+  assert.match(mq640, /#tiles\s*\{\s*grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(112px,\s*1fr\)\)/);
+  assert.match(mq640, /\.tile-icon\s*\{\s*width:\s*46px;\s*height:\s*46px;/);
 
   const { sandbox } = makeDom();
   vm.runInContext(`
@@ -1318,10 +1346,22 @@ test('home dashboard app tiles use clean launchpad icon proportions and tooltip/
     'widget badge chip should render cleanly inside .tile-label');
   assert.ok(!acts.children.some((c) => c.classList.contains('tile-chip')),
     '.tile-actions should only carry corner buttons so they stay clear of the centered icon');
-  assert.equal(link.title, 'Situations, tasks, and working memory');
+  assert.equal(link.title, 'Orrery \u00b7 Situations, tasks, and working memory');
   assert.equal(link.getAttribute('aria-label'), 'Orrery');
 
-  // Suspended tile suppresses stale widget badge and shows Suspended pill instead
+  // Empty info falls back to full title for tooltip so ellipsised names stay readable on hover
+  const noInfoTile = vm.runInContext(`
+    buildTile({
+      name: 'longapp',
+      title: 'Very Long Application Name',
+      kind: 'app',
+      href: '/apps/longapp'
+    })
+  `, sandbox);
+  const noInfoLink = noInfoTile.children.find((c) => c.classList.contains('tile-link'));
+  assert.equal(noInfoLink.title, 'Very Long Application Name');
+
+  // Suspended tile without href suppresses stale widget badge, shows Suspended pill, and sets container title
   const pausedTile = vm.runInContext(`
     buildTile({
       name: 'paused',
@@ -1334,5 +1374,5 @@ test('home dashboard app tiles use clean launchpad icon proportions and tooltip/
   const pausedLbl = pausedTile.children.find((c) => c.classList.contains('tile-label'));
   assert.ok(!pausedLbl.children.some((c) => c.classList.contains('tile-chip')));
   assert.ok(pausedLbl.children.some((c) => c.classList.contains('tile-suspended')));
-  assert.equal(pausedTile.title, 'Paused description');
+  assert.equal(pausedTile.title, 'Paused App \u00b7 Paused description');
 });
