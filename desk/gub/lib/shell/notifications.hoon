@@ -28,7 +28,7 @@
   |-
   ;<  [=from:fiber:nexus =sage:tarball]  bind:m  take-poke-from:io
   =/  jon=json  (fall (mole |.(!<(json q.sage))) *json)
-  ?.  ?=(%o -.jon)  $
+  ?.  ?=([%o *] jon)  $
   =/  act=@t  (gs jon 'action')
   ::  from is a bend relative to this grub; resolve to the sender's
   ::  absolute rail
@@ -130,7 +130,7 @@
 ++  gs
   |=  [jon=json k=@t]
   ^-  @t
-  ?.  ?=(%o -.jon)  ''
+  ?.  ?=([%o *] jon)  ''
   =/  v=(unit json)  (~(get by p.jon) k)
   ?.  ?=([~ %s *] v)  ''
   p.u.v
@@ -139,7 +139,7 @@
 ++  gb
   |=  [jon=json k=@t]
   ^-  ?
-  ?.  ?=(%o -.jon)  %.n
+  ?.  ?=([%o *] jon)  %.n
   =/  v=(unit json)  (~(get by p.jon) k)
   ?:  ?=([~ %b *] v)  p.u.v
   ?:  ?=([~ %s *] v)  =('true' p.u.v)
@@ -160,7 +160,7 @@
   %-  pure:m
   ?.  ?=([%file *] view)  ~
   =/  j=json  (fall (mole |.(!<(json (need-vase:tarball sang.view)))) *json)
-  ?.(?=(%o -.j) ~ p.j)
+  ?.(?=([%o *] j) ~ p.j)
 ::
 ++  write-registry
   |=  reg=(map @t json)
@@ -179,7 +179,7 @@
   ?~  entries
     ?~(best ~ `name.u.best)
   =/  [key=@t val=json]  i.entries
-  ?.  ?=(%s -.val)  $(entries t.entries)
+  ?.  ?=([%s *] val)  $(entries t.entries)
   =/  pax=(unit path)  (mole |.((stab key)))
   ?~  pax  $(entries t.entries)
   ?.  (is-prefix u.pax sender)  $(entries t.entries)
