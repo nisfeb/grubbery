@@ -18,6 +18,7 @@
 /<  feather-icons  /lib/feather-icons.hoon
 /<  app-js         shell/ui/app.js
 /<  permit-summary-js  shell/ui/permit-summary.js
+/<  inbox-util-js      shell/ui/inbox-util.js
 /<  push-js        shell/ui/push.js
 /<  trinity-bar-js   shell/ui/trinity-bar.js
 /<  trinity-bar-css  shell/ui/trinity-bar.css
@@ -105,6 +106,7 @@
           [%fall %| /ui/requests empty-dir:loader]
           [%over %& [/ui %'app.js'] [[/ %mime] app-js]]
           [%over %& [/ui %'permit-summary.js'] [[/ %mime] permit-summary-js]]
+          [%over %& [/ui %'inbox-util.js'] [[/ %mime] inbox-util-js]]
           [%over %& [/ui %'push.js'] [[/ %mime] push-js]]
           [%over %& [/ui %'trinity-bar.js'] [[/ %mime] trinity-bar-js]]
           [%over %& [/ui %'trinity-bar.css'] [[/ %mime] trinity-bar-css]]
@@ -1032,6 +1034,7 @@
         ::  etc.) so navigation chrome and push state share one origin copy.
         ?:  ?|  ?=([%'app.js' ~] suffix)
                 ?=([%'permit-summary.js' ~] suffix)
+                ?=([%'inbox-util.js' ~] suffix)
                 ?=([%'push.js' ~] suffix)
                 ?=([%'trinity-bar.js' ~] suffix)
                 ?=([%'trinity-bar.css' ~] suffix)
@@ -3171,17 +3174,25 @@
   =/  m  (fiber:fiber:nexus ,?)
   ^-  form:m
   =/  pax=path  (fall (soft-path app) /unknown)
-  ::  desk-nested apps keep their nested identity in the title:
-  ::  /apps/shell/desks/<desk>/desk/data/<app> -> "<desk>/<app>".
+  ::  desk-nested apps keep their nested identity when desk and app differ:
+  ::  /apps/shell/desks/<desk>/desk/data/<app> -> "<app>" or "<desk>/<app>".
   =/  nm=@t
     ?:  ?=([%apps %shell %desks @ %desk %data @ ~] pax)
-      (rap 3 (app-slug i.t.t.t.pax) '/' (app-slug i.t.t.t.t.t.t.pax) ~)
+      =/  dk=@t        (app-slug i.t.t.t.pax)
+      =/  app-name=@t  (app-slug i.t.t.t.t.t.t.pax)
+      ?:  =(dk app-name)  app-name
+      (rap 3 dk '/' app-name ~)
     (app-slug (rear pax))
+  =/  perm-url=@t
+    (crip (weld "/apps/grubbery/permits?app=" (en-urlt:html (trip app))))
   =/  meta=json
     %-  pairs:enjs:format
     :~  ['title' s+(cat 3 nm ' wants permissions')]
-        ['body' s+'A new access request — tap to review and approve.']
-        ['url' s+'/apps/grubbery/permits']
+        ['body' s+'Review access request']
+        ['url' s+perm-url]
+        ['category' s+'permission']
+        ['target' s+nm]
+        ['app_path' s+app]
     ==
   =/  payload=json
     %-  pairs:enjs:format

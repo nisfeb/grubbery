@@ -1,28 +1,32 @@
 <!doctype html>
 <html>
 <head>
-  <title>inbox</title>
+  <title>Inbox</title>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" type="image/svg+xml" href="/grubbery/inbox/icon.svg">
   <link rel="stylesheet" href="/grubbery/inbox/style.css">
+  <script>(function(){try{var t=localStorage.getItem('grubbery-theme');if(t==='dark')document.documentElement.setAttribute('data-theme','dark');}catch(e){}})();</script>
 </head>
 <body>
   <div id="app">
     <div id="header">
       <div>
-        <h1>inbox</h1>
-        <div class="sub">notifications</div>
+        <h1>Inbox</h1>
+        <div class="sub">Messages &amp; alerts</div>
       </div>
       <div id="hdr-actions">
-        <button id="enable-push" class="hdr-btn" hidden>Enable on this device</button>
-        <button id="ack-all" class="hdr-btn">Mark all as read</button>
-        <button id="clear-read" class="hdr-btn" style="display:none">Clear read</button>
+        <button id="enable-push" class="hdr-btn" type="button" hidden>Enable push</button>
+        <button id="ack-all" class="hdr-btn" type="button" style="display:none">Mark all as read</button>
+        <button id="clear-read" class="hdr-btn" type="button" style="display:none">Clear read</button>
+        <button id="clear-all" class="hdr-btn" type="button" style="display:none">Clear all</button>
+        <a id="close-inbox" class="hdr-btn" href="/apps/grubbery">Close</a>
       </div>
       <div id="loader"><div class="spin"></div></div>
     </div>
     <div id="notes"></div>
   </div>
+  <script src="/apps/grubbery/inbox-util.js"></script>
   <script src="/apps/grubbery/push.js"></script>
   <script src="/grubbery/inbox/app.js"></script>
 </body>

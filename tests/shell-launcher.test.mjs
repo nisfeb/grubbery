@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHELL_UI = path.join(ROOT, 'desk/gub/nex/shell/ui');
+const IU = (await import(path.join(SHELL_UI, 'inbox-util.js'))).default;
 
 const homeHtml = fs.readFileSync(path.join(SHELL_UI, 'home.html'), 'utf8');
 const appJs = fs.readFileSync(path.join(SHELL_UI, 'app.js'), 'utf8');
@@ -188,7 +189,7 @@ function makeDom() {
 
   const sandbox = {
     document,
-    window: { requestIdleCallback: () => {} },
+    window: { requestIdleCallback: () => {}, grubberyInboxUtil: IU },
     console,
     fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve([]) }),
     setInterval: () => 0,
@@ -429,10 +430,10 @@ test('Bento Today surface, Utilities dock, command filter, and mobile breakpoint
     ]);
   `, sandbox);
 
-  // Bento grid rendered app widget + permissions attention + inbox = 3 cards
-  assert.equal(byId.get('bento-grid').children.length, 3);
+  // Bento grid rendered unified Inbox (with calendar permission ask) + Orrery app widget = 2 cards
+  assert.equal(byId.get('bento-grid').children.length, 2);
   assert.match(byId.get('bento-grid').textContent, /Orrery/);
-  assert.match(byId.get('bento-grid').textContent, /calendar wants permissions/);
+  assert.match(byId.get('bento-grid').textContent, /Calendar wants permissions/i);
   assert.match(byId.get('bento-grid').textContent, /Inbox/);
 
   // Utilities dock visible on Apps tab with Forge pill
@@ -505,7 +506,7 @@ test('widget hardening: malformed payloads, tone allowlist, same-origin + ungran
 
   // H1 + LOW: Malformed null items/metrics did not throw, and title stayed 'Safe App' (not 'SPOOFED TITLE')
   const grid = byId.get('bento-grid');
-  assert.equal(grid.children.length, 2); // Safe App widget + Inbox
+  assert.equal(grid.children.length, 1); // Safe App widget only (Inbox hidden when empty)
   assert.match(grid.textContent, /Safe App/);
   assert.doesNotMatch(grid.textContent, /SPOOFED TITLE/);
   assert.match(grid.textContent, /Real item/);
@@ -534,11 +535,12 @@ test('widget hardening: malformed payloads, tone allowlist, same-origin + ungran
   vm.runInContext(`loadWidgets();`, sandbox);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(vm.runInContext(`pendingWidgetRepaint`, sandbox), true);
-  // Stale widget data deleted (M6), and flushing clearDragUI() repaints grid down to Inbox
+  // Stale widget data deleted (M6), and flushing clearDragUI() hides empty Today/Inbox section
   assert.equal(vm.runInContext(`'safe' in widgetData`, sandbox), false);
   vm.runInContext(`clearDragUI();`, sandbox);
   assert.equal(vm.runInContext(`pendingWidgetRepaint`, sandbox), false);
-  assert.equal(byId.get('bento-grid').children.length, 1);
+  assert.equal(byId.get('bento-grid').children.length, 0);
+  assert.equal(byId.get('bento-section').classList.contains('is-hidden'), true);
 });
 
 test('search spans apps and utilities across tabs, Ship Pulse avoids stale defaults, and UI/CSS review fixes hold', () => {
@@ -686,7 +688,7 @@ test('command bar Enter on zero-match query never opens stale utilities (N2)', (
   assert.deepEqual(opened, [{ u: '/grubbery/forge', t: '_blank', f: 'noopener' }]);
 });
 
-test('Bento Inbox hides already-read history when All caught up, and bellClearRead clears only read notifications', async () => {
+test('Bento Inbox hides completely when only read history exists, and bellClearRead clears only read notifications', async () => {
   const { sandbox, byId } = makeDom();
   const NodeCtor = byId.get('tiles').constructor;
   const add = (id) => {
@@ -720,10 +722,10 @@ test('Bento Inbox hides already-read history when All caught up, and bellClearRe
     bellRender();
   `, sandbox);
 
-  // Bento Inbox shows All caught up and clean empty state, NOT stale read rows
+  // Dashboard Inbox hides completely when there are 0 unread items (read history stays in bell modal)
   const grid = byId.get('bento-grid');
-  assert.match(grid.textContent, /All caught up/);
-  assert.match(grid.textContent, /No unread notifications \(2 read in history\)/);
+  assert.equal(grid.children.length, 0);
+  assert.equal(byId.get('bento-section').classList.contains('is-hidden'), true);
   assert.doesNotMatch(grid.textContent, /armillary\/armillary wants permissions/);
   assert.equal(byId.get('bell-clear-read').style.display, '');
 
@@ -901,7 +903,7 @@ test('Today Calendar card loads live events from both nisfeb/calendar (/apps/cal
   `, sandbox);
   await new Promise((r) => setTimeout(r, 20));
   assert.ok(urls.some((u) => u.startsWith('/apps/calendar/window.json?from=')), 'should fetch nisfeb/calendar window.json');
-  assert.equal(byId.get('bento-grid').children.length, 2); // Calendar + Inbox
+  assert.equal(byId.get('bento-grid').children.length, 1); // Calendar only (Inbox hidden when empty)
   assert.match(byId.get('bento-grid').textContent, /Clear today/);
 
   // M4: Identical refetch leaves tileEls cache intact (no unnecessary DOM rebuild)
