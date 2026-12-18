@@ -81,4 +81,20 @@
       !>(`(unit [key=@da n=notification:nib])`~)
     !>((find-note:notifications ib 0v99))
   ==
+::  +test-reserved-names-and-shell-sender: blocks desk apps from reserved names
+::
+++  test-reserved-names-and-shell-sender
+  |.  ^-  tang
+  =/  desk-app=path
+    ~[%apps %shell %desks %'evil.desk' %desk %data %evil]
+  ;:  weld
+    (expect-eq:test !>(`?`%.y) !>((is-reserved-name:notifications 'permissions')))
+    (expect-eq:test !>(`?`%.y) !>((is-reserved-name:notifications 'Permissions')))
+    (expect-eq:test !>(`?`%.y) !>((is-reserved-name:notifications 'system')))
+    (expect-eq:test !>(`?`%.n) !>((is-reserved-name:notifications 'talk')))
+    (expect-eq:test !>(`?`%.y) !>((is-shell-sender:notifications /apps/shell /apps/shell/sync)))
+    (expect-eq:test !>(`?`%.y) !>((is-shell-sender:notifications /apps/shell /apps/shell)))
+    (expect-eq:test !>(`?`%.n) !>((is-shell-sender:notifications /apps/shell desk-app)))
+    (expect-eq:test !>(`?`%.n) !>((is-shell-sender:notifications /apps/shell /apps/other)))
+  ==
 --

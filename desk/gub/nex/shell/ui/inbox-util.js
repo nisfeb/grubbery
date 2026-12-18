@@ -60,10 +60,10 @@
   }
 
   function isShellSender(n) {
-    if (!n || typeof n !== 'object') return false;
-    if (!n.from) return true;
-    var f = String(n.from);
-    return f === '/apps/shell' || f.indexOf('/apps/shell/') === 0;
+    if (!n || typeof n !== 'object' || typeof n.from !== 'string' || !n.from) return false;
+    var f = n.from;
+    if (!/^\/apps\/shell(?:\.[^\/]+)?(?:\/|$)/.test(f)) return false;
+    return !/^\/apps\/shell(?:\.[^\/]+)?\/desks(?:\/|$)/.test(f);
   }
 
   function isTrustedPermissionNote(n) {
@@ -71,6 +71,15 @@
     if (n.ask) return true;
     var appLow = String(n.app || '').trim().toLowerCase();
     return appLow === 'permissions' && isShellSender(n);
+  }
+
+  function safeNoteUrl(n, kind) {
+    var md = (n && n.metadata && typeof n.metadata === 'object') ? n.metadata : {};
+    var u = md.url;
+    if (!u || typeof u !== 'string') return '';
+    var k = kind || classify(n);
+    if (k === 'permission') return safeLocalUrl(u) ? u : '';
+    return safeUrl(u) ? u : '';
   }
 
   function isDmAppSlug(s) {
@@ -107,7 +116,7 @@
     var cat = String(md.category || md.kind || md.type || '').trim().toLowerCase();
     var urlLow = String(md.url || '').trim().toLowerCase();
 
-    if (Object.prototype.hasOwnProperty.call(SYS_APPS, appLow)) return 'system';
+    if (Object.prototype.hasOwnProperty.call(SYS_APPS, appLow) && (!n.from || isShellSender(n))) return 'system';
     if (isShellSender(n) && (cat === 'system' || cat === 'sys' || cat === 'update' || cat === 'updates')) {
       return 'system';
     }
@@ -413,6 +422,8 @@
     SVGS: SVGS,
     safeUrl: safeUrl,
     safeLocalUrl: safeLocalUrl,
+    safeNoteUrl: safeNoteUrl,
+    isShellSender: isShellSender,
     cleanDupSlug: cleanDupSlug,
     ago: ago,
     classify: classify,

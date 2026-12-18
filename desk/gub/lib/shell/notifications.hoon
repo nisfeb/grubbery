@@ -37,6 +37,10 @@
   ?:  =('register' act)
     =/  name=@t  (gs jon 'name')
     ?:  =('' name)  $
+    =/  shell-root=path  (snip path.here)
+    ?:  &((is-reserved-name name) !(is-shell-sender shell-root path.sender))
+      ~&  >>>  "%shell notifications: reserved name {(trip name)} refused for {(spud path.sender)}"
+      $
     ;<  reg=(map @t json)  bind:m  read-registry
     =/  key=@t  (crip (spud path.sender))
     ;<  ~  bind:m  (write-registry (~(put by reg) key s+name))
@@ -183,6 +187,34 @@
   ?:  |(?=(~ best) (gth len len.u.best))
     $(entries t.entries, best `[len p.val])
   $(entries t.entries)
+::
+::  +is-reserved-name: true if app name is reserved for shell-internal senders
+::
+++  is-reserved-name
+  |=  name=@t
+  ^-  ?
+  =/  low=@t  (cass-cord name)
+  ?|  =('permissions' low)
+      =('permits' low)
+      =('weir' low)
+      =('system' low)
+      =('shell' low)
+      =('grubbery' low)
+  ==
+::  +cass-cord: lowercase ASCII letters in a cord
+::
+++  cass-cord
+  |=  t=@t
+  ^-  @t
+  (crip (cass (trip t)))
+::  +is-shell-sender: true if sender lives inside shell-root outside /desks
+::
+++  is-shell-sender
+  |=  [shell-root=path sender=path]
+  ^-  ?
+  ?&  (is-prefix shell-root sender)
+      !(is-prefix (snoc shell-root %desks) sender)
+  ==
 ::
 ++  is-prefix
   |=  [pre=path pax=path]

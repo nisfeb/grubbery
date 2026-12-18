@@ -90,6 +90,11 @@ html[data-theme="dark"] .note-badge.is-dm { color: #0f1116; }
 .hdr-btn.act-clear:hover { color: var(--red); border-color: var(--red-border); background: var(--red-soft); }
 .empty { padding: 28px; color: var(--text-muted); font-size: 13px; text-align: center; }
 
+.dlg-back { position: fixed; inset: 0; background: rgba(10, 12, 18, 0.45); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 200; }
+.dlg { width: min(380px, calc(100vw - 32px)); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 14px; padding: 18px; box-shadow: 0 20px 52px rgba(0, 0, 0, 0.3); }
+.dlg-msg { font-size: 13.5px; line-height: 1.45; color: var(--text); }
+.dlg-row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
 @media (max-width: 560px) {
   .note { flex-wrap: wrap; }
   .note-actions { width: 100%; justify-content: flex-end; }

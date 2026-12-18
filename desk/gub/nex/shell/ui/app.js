@@ -42,6 +42,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     safeLocalUrl: function(u) {
       return /^\/(?![/\\])/.test(String(u || '').replace(/[\u0000-\u0020]/g, ''));
     },
+    safeNoteUrl: function(n, kind) {
+      var u = (n && n.metadata && n.metadata.url) || '';
+      if (!u || typeof u !== 'string') return '';
+      if (kind === 'permission') return this.safeLocalUrl(u) ? u : '';
+      return this.safeUrl(u) ? u : '';
+    },
     ago: function(ms) {
       if (!ms || typeof ms !== 'number') return '';
       var s = Math.floor((Date.now() - ms) / 1000);
@@ -226,9 +232,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   setInterval(function() { bellFetch().then(function() { if (isBellOpen()) bellRender(); }); }, 60000);
 
   function bellBadge() {
-    var n = bellNotes.filter(function(x) { return x.mack == null; }).length;
-    var hasAsks = bellNotes.some(function(x) { return x.ask; });
-    var hasDms = bellNotes.some(function(x) { return x.mack == null && inboxUtil.classify(x) === 'dm'; });
+    var asks = bellNotes.filter(function(x) { return !!x.ask; });
+    var rawUnread = bellNotes.filter(function(x) { return !x.ask && x.mack == null; });
+    var visibleUnread = inboxUtil.dedupeDashboardUnread(rawUnread, asks, PS);
+    var n = asks.length + visibleUnread.length;
+    var hasAsks = asks.length > 0;
+    var hasDms = visibleUnread.some(function(x) { return inboxUtil.classify(x) === 'dm'; });
     var c = document.getElementById('bell-count');
     if (c) {
       c.textContent = n > 99 ? '99+' : n;
@@ -354,7 +363,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     mainBtn.className = 'bn-main';
     mainBtn.onclick = function() {
       if (!acked) bellAck(n.id);
-      if (md.url && safeUrl(md.url)) window.open(md.url, '_blank', 'noopener');
+      var targetUrl = inboxUtil.safeNoteUrl ? inboxUtil.safeNoteUrl(n, kind) : (md.url && safeUrl(md.url) ? md.url : '');
+      if (targetUrl) window.open(targetUrl, '_blank', 'noopener');
     };
     mainBtn.appendChild(inboxUtil.createIconEl(document, appInfo, kind, typeof isLightColor === 'function' ? isLightColor : null));
 
@@ -440,8 +450,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var notes = bellNotes.filter(function(n) { return !n.ask; })
       .sort(inboxUtil.compareNotes);
 
-    var unreadDms = notes.filter(function(n) { return n.mack == null && inboxUtil.classify(n) === 'dm'; });
-    var unreadOther = notes.filter(function(n) { return n.mack == null && inboxUtil.classify(n) !== 'dm'; });
+    var dedupedUnread = inboxUtil.dedupeDashboardUnread(
+      notes.filter(function(n) { return n.mack == null; }),
+      asks,
+      PS
+    );
+    var unreadDms = dedupedUnread.filter(function(n) { return inboxUtil.classify(n) === 'dm'; });
+    var unreadOther = dedupedUnread.filter(function(n) { return inboxUtil.classify(n) !== 'dm'; });
     var readNotes = notes.filter(function(n) { return n.mack != null; });
 
     var anyUnacked = unreadDms.length > 0 || unreadOther.length > 0;
@@ -754,7 +769,51 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (bd) bd.classList.remove('open');
     var prev = bellLastFocus;
     bellLastFocus = null;
-    if (prev && typeof prev.focus === 'function') prev.focus();
+    var stillAttached = prev && (
+      typeof prev.isConnected === 'boolean'
+        ? prev.isConnected
+        : (document.body && typeof document.body.contains === 'function' ? document.body.contains(prev) : true)
+    );
+    if (stillAttached && typeof prev.focus === 'function') {
+      prev.focus();
+    } else {
+      var fallback = document.getElementById('bell');
+      if (fallback && typeof fallback.focus === 'function') fallback.focus();
+    }
+  }
+  function trapBellFocus(e) {
+    if (!e || e.key !== 'Tab' || !isBellOpen() || hasTopOverlayOpen()) return;
+    var panel = document.getElementById('bell-panel');
+    if (!panel || !panel.querySelectorAll) return;
+    var all = Array.prototype.slice.call(panel.querySelectorAll('button, a, input, [tabindex]'));
+    var focusables = all.filter(function(el) {
+      if (!el || el.disabled || el.hidden) return false;
+      if (el.getAttribute && el.getAttribute('tabindex') === '-1') return false;
+      if (el.style && el.style.display === 'none') return false;
+      var cur = el.parentNode;
+      while (cur && cur !== panel) {
+        if (cur.hidden || (cur.style && cur.style.display === 'none')) return false;
+        cur = cur.parentNode;
+      }
+      return true;
+    });
+    if (!focusables.length) {
+      if (e.preventDefault) e.preventDefault();
+      if (typeof panel.focus === 'function') panel.focus();
+      return;
+    }
+    var first = focusables[0];
+    var last = focusables[focusables.length - 1];
+    var curEl = document.activeElement;
+    if (e.shiftKey) {
+      if (curEl === first || curEl === panel || focusables.indexOf(curEl) < 0) {
+        if (e.preventDefault) e.preventDefault();
+        if (typeof last.focus === 'function') last.focus();
+      }
+    } else if (curEl === last || focusables.indexOf(curEl) < 0) {
+      if (e.preventDefault) e.preventDefault();
+      if (typeof first.focus === 'function') first.focus();
+    }
   }
   function bellClear(id) {
     ++bellFetchSeq;
@@ -809,11 +868,15 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     bellPoke({ action: 'ack', id: id }, function(ok) {
       if (!ok) {
         delete bellPendingAcks[id];
-        if (item) {
-          item.mack = prevMack;
-          bellBadge();
-          if (isBellOpen()) bellRender();
+        for (var j = 0; j < bellNotes.length; j++) {
+          if (bellNotes[j] && bellNotes[j].id === id && !bellNotes[j].ask) {
+            bellNotes[j].mack = prevMack;
+            break;
+          }
         }
+        bellBadge();
+        if (isBellOpen()) bellRender();
+        bellFetch().then(function() { if (isBellOpen()) bellRender(); });
       } else {
         scheduleBellRefresh();
       }
@@ -3146,13 +3209,15 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     main.className = 'bento-row inbox-row-main';
     main.onclick = function(e) {
       if (item.ask) {
-        if (md.url && safeUrl(md.url)) location.href = md.url;
+        var askUrl = inboxUtil.safeNoteUrl ? inboxUtil.safeNoteUrl(item, 'permission') : (md.url && safeUrl(md.url) ? md.url : '');
+        if (askUrl) location.href = askUrl;
         else openBell(e);
         return;
       }
-      if (md.url && safeUrl(md.url)) {
+      var targetUrl = inboxUtil.safeNoteUrl ? inboxUtil.safeNoteUrl(item, kind) : (md.url && safeUrl(md.url) ? md.url : '');
+      if (targetUrl) {
         bellAck(item.id);
-        window.open(md.url, '_blank', 'noopener');
+        window.open(targetUrl, '_blank', 'noopener');
       } else {
         openBell(e);
       }
@@ -4403,6 +4468,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   document.addEventListener('keydown', function(e) {
     if (e.key === 'Escape' && tileMenuEl) closeTileMenu(true);
     else if (e.key === 'Escape' && isBellOpen() && !hasTopOverlayOpen()) closeBellNow();
+    else if (e.key === 'Tab' && isBellOpen()) trapBellFocus(e);
   });
   // captured, so it hears whichever box scrolls: #home-main, or the page
   document.addEventListener('scroll', function() { if (tileMenuEl) closeTileMenu(false); }, true);

@@ -86,6 +86,52 @@ function poke(body, cb) {
     });
 }
 
+function confirmDialog(msg, okLabel) {
+  return new Promise(function (resolve) {
+    var back = document.createElement('div');
+    back.className = 'dlg-back';
+    var box = document.createElement('div');
+    box.className = 'dlg';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    var text = document.createElement('div');
+    text.className = 'dlg-msg';
+    text.textContent = msg;
+    box.appendChild(text);
+    var row = document.createElement('div');
+    row.className = 'dlg-row';
+    function done(val) {
+      if (back.parentNode) back.parentNode.removeChild(back);
+      resolve(val);
+    }
+    var no = document.createElement('button');
+    no.type = 'button';
+    no.className = 'hdr-btn';
+    no.textContent = 'Cancel';
+    no.onclick = function () { done(false); };
+    row.appendChild(no);
+    var ok = document.createElement('button');
+    ok.type = 'button';
+    ok.className = 'hdr-btn act-clear';
+    ok.textContent = okLabel || 'Clear';
+    ok.onclick = function () { done(true); };
+    row.appendChild(ok);
+    box.appendChild(row);
+    back.appendChild(box);
+    back.onclick = function (e) { if (e.target === back) done(false); };
+    document.body.appendChild(back);
+    if (typeof no.focus === 'function') no.focus();
+  });
+}
+
+function sortedIndexOf(id) {
+  var sorted = notes.slice().sort(IU.compareNotes);
+  for (var i = 0; i < sorted.length; i++) {
+    if (sorted[i] && sorted[i].id === id) return i;
+  }
+  return 0;
+}
+
 function render(focusHint) {
   var el = document.getElementById('notes');
   if (!el) return;
@@ -124,7 +170,8 @@ function render(focusHint) {
     mainBtn.className = 'note-main-btn';
     mainBtn.onclick = function () {
       if (!acked) ack(n.id);
-      if (md.url && IU.safeUrl(md.url)) window.open(md.url, '_blank', 'noopener');
+      var targetUrl = IU.safeNoteUrl ? IU.safeNoteUrl(n, kind) : (md.url && IU.safeUrl(md.url) ? md.url : '');
+      if (targetUrl) window.open(targetUrl, '_blank', 'noopener');
     };
     mainBtn.appendChild(IU.createIconEl(document, appInfo, kind, null, 'note-icon'));
 
@@ -197,19 +244,22 @@ function render(focusHint) {
 
 function ack(id) {
   ++fetchSeq;
-  var idx = notes.findIndex(function (n) { return n.id === id; });
-  var item = idx >= 0 ? notes[idx] : null;
+  var visIdx = sortedIndexOf(id);
+  var item = notes.find(function (n) { return n.id === id; });
   var prev = item ? item.mack : null;
   var now = Date.now();
   pendingAcks[id] = now;
   if (item && item.mack == null) {
     item.mack = now;
-    render(idx);
+    render(visIdx);
   }
   poke({ action: 'ack', id: id }, function (ok) {
     if (!ok) {
       delete pendingAcks[id];
-      if (item) { item.mack = prev; render(); }
+      var cur = notes.find(function (n) { return n && n.id === id; });
+      if (cur) cur.mack = prev;
+      render();
+      fetchInbox();
     } else {
       scheduleRefresh();
     }
@@ -218,10 +268,11 @@ function ack(id) {
 
 function clearNote(id) {
   ++fetchSeq;
+  var visIdx = sortedIndexOf(id);
   var idx = notes.findIndex(function (n) { return n.id === id; });
   var removed = idx >= 0 ? notes.splice(idx, 1)[0] : null;
   pendingClears[id] = Date.now();
-  if (removed) render(idx);
+  if (removed) render(visIdx);
   poke({ action: 'clear', id: id }, function (ok) {
     if (!ok) {
       delete pendingClears[id];
@@ -229,6 +280,7 @@ function clearNote(id) {
         notes.splice(Math.min(idx, notes.length), 0, removed);
         render();
       }
+      fetchInbox();
     } else {
       scheduleRefresh();
     }
@@ -299,30 +351,34 @@ if (clearAllEl) {
     var all = notes.slice();
     if (!all.length) return;
     var unreadCount = all.filter(function (n) { return n.mack == null; }).length;
-    if (unreadCount && typeof confirm === 'function') {
+    var execute = function () {
+      ++fetchSeq;
+      var now = Date.now();
+      all.forEach(function (n) { pendingClears[n.id] = now; });
+      notes = [];
+      render();
+      var i = 0;
+      var anyFailed = false;
+      function next(ok) {
+        if (ok === false) {
+          anyFailed = true;
+          if (i > 0) delete pendingClears[all[i - 1].id];
+        }
+        if (i >= all.length) {
+          if (anyFailed) fetchInbox();
+          else scheduleRefresh();
+          return;
+        }
+        poke({ action: 'clear', id: all[i++].id }, next);
+      }
+      next();
+    };
+    if (unreadCount) {
       var msg = 'Clear all ' + all.length + ' notifications (' + unreadCount + ' unread)? This cannot be undone.';
-      if (!confirm(msg)) return;
+      confirmDialog(msg, 'Clear all').then(function (yes) { if (yes) execute(); });
+      return;
     }
-    ++fetchSeq;
-    var now = Date.now();
-    all.forEach(function (n) { pendingClears[n.id] = now; });
-    notes = [];
-    render();
-    var i = 0;
-    var anyFailed = false;
-    function next(ok) {
-      if (ok === false) {
-        anyFailed = true;
-        if (i > 0) delete pendingClears[all[i - 1].id];
-      }
-      if (i >= all.length) {
-        if (anyFailed) fetchInbox();
-        else scheduleRefresh();
-        return;
-      }
-      poke({ action: 'clear', id: all[i++].id }, next);
-    }
-    next();
+    execute();
   };
 }
 

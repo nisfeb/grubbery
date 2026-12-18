@@ -2389,8 +2389,8 @@
     .brand-mark { width: 32px; height: 32px; }
     .ship-patp { font-size: 12.5px; }
     .util-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .inbox-act-lbl { display: none; }
-    .inbox-act-read, .inbox-act-clear { width: 28px; padding: 0; }
+    .inbox-row-acts .inbox-act-lbl { display: none; }
+    .inbox-row-acts .inbox-act-read, .inbox-row-acts .inbox-act-clear { width: 28px; padding: 0; }
   }
   @media (max-width: 360px) {
     .util-grid { grid-template-columns: 1fr; }

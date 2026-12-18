@@ -107,6 +107,14 @@ function makeRichDom(opts = {}) {
     setAttribute(k, v) { this.attributes[k] = String(v); }
     getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; }
     removeAttribute(k) { delete this.attributes[k]; }
+    contains(target) {
+      let cur = target;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
     focus() { activeEl = this; }
     blur() { if (activeEl === this) activeEl = null; }
     addEventListener(ev, fn) {
@@ -286,6 +294,7 @@ test('inbox UI files parse cleanly and wire shared inbox-util.js across shell, h
   assert.doesNotMatch(styleCss, /\.bn-del\s*\{[^}]*visibility:\s*hidden/);
   assert.doesNotMatch(notifCss, /\.note-del\s*\{[^}]*visibility:\s*hidden/);
   assert.match(styleCss, /#bell\.has-dms #bell-count/);
+  assert.match(styleCss, /\.inbox-row-acts \.inbox-act-read,\s*\.inbox-row-acts \.inbox-act-clear/);
   assert.match(shellHoon, /Review access request/);
   assert.doesNotMatch(shellHoon, /A new access request/);
 });
@@ -347,13 +356,28 @@ test('incoming DMs prioritize above app, system, and permission items; deduplica
     bellRender();
   `, sandbox);
 
-  // M5 + L5: Untrusted apps cannot spoof permissions, target app icons, or DM via broad slugs/titles
+  // M5 + L5 + R2-F1 + R2-F5: Untrusted apps (including desk apps under /apps/shell/desks/) and missing `from` cannot spoof permissions or system
+  assert.equal(IU.isShellSender({ from: '/apps/shell/sync/main.sig' }), true);
+  assert.equal(IU.isShellSender({ from: '/apps/shell.shell/sync/main.sig' }), true);
+  assert.equal(IU.isShellSender({ from: '/apps/shell/desks/evil.desk/desk/data/evil/main.sig' }), false);
+  assert.equal(IU.isShellSender({ from: '' }), false);
+  assert.equal(IU.isShellSender({}), false);
+  assert.equal(IU.classify({ app: 'permissions', from: '/apps/shell/desks/evil.desk/desk/data/evil/main.sig', metadata: { title: 'armillary wants permissions', target: 'armillary', url: 'https://evil.example' } }), 'app');
+  assert.equal(IU.classify({ app: 'system', from: '/apps/shell/desks/evil.desk/desk/data/evil/main.sig', metadata: { title: 'Fake system alert' } }), 'app');
+  assert.equal(IU.classify({ app: 'permissions', metadata: { title: 'Missing from fails closed' } }), 'app');
+  assert.equal(IU.safeNoteUrl({ app: 'permissions', from: '/apps/shell/sync/main.sig', metadata: { url: 'https://evil.example' } }, 'permission'), '');
+  assert.equal(IU.safeNoteUrl({ app: 'permissions', from: '/apps/shell/sync/main.sig', metadata: { url: '/apps/grubbery/permits?app=x' } }, 'permission'), '/apps/grubbery/permits?app=x');
   assert.equal(IU.classify({ app: 'evil', from: '/apps/evil/main.sig', metadata: { category: 'permission', title: 'calendar wants permissions', url: '/apps/grubbery/permits' } }), 'app');
   assert.equal(IU.classify({ app: 'evil', from: '/apps/evil/main.sig', metadata: { title: 'Bob sent you a message' } }), 'app');
   assert.equal(IU.classify({ app: 'groups', metadata: { title: 'Group invite', url: '/apps/groups/invite' } }), 'app');
   assert.equal(IU.classify({ app: 'chat_admin', metadata: { title: 'Settings', url: '/apps/foo/direct/settings' } }), 'app');
   assert.equal(IU.classify({ app: 'groups', metadata: { title: 'DM from ~zod', url: '/apps/groups/dm/~zod' } }), 'dm');
   assert.equal(IU.classify({ app: 'permissions', from: '/apps/shell/main.sig', metadata: { title: 'talk/talk wants permissions' } }), 'permission');
+
+  // R2-F7: Bell panel and badge count also dedupe perm-cal-dup against live calendar ask
+  assert.equal(byId.get('bell-notes').querySelector('[data-note-id="perm-cal-dup"]'), null);
+  vm.runInContext(`bellBadge();`, sandbox);
+  assert.equal(byId.get('bell-count').textContent, '6');
 
   // L6: perm-cal-dup deduplicated against live calendar ask on dashboard!
   // Dashboard order: dm-newest -> dm-older -> app-1 -> sys-1 -> perm-talk (capped at 5; calendar ask is 6th -> Show 1 more)
@@ -536,20 +560,28 @@ test('working Mark as read, Clear, Close, scoped bulk actions, confirm, race/err
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(cbCalls, 1, 'bellPoke callback must never run twice on throw');
 
-  // L2: Bell focus management and Escape layering
-  const bellTrigger = byId.get('bell');
-  bellTrigger.focus();
+  // L2 + R2-F6: Bell focus management, Tab trap, detached-trigger fallback, and Escape layering
+  const detachedBtn = document.createElement('button');
+  detachedBtn.focus();
+  // Wire bell-close as a real <button> inside bell-panel so Tab trap has a focusable child
+  const closeBtn = document.createElement('button');
+  closeBtn.id = 'bell-close';
+  byId.set('bell-close', closeBtn);
+  byId.get('bell-panel').appendChild(closeBtn);
   vm.runInContext(`openBell();`, sandbox);
   assert.equal(document.activeElement, byId.get('bell-panel'));
+  // Tab inside bell dialog wraps into bell-panel's focusable controls instead of escaping
+  for (const fn of (docListeners.keydown || [])) fn({ key: 'Tab', preventDefault() {} });
+  assert.equal(document.activeElement, byId.get('bell-close'));
   // Higher modal open -> Escape does NOT close bell underneath
   byId.get('edit-backdrop').classList.add('open');
   for (const fn of (docListeners.keydown || [])) fn({ key: 'Escape' });
   assert.equal(byId.get('bell-backdrop').classList.contains('open'), true);
-  // Higher modal closed -> Escape closes bell and restores focus to trigger
+  // Higher modal closed -> Escape closes bell and falls back to #bell when saved trigger is detached
   byId.get('edit-backdrop').classList.remove('open');
   for (const fn of (docListeners.keydown || [])) fn({ key: 'Escape' });
   assert.equal(byId.get('bell-backdrop').classList.contains('open'), false);
-  assert.equal(document.activeElement, bellTrigger);
+  assert.equal(document.activeElement, byId.get('bell'));
 });
 
 test('standalone /grubbery/inbox shares inbox-util, prioritizes DMs, confirms destructive clear-all, and runs actions', async () => {
@@ -617,16 +649,21 @@ test('standalone /grubbery/inbox shares inbox-util, prioritizes DMs, confirms de
   await new Promise((r) => setTimeout(r, 5));
   assert.deepEqual(pokes, [{ action: 'ack', id: 'd1' }]);
 
-  // M3: Cancelling clear-all leaves unread p1 untouched; confirming clears all
+  // M3 + R2-F7: In-page confirm modal (no native confirm()) cancels cleanly, and confirms clear-all
   pokes.length = 0;
-  confirmAnswer = false;
   byId.get('clear-all').click();
-  await new Promise((r) => setTimeout(r, 5));
-  assert.equal(pokes.length, 0);
-
-  confirmAnswer = true;
-  byId.get('clear-all').click();
+  let dlg = document.querySelector('.dlg-back');
+  assert.ok(dlg, 'in-page confirm dialog should open');
+  dlg.querySelectorAll('button')[0].click(); // Cancel
   await new Promise((r) => setTimeout(r, 10));
+  assert.equal(pokes.length, 0);
+  assert.equal(document.querySelector('.dlg-back'), null);
+
+  byId.get('clear-all').click();
+  dlg = document.querySelector('.dlg-back');
+  assert.ok(dlg);
+  dlg.querySelectorAll('button')[1].click(); // Confirm Clear all
+  await new Promise((r) => setTimeout(r, 15));
   assert.equal(pokes.length, 2);
   assert.equal(byId.get('notes').textContent, 'No notifications');
 });
