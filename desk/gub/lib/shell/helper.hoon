@@ -1,6 +1,7 @@
-::  lib/shell/helper: pure logic for the shell's Armillary-backed system
-::  helper (configuration/funding check, balance formatting, model choice,
-::  system prompt assembly, OpenAI-compatible request/response codec).
+::  lib/shell/helper: pure logic for Ask Jake (Armillary-backed shell AI
+::  assistant: configuration/funding check, balance formatting, model choice,
+::  configurable assistant name, system prompt assembly, OpenAI-compatible
+::  streaming SSE and non-streaming request/response codecs).
 ::
 ::  Import-free so the offline suite can verify every rule with no ship.
 ::
@@ -21,6 +22,17 @@
   ==
 ::
 +$  chat-turn  [role=@t content=@t]
+::
++$  chat-usage  [prompt=@ud completion=@ud total=@ud]
+::
++$  sse-delta
+  $%  [%text text=@t]
+      [%model model=@t]
+      [%finish reason=@t]
+      [%usage usage=chat-usage]
+      [%error msg=@t]
+      [%done ~]
+  ==
 ::
 +$  ship-tile
   $:  title=@t
@@ -218,6 +230,22 @@
       key
       model
   ==
+::  +is-low-balance: true when prepaid Armillary credit is below $1.00
+::
+++  is-low-balance
+  |=  a=armillary-state
+  ^-  ?
+  ?:  |(free.a !configured.a)  |
+  ?.  (syn:si balance.a)  &
+  (lth (abs:si balance.a) 1.000.000)
+::  +supports-upstream-stream: whether the upstream endpoint accepts SSE
+::  streaming directly (lease mode talks to OpenRouter/OpenAI directly;
+::  Armillary's proxy mode rejects stream=true).
+::
+++  supports-upstream-stream
+  |=  a=armillary-state
+  ^-  ?
+  =('lease' mode.a)
 ::  +en-sd: encode signed integer as JSON number
 ::
 ++  en-sd
@@ -230,16 +258,27 @@
 ++  status-json
   |=  a=armillary-state
   ^-  json
+  (status-json-with-name a 'Jake')
+::  +status-json-with-name: browser-safe Armillary status with configured
+::  assistant name and top-up endpoint metadata (never includes the key).
+::
+++  status-json-with-name
+  |=  [a=armillary-state assistant-name=@t]
+  ^-  json
   %-  pairs:enjs:format
   :~  ['ready' b+ready.a]
       ['configured' b+configured.a]
       ['funded' b+funded.a]
       ['free' b+free.a]
+      ['low_balance' b+(is-low-balance a)]
       ['balance_micro' (en-sd balance.a)]
       ['balance_text' s+balance-text.a]
       ['mode' s+mode.a]
       ['vendor' s+vendor.a]
       ['model' s+model.a]
+      ['assistant_name' s+(clean-assistant-name assistant-name)]
+      ['topup_endpoint' s+'/apps/armillary/api/checkout']
+      ['streaming' b+&]
   ==
 ::  +chat-url: join Armillary's base_url with /chat/completions cleanly
 ::
@@ -309,6 +348,41 @@
     ?:  (lte (lent cleaned) max)  cleaned
     (scag max cleaned)
   (crip (tufa clipped))
+::  +clean-assistant-name: normalize user-configured assistant name,
+::  stripping control/markdown chars and falling back to 'Jake'.
+::
+++  clean-assistant-name
+  |=  raw=@t
+  ^-  @t
+  =/  t=tape  (trip (clean-field raw 32))
+  =/  lead=tape
+    |-  ^-  tape
+    ?~  t  ~
+    ?:(=(' ' i.t) $(t t.t) t)
+  =/  trimmed=tape
+    %-  flop
+    =/  rev=tape  (flop lead)
+    |-  ^-  tape
+    ?~  rev  ~
+    ?:(=(' ' i.rev) $(rev t.rev) rev)
+  ?:  =(~ trimmed)  'Jake'
+  (crip trimmed)
+::  +replace-all: replace every occurrence of needle in haystack
+::
+++  replace-all
+  |=  [hay=tape ned=tape rep=tape]
+  ^-  tape
+  ?~  ned  hay
+  =/  nt=tape  ned
+  =/  nlen=@ud  (lent nt)
+  |-  ^-  tape
+  =/  idx=(unit @ud)  (find nt hay)
+  ?~  idx  hay
+  ;:  weld
+    (scag u.idx hay)
+    rep
+    $(hay (slag (add u.idx nlen) hay))
+  ==
 ::  +leaf-name: turn an app ball path into a readable short app name
 ::  (e.g. '/apps/shell/desks/orrery.desk/desk/data/orrery.orrery_app' -> 'orrery')
 ::
@@ -366,6 +440,16 @@
 ++  build-system-prompt
   |=  [base=@t ctx=ship-context]
   ^-  @t
+  (build-system-prompt-named base 'Jake' ctx)
+::  +build-system-prompt-named: substitute {{ASSISTANT_NAME}} and append
+::  the fenced Current Ship Snapshot.
+::
+++  build-system-prompt-named
+  |=  [base=@t assistant-name=@t ctx=ship-context]
+  ^-  @t
+  =/  clean-name=@t  (clean-assistant-name assistant-name)
+  =/  named-base=@t
+    (crip (replace-all (trip base) (trip '{{ASSISTANT_NAME}}') (trip clean-name)))
   =/  ship-line=@t
     (rap 3 'Ship: ' (scot %p our.ctx) ' (' (ship-class our.ctx) ', branding: ' (clean-field brand.ctx 32) ')' ~)
   =/  arm-line=@t
@@ -411,7 +495,7 @@
       tile-lines
       `(list @t)`~['```']
     ==
-  (rap 3 base `@t`10 (join-lines snap) ~)
+  (rap 3 named-base `@t`10 (join-lines snap) ~)
 ::  +parse-history: extract up to 8 valid prior turns from request JSON
 ::
 ++  parse-history
@@ -429,12 +513,11 @@
   =/  len=@ud  (lent clean)
   ?:  (lte len 8)  clean
   (slag (sub len 8) clean)
-::  +build-chat-body: OpenAI-compatible /chat/completions request body.
-::  Always sets stream=false because Armillary's proxy rejects streaming.
-::  Omits temperature so reasoning models that reject it still work.
+::  +build-chat-body-mode: OpenAI-compatible /chat/completions request body
+::  with explicit stream flag. Omits temperature so reasoning models work.
 ::
-++  build-chat-body
-  |=  [model=@t system=@t history=(list chat-turn) prompt=@t]
+++  build-chat-body-mode
+  |=  [model=@t system=@t history=(list chat-turn) prompt=@t stream=?]
   ^-  json
   =/  capped-prompt=@t  (trim-utf8 prompt 2.000)
   =/  msg
@@ -451,7 +534,51 @@
   :~  ['model' s+model]
       ['messages' a+msgs]
       ['max_tokens' (numb:enjs:format 1.536)]
-      ['stream' b+|]
+      ['stream' b+stream]
+  ==
+::  +build-chat-body: non-streaming request body (for Armillary proxy mode).
+::
+++  build-chat-body
+  |=  [model=@t system=@t history=(list chat-turn) prompt=@t]
+  ^-  json
+  (build-chat-body-mode model system history prompt |)
+::  +build-stream-chat-body: streaming request body (for lease / OpenRouter).
+::
+++  build-stream-chat-body
+  |=  [model=@t system=@t history=(list chat-turn) prompt=@t]
+  ^-  json
+  (build-chat-body-mode model system history prompt &)
+::  +parse-ud: parse a non-negative integer JSON number
+::
+++  parse-ud
+  |=  j=json
+  ^-  (unit @ud)
+  ?.  ?=([%n *] j)  ~
+  (rush p.j dem)
+::  +parse-usage: extract prompt/completion/total token counts if present
+::
+++  parse-usage
+  |=  j=json
+  ^-  (unit chat-usage)
+  =/  u=json  (gj j 'usage')
+  ?.  ?=([%o *] u)  ~
+  =/  p=@ud
+    (fall (parse-ud (gj u 'prompt_tokens')) (fall (parse-ud (gj u 'input_tokens')) 0))
+  =/  c=@ud
+    (fall (parse-ud (gj u 'completion_tokens')) (fall (parse-ud (gj u 'output_tokens')) 0))
+  =/  tot=@ud
+    (fall (parse-ud (gj u 'total_tokens')) (add p c))
+  ?:  &(=(0 p) =(0 c) =(0 tot))  ~
+  `[p c tot]
+::  +usage-json: encode token usage for browser responses
+::
+++  usage-json
+  |=  u=chat-usage
+  ^-  json
+  %-  pairs:enjs:format
+  :~  ['prompt_tokens' (numb:enjs:format prompt.u)]
+      ['completion_tokens' (numb:enjs:format completion.u)]
+      ['total_tokens' (numb:enjs:format total.u)]
   ==
 ::  +content-text: extract text from OpenAI message.content (string or
 ::  list of {type:"text", text:"..."} blocks).
@@ -468,12 +595,12 @@
     =/  t=@t  (gs el 'text')
     ?:(=('' t) ~ `t)
   (join-lines parts)
-::  +parse-chat-reply: parse OpenAI chat completion response body.
-::  Returns %& [answer model truncated] on success, or %| error on failure.
+::  +parse-chat-reply-full: parse OpenAI chat completion response body
+::  including optional token usage metrics.
 ::
-++  parse-chat-reply
+++  parse-chat-reply-full
   |=  raw=@t
-  ^-  (each [answer=@t model=@t truncated=?] @t)
+  ^-  (each [answer=@t model=@t truncated=? usage=(unit chat-usage)] @t)
   =/  parsed=(unit json)  (de:json:html raw)
   ?~  parsed  [%| 'invalid response from inference provider']
   =/  err-obj=json  (gj u.parsed 'error')
@@ -487,5 +614,96 @@
   =/  text=@t  (content-text (gj msg 'content'))
   ?:  =('' text)  [%| 'provider returned an empty answer']
   =/  fin=@t  (gs i.choices 'finish_reason')
-  [%& text (gs u.parsed 'model') =('length' fin)]
+  [%& text (gs u.parsed 'model') =('length' fin) (parse-usage u.parsed)]
+::  +parse-chat-reply: parse OpenAI chat completion response body.
+::  Returns %& [answer model truncated] on success, or %| error on failure.
+::
+++  parse-chat-reply
+  |=  raw=@t
+  ^-  (each [answer=@t model=@t truncated=?] @t)
+  =/  res=(each [answer=@t model=@t truncated=? usage=(unit chat-usage)] @t)
+    (parse-chat-reply-full raw)
+  ?:  ?=(%| -.res)  res
+  [%& answer.p.res model.p.res truncated.p.res]
+::  +parse-sse-line: parse one OpenAI-compatible SSE line into deltas
+::
+++  parse-sse-line
+  |=  raw=tape
+  ^-  (list sse-delta)
+  =/  line=tape
+    ?:  &(?=(^ raw) =(13 (rear `tape`raw)))  (snip `tape`raw)
+    raw
+  ?~  line  ~
+  ::  SSE comments (e.g. ": OPENROUTER PROCESSING") and non-data fields
+  ?:  =(':' i.line)  ~
+  =/  lt=tape  line
+  ?.  =((scag 5 lt) "data:")  ~
+  =/  rest=tape  (slag 5 lt)
+  =?  rest  &(?=(^ rest) =(' ' i.rest))  t.rest
+  ?~  rest  ~
+  ?:  =("[DONE]" rest)  ~[[%done ~]]
+  =/  parsed=(unit json)  (de:json:html (crip rest))
+  ?~  parsed  ~
+  =/  err-obj=json  (gj u.parsed 'error')
+  =/  err-msg=@t
+    ?:  ?=([%s *] err-obj)  p.err-obj
+    (gs err-obj 'message')
+  ?.  =('' err-msg)  ~[[%error err-msg]]
+  =/  out=(list sse-delta)  ~
+  =/  mod=@t  (gs u.parsed 'model')
+  =?  out  !=('' mod)  [[%model mod] out]
+  =/  choices=(list json)  (ga u.parsed 'choices')
+  =?  out  ?=(^ choices)
+    =/  d=json  (gj i.choices 'delta')
+    =/  txt=@t  (content-text (gj d 'content'))
+    =?  out  !=('' txt)  [[%text txt] out]
+    =/  fin=@t  (gs i.choices 'finish_reason')
+    =?  out  !=('' fin)  [[%finish fin] out]
+    out
+  =/  usg=(unit chat-usage)  (parse-usage u.parsed)
+  =?  out  ?=(^ usg)  [[%usage u.usg] out]
+  (flop out)
+::  +parse-sse-chunk: consume an incremental raw byte chunk on top of a
+::  carried partial-line buffer. Splitting on ASCII LF (0x0a) is UTF-8 safe
+::  because 0x0a never appears inside multibyte UTF-8 sequences.
+::
+++  parse-sse-chunk
+  |=  [buf=@t chunk=@t]
+  ^-  [rest=@t deltas=(list sse-delta)]
+  =/  combined=tape  (trip (cat 3 buf chunk))
+  =|  acc=(list sse-delta)
+  |-
+  =/  nl=(unit @ud)  (find "\0a" combined)
+  ?~  nl  [(crip combined) acc]
+  =/  line=tape  (scag u.nl combined)
+  =/  next=tape  (slag +(u.nl) combined)
+  =/  ds=(list sse-delta)  (parse-sse-line line)
+  $(combined next, acc (weld acc ds))
+::  +chunk-text-utf8: split a completed reply cord into clean UTF-8
+::  word-aligned chunks for incremental SSE delivery in proxy mode.
+::
+++  chunk-text-utf8
+  |=  [txt=@t target=@ud]
+  ^-  (list @t)
+  ?:  =('' txt)  ~
+  =/  step=@ud  ?:(=(0 target) 32 target)
+  =/  chars=(list @c)  (tuba (trip txt))
+  =|  out=(list @t)
+  |-
+  ?~  chars  (flop out)
+  =/  cs=(list @c)  chars
+  =/  len=@ud  (lent cs)
+  ?:  (lte len step)
+    (flop [(crip (tufa cs)) out])
+  =/  hi=@ud  (min len (add step 16))
+  =/  cut=@ud
+    =/  i=@ud  step
+    |-  ^-  @ud
+    ?:  (gte i hi)  step
+    =/  c=@c  (snag i cs)
+    ?:  |(=(32 c) =(10 c))  +(i)
+    $(i +(i))
+  =/  head=(list @c)  (scag cut cs)
+  =/  tail=(list @c)  (slag cut cs)
+  $(chars tail, out [(crip (tufa head)) out])
 --

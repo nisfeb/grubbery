@@ -985,8 +985,15 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
     }
     return origQueryAll.call(this, sel);
   };
-  reg('helper-backdrop', 'div');
-  reg('helper-panel', 'div');
+  reg('app', 'div');
+  reg('ask-view', 'section');
+  reg('ask-scroll', 'div');
+  reg('ask-model-chip', 'span');
+  reg('ask-usage-dock', 'aside');
+  reg('ask-usage-pill', 'div');
+  reg('ask-token-meter', 'span');
+  reg('ask-stop', 'button');
+  reg('helper-title', 'span');
   reg('helper-body', 'div');
   reg('helper-balance', 'a');
   reg('helper-meta', 'div');
@@ -996,7 +1003,7 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   reg('helper-topup-input', 'input');
   reg('helper-topup-go', 'button');
   reg('helper-topup-status', 'div');
-  reg('helper-followup', 'input');
+  reg('helper-followup', 'textarea');
   reg('helper-send', 'button');
   reg('utilities-dock', 'div');
   reg('utilities-strip', 'div');
@@ -1019,9 +1026,9 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
     window: { requestIdleCallback: () => {}, open: (u, t, f) => opened.push({ u, t, f }) },
     console,
     fetch: (url, opts) => {
-      if (url === '/apps/grubbery/helper/ask') {
+      if (url === '/apps/grubbery/helper/stream' || url === '/apps/grubbery/helper/ask') {
         asked.push(JSON.parse(opts.body));
-        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ answer: 'Use [Permissions](/apps/grubbery/permits).' }) });
+        return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: () => Promise.resolve({ answer: 'Use [Permissions](/apps/grubbery/permits).' }) });
       }
       return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
     },
@@ -1156,12 +1163,13 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   assert.equal(badOpts[0].dataset.tile, 'bad');
   cmdInput.dispatch('keydown', { key: 'Enter', preventDefault: () => {} });
   assert.equal(opened.length, 0, 'Enter on unsafe href must never call window.open');
-  assert.equal(byId.get('helper-backdrop').classList.contains('open'), true);
+  assert.equal(byId.get('ask-view').classList.contains('open'), true);
+  assert.equal(byId.get('app').classList.contains('is-ask-open'), true);
   assert.equal(asked.length, 1);
   assert.equal(asked[0].prompt, 'cal bad');
   vm.runInContext('closeHelperNow();', sb);
 
-  // Shift+Enter while tile matches are showing asks Ship Helper directly
+  // Shift+Enter while tile matches are showing asks Ask Jake directly
   cmdInput.value = 'calendar';
   cmdInput.dispatch('input');
   cmdInput.dispatch('keydown', { key: 'Enter', shiftKey: true, preventDefault: () => {} });
@@ -1170,14 +1178,14 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   assert.equal(asked[1].prompt, 'calendar');
   vm.runInContext('closeHelperNow();', sb);
 
-  // Clicking the Ship Helper row triggers askFromCmdBar
+  // Clicking the Ask Jake row triggers askFromCmdBar
   cmdInput.value = 'how do permissions work';
   cmdInput.dispatch('input');
   const qOpts = cmdResults.querySelectorAll('[data-cmd-idx]');
   assert.equal(qOpts.length, 1);
   assert.equal(qOpts[0].classList.contains('cmd-res-helper'), true);
   qOpts[0].dispatch('click', {});
-  assert.equal(byId.get('helper-backdrop').classList.contains('open'), true);
+  assert.equal(byId.get('ask-view').classList.contains('open'), true);
   assert.equal(asked.length, 3);
   assert.equal(asked[2].prompt, 'how do permissions work');
   vm.runInContext('closeHelperNow();', sb);
@@ -1228,7 +1236,7 @@ test('command bar renders matching apps, utilities, and Ship Helper directly und
   assert.equal(topupOpts.length, 1);
   assert.match(topupOpts[0].textContent, /Top up Armillary/);
   cmdInput.dispatch('keydown', { key: 'Enter', preventDefault: () => {} });
-  assert.equal(byId.get('helper-backdrop').classList.contains('open'), true);
+  assert.equal(byId.get('ask-view').classList.contains('open'), true);
   assert.equal(byId.get('helper-topup').style.display, '');
   vm.runInContext('closeHelperNow();', sb);
 

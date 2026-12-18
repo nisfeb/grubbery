@@ -647,14 +647,18 @@
             (pure:m ~)
           ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[200 ~[['content-type' 'application/json']]] `(as-octs:mimes:html '{"ok":true}')])
           (pure:m ~)
-        ::  GET /apps/grubbery/helper/status → Armillary availability & balance
-        ::  for the shell's command-bar system helper (never includes keys)
+        ::  GET /apps/grubbery/helper/status → Armillary availability, balance,
+        ::  and configured assistant name (never includes keys)
         ?:  &(=('GET' method.request.req) ?=([%helper %status ~] suffix))
-          (serve-helper-status eyre-id)
-        ::  POST /apps/grubbery/helper/ask {prompt, history?} → ask the
-        ::  Armillary-backed system helper with live ship context
+          (serve-helper-status rail eyre-id)
+        ::  POST /apps/grubbery/helper/ask {prompt, history?} → ask Ask Jake
+        ::  with live ship context (non-streaming JSON compatibility route)
         ?:  &(=('POST' method.request.req) ?=([%helper %ask ~] suffix))
           (serve-helper-ask rail eyre-id req)
+        ::  POST /apps/grubbery/helper/stream {prompt, history?} → streaming
+        ::  SSE chat response with live token deltas and usage metrics
+        ?:  &(=('POST' method.request.req) ?=([%helper %stream ~] suffix))
+          (serve-helper-stream rail eyre-id req)
         ::  GET /apps/grubbery/update-window: the ship's update window
         ?:  &(=('GET' method.request.req) ?=([%update-window ~] suffix))
           ;<  cfg=(unit json)  bind:m
@@ -5151,6 +5155,8 @@
         ::  thing that scrolls -- has its height. Off: a ship you have
         ::  not told otherwise opens showing what is waiting.
         ['bento-collapsed' b+|]
+        ::  assistant-name: configurable name for the built-in AI assistant
+        ['assistant-name' s+'Jake']
     ==
   =/  merged=(map @t json)  (~(uni by dflt) have)
   =.  merged
@@ -5159,6 +5165,9 @@
   =.  merged
     %+  ~(put by merged)  'order'
     (clean-name-list (fall (~(get by merged) 'order') a+~))
+  =.  merged
+    %+  ~(put by merged)  'assistant-name'
+    s+(clean-assistant-name:helper (gs:helper [%o merged] 'assistant-name'))
   [%o merged]
 ::  +read-launcher: the launcher's preferences, defaults filled in.
 ::
@@ -5223,7 +5232,16 @@
     (peek-as:io (nex-road:io rail [%& / %'tile-kinds.json']) ,json)
   ?~  kv  (pure:m ~)
   (pure:m (tile-picks:tile-cat u.kv))
-::  === Ship Helper (Armillary-backed command bar guide) ===
+::  === Ask Jake (Armillary-backed shell AI assistant) ===
+::
+::  +read-assistant-name: configured assistant name from launcher.json
+::
+++  read-assistant-name
+  |=  rail=rail:tarball
+  =/  m  (fiber:fiber:nexus ,@t)
+  ^-  form:m
+  ;<  prefs=json  bind:m  (read-launcher rail)
+  (pure:m (clean-assistant-name:helper (gs:helper prefs 'assistant-name')))
 ::
 ::  +find-armillary-base: fixed canonical path to this ship's Armillary
 ::  instance (matches Armillary and Orrery; never trusts /sys/link).
@@ -5432,14 +5450,305 @@
   ;<  ~  bind:m  (send-request:io req)
   ;<  now=@da  bind:m  get-time:io
   ;<  ~  bind:m  (set-timer:io wir (add now span))
+  |-
   ;<  got=helper-fetch-in  bind:m  (take-helper-fetch wir)
-  ;<  ~  bind:m  (cancel-timer:io wir)
-  ?:  ?=(%cancel -.got)   (pure:m [%cancel 0 ''])
-  ?:  ?=(%timeout -.got)  (pure:m [%timeout 0 ''])
+  ?:  ?=(%cancel -.got)
+    ;<  ~  bind:m  (cancel-timer:io wir)
+    (pure:m [%cancel 0 ''])
+  ?:  ?=(%timeout -.got)
+    ;<  ~  bind:m  (cancel-timer:io wir)
+    (pure:m [%timeout 0 ''])
   =/  r=client-response:iris  resp.got
+  ?:  ?=(%progress -.r)  $
+  ;<  ~  bind:m  (cancel-timer:io wir)
   ?.  ?=(%finished -.r)  (pure:m [%cancel 0 ''])
   =/  txt=@t  ?~(full-file.r '' q.data.u.full-file.r)
   (pure:m [%ok status-code.response-header.r txt])
+::  +helper-sse-header: SSE response header disabling proxy buffering
+::
+++  helper-sse-header
+  ^-  response-header:http
+  :-  200
+  :~  ['content-type' 'text/event-stream']
+      ['cache-control' 'no-cache']
+      ['connection' 'keep-alive']
+      ['x-accel-buffering' 'no']
+  ==
+::  +send-helper-sse: emit one named JSON SSE event on an open stream
+::
+++  send-helper-sse
+  |=  [eyre-id=@ta event=@t jon=json]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  =/  ev=sse-event:http-utils  [~ `event ~[(en:json:html jon)]]
+  (send-data:http-res:io eyre-id `(sse-encode:http-utils ~[ev]))
+::  +emit-helper-chunks: stream a list of UTF-8 text chunks as SSE deltas
+::
+++  emit-helper-chunks
+  |=  [eyre-id=@ta chunks=(list @t)]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  |-
+  ?~  chunks  (pure:m ~)
+  ;<  ~  bind:m
+    (send-helper-sse eyre-id 'delta' (pairs:enjs:format ~[['text' s+i.chunks]]))
+  $(chunks t.chunks)
+::  +helper-upstream-error-msg: extract readable error message from upstream HTTP error
+::
+++  helper-upstream-error-msg
+  |=  [status=@ud body=@t]
+  ^-  [@ud @t]
+  =/  code=@ud  ?:(=(402 status) 402 502)
+  =/  parsed=(unit json)  (de:json:html body)
+  =/  err-obj=json  ?~(parsed ~ (gj:helper u.parsed 'error'))
+  =/  err-msg=@t
+    ?:  ?=([%s *] err-obj)  p.err-obj
+    (gs:helper err-obj 'message')
+  =/  msg=@t
+    ?.  =('' err-msg)  err-msg
+    ?:  =(402 status)  'Your Armillary balance is empty. Top up in Armillary to continue.'
+    ?:  =('' body)  'Could not reach the inference provider. Check Armillary\'s connection and public URL.'
+    (rap 3 'Inference provider returned HTTP ' (crip (a-co:co status)) '.' ~)
+  [code msg]
+::  +helper-done-json: build final SSE done payload with optional usage
+::
+++  helper-done-json
+  |=  [model=@t truncated=? usage=(unit chat-usage:helper) after=armillary-state:helper aname=@t]
+  ^-  json
+  =/  fields=(list [@t json])
+    :~  ['model' s+model]
+        ['truncated' b+truncated]
+        ['status' (status-json-with-name:helper after aname)]
+    ==
+  =?  fields  ?=(^ usage)
+    (snoc fields ['usage' (usage-json:helper u.usage)])
+  (pairs:enjs:format fields)
+::  +apply-sse-deltas: emit text deltas live and fold metadata/usage/errors
+::
+++  apply-sse-deltas
+  |=  $:  eyre-id=@ta
+          ds=(list sse-delta:helper)
+          sent=?
+          used-model=@t
+          truncated=?
+          usage=(unit chat-usage:helper)
+          stream-err=@t
+      ==
+  =/  m
+    (fiber:fiber:nexus ,[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t])
+  ^-  form:m
+  |-
+  ?~  ds  (pure:m [sent used-model truncated usage stream-err])
+  ?-    -.i.ds
+      %text
+    ;<  ~  bind:m
+      (send-helper-sse eyre-id 'delta' (pairs:enjs:format ~[['text' s+text.i.ds]]))
+    $(ds t.ds, sent &)
+      %model
+    $(ds t.ds, used-model model.i.ds)
+      %finish
+    $(ds t.ds, truncated |(truncated =('length' reason.i.ds)))
+      %usage
+    $(ds t.ds, usage `usage.i.ds)
+      %error
+    $(ds t.ds, stream-err msg.i.ds)
+      %done
+    $(ds t.ds)
+  ==
+::  +stream-via-nonstreaming: call non-streaming upstream (Armillary proxy
+::  mode or fallback) and stream UTF-8 chunks over the already-open SSE pipe.
+::
+++  stream-via-nonstreaming
+  |=  [eyre-id=@ta arm=armillary-state:helper aname=@t body=json]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  res=[kind=?(%ok %cancel %timeout) status=@ud body=@t]  bind:m
+    (helper-fetch-post (chat-url:helper base-url.arm) key.arm body ~m2)
+  ;<  after=armillary-state:helper  bind:m  read-armillary-state
+  ?:  ?=(%timeout kind.res)
+    ;<  ~  bind:m
+      %^  send-helper-sse  eyre-id  'error'
+      %-  pairs:enjs:format
+      :~  ['error' s+'No answer from the inference provider within two minutes.']
+          ['code' (numb:enjs:format 504)]
+          ['status' (status-json-with-name:helper after aname)]
+      ==
+    (send-kick:http-res:io eyre-id)
+  ?:  ?=(%cancel kind.res)
+    ;<  ~  bind:m
+      %^  send-helper-sse  eyre-id  'error'
+      %-  pairs:enjs:format
+      :~  ['error' s+'Could not reach the inference provider. Check Armillary\'s connection and public URL.']
+          ['code' (numb:enjs:format 502)]
+          ['status' (status-json-with-name:helper after aname)]
+      ==
+    (send-kick:http-res:io eyre-id)
+  ?.  &((gte status.res 200) (lth status.res 300))
+    =/  [code=@ud msg=@t]  (helper-upstream-error-msg status.res body.res)
+    ;<  ~  bind:m
+      %^  send-helper-sse  eyre-id  'error'
+      %-  pairs:enjs:format
+      :~  ['error' s+msg]
+          ['code' (numb:enjs:format code)]
+          ['status' (status-json-with-name:helper after aname)]
+      ==
+    (send-kick:http-res:io eyre-id)
+  =/  reply=(each [answer=@t model=@t truncated=? usage=(unit chat-usage:helper)] @t)
+    (parse-chat-reply-full:helper body.res)
+  ?:  ?=(%| -.reply)
+    ;<  ~  bind:m
+      %^  send-helper-sse  eyre-id  'error'
+      %-  pairs:enjs:format
+      :~  ['error' s+p.reply]
+          ['code' (numb:enjs:format 502)]
+          ['status' (status-json-with-name:helper after aname)]
+      ==
+    (send-kick:http-res:io eyre-id)
+  =/  chunks=(list @t)  (chunk-text-utf8:helper answer.p.reply 32)
+  ;<  ~  bind:m  (emit-helper-chunks eyre-id chunks)
+  =/  used-model=@t
+    ?:(=('' model.p.reply) model.after model.p.reply)
+  ;<  ~  bind:m
+    %^  send-helper-sse  eyre-id  'done'
+    (helper-done-json used-model truncated.p.reply usage.p.reply after aname)
+  (send-kick:http-res:io eyre-id)
+::  +stream-via-upstream-sse: stream live tokens from a streaming-capable
+::  upstream (Armillary lease / OpenRouter) via /sys/iris %progress events,
+::  falling back to non-streaming if the upstream rejects stream=true.
+::
+++  stream-via-upstream-sse
+  |=  $:  eyre-id=@ta
+          arm=armillary-state:helper
+          aname=@t
+          stream-body=json
+          fallback-body=json
+      ==
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  =/  heads=(list [@t @t])
+    :~  ['content-type' 'application/json']
+        ['accept' 'text/event-stream']
+        ['authorization' (rap 3 'Bearer ' key.arm ~)]
+    ==
+  =/  req=request:http
+    [%'POST' (chat-url:helper base-url.arm) heads `(as-octs:mimes:html (en:json:html stream-body))]
+  ;<  wir=wire  bind:m  (nonce:io /helper-stream)
+  ;<  ~  bind:m  (send-request:io req)
+  ;<  now=@da  bind:m  get-time:io
+  ;<  ~  bind:m  (set-timer:io wir (add now ~m2))
+  =/  buf=@t  ''
+  =/  sent=?  |
+  =/  used-model=@t  model.arm
+  =/  truncated=?  |
+  =/  usage=(unit chat-usage:helper)  ~
+  =/  stream-err=@t  ''
+  |-
+  ;<  got=helper-fetch-in  bind:m  (take-helper-fetch wir)
+  ?:  ?=(%timeout -.got)
+    ;<  ~  bind:m  (cancel-timer:io wir)
+    ;<  after=armillary-state:helper  bind:m  read-armillary-state
+    ;<  ~  bind:m
+      %^  send-helper-sse  eyre-id  'error'
+      %-  pairs:enjs:format
+      :~  ['error' s+'No answer from the inference provider within two minutes.']
+          ['code' (numb:enjs:format 504)]
+          ['status' (status-json-with-name:helper after aname)]
+      ==
+    (send-kick:http-res:io eyre-id)
+  ?:  ?=(%cancel -.got)
+    ;<  ~  bind:m  (cancel-timer:io wir)
+    ;<  after=armillary-state:helper  bind:m  read-armillary-state
+    ;<  ~  bind:m
+      %^  send-helper-sse  eyre-id  'error'
+      %-  pairs:enjs:format
+      :~  ['error' s+'Could not reach the inference provider. Check Armillary\'s connection and public URL.']
+          ['code' (numb:enjs:format 502)]
+          ['status' (status-json-with-name:helper after aname)]
+      ==
+    (send-kick:http-res:io eyre-id)
+  =/  r=client-response:iris  resp.got
+  ?:  ?=(%progress -.r)
+    =/  sc=@ud  status-code.response-header.r
+    ?.  &((gte sc 200) (lth sc 300) ?=(^ incremental.r))  $
+    =/  parsed=[rest=@t deltas=(list sse-delta:helper)]
+      (parse-sse-chunk:helper buf q.u.incremental.r)
+    ;<  st=[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t]
+      bind:m
+      (apply-sse-deltas eyre-id deltas.parsed sent used-model truncated usage stream-err)
+    $(buf rest.parsed, sent sent.st, used-model used-model.st, truncated truncated.st, usage usage.st, stream-err stream-err.st)
+  ;<  ~  bind:m  (cancel-timer:io wir)
+  ?.  ?=(%finished -.r)
+    ;<  after=armillary-state:helper  bind:m  read-armillary-state
+    ;<  ~  bind:m
+      %^  send-helper-sse  eyre-id  'error'
+      %-  pairs:enjs:format
+      :~  ['error' s+'Could not reach the inference provider.']
+          ['code' (numb:enjs:format 502)]
+          ['status' (status-json-with-name:helper after aname)]
+      ==
+    (send-kick:http-res:io eyre-id)
+  =/  sc=@ud  status-code.response-header.r
+  =/  full-txt=@t  ?~(full-file.r '' q.data.u.full-file.r)
+  ?.  &((gte sc 200) (lth sc 300))
+    ::  If upstream rejected stream=true before any token went out, fall back cleanly
+    ?:  &(!sent |(=(400 sc) =(422 sc) =(501 sc)))
+      (stream-via-nonstreaming eyre-id arm aname fallback-body)
+    ;<  after=armillary-state:helper  bind:m  read-armillary-state
+    =/  [code=@ud msg=@t]  (helper-upstream-error-msg sc full-txt)
+    ;<  ~  bind:m
+      %^  send-helper-sse  eyre-id  'error'
+      %-  pairs:enjs:format
+      :~  ['error' s+msg]
+          ['code' (numb:enjs:format code)]
+          ['status' (status-json-with-name:helper after aname)]
+      ==
+    (send-kick:http-res:io eyre-id)
+  ::  2xx finished: flush remaining SSE buffer or parse full-file if iris buffered everything
+  ;<  st=[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t]
+    bind:m
+    ?:  sent
+      ?:  =('' buf)  (pure:(fiber:fiber:nexus ,[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t]) [sent used-model truncated usage stream-err])
+      (apply-sse-deltas eyre-id (parse-sse-line:helper (trip buf)) sent used-model truncated usage stream-err)
+    =/  raw-sse=@t  ?:(=('' full-txt) buf full-txt)
+    =/  p1=[rest=@t deltas=(list sse-delta:helper)]  (parse-sse-chunk:helper '' raw-sse)
+    =/  tail-ds=(list sse-delta:helper)
+      ?:(=('' rest.p1) ~ (parse-sse-line:helper (trip rest.p1)))
+    =/  all-ds=(list sse-delta:helper)  (weld deltas.p1 tail-ds)
+    ?^  all-ds
+      (apply-sse-deltas eyre-id all-ds sent used-model truncated usage stream-err)
+    ::  Upstream ignored stream=true and returned a plain JSON completion
+    =/  rep=(each [answer=@t model=@t truncated=? usage=(unit chat-usage:helper)] @t)
+      (parse-chat-reply-full:helper full-txt)
+    ?:  ?=(%| -.rep)
+      (pure:(fiber:fiber:nexus ,[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t]) [| used-model truncated usage p.rep])
+    ;<  ~  bind:(fiber:fiber:nexus ,[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t])
+      (emit-helper-chunks eyre-id (chunk-text-utf8:helper answer.p.rep 32))
+    =/  m-out=@t  ?:(=('' model.p.rep) used-model model.p.rep)
+    (pure:(fiber:fiber:nexus ,[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t]) [& m-out truncated.p.rep usage.p.rep ''])
+  ;<  after=armillary-state:helper  bind:m  read-armillary-state
+  ?:  &(!sent.st !=('' stream-err.st))
+    ;<  ~  bind:m
+      %^  send-helper-sse  eyre-id  'error'
+      %-  pairs:enjs:format
+      :~  ['error' s+stream-err.st]
+          ['code' (numb:enjs:format 502)]
+          ['status' (status-json-with-name:helper after aname)]
+      ==
+    (send-kick:http-res:io eyre-id)
+  ?.  sent.st
+    ;<  ~  bind:m
+      %^  send-helper-sse  eyre-id  'error'
+      %-  pairs:enjs:format
+      :~  ['error' s+'provider returned an empty answer']
+          ['code' (numb:enjs:format 502)]
+          ['status' (status-json-with-name:helper after aname)]
+      ==
+    (send-kick:http-res:io eyre-id)
+  =/  final-model=@t  ?:(=('' used-model.st) model.after used-model.st)
+  ;<  ~  bind:m
+    %^  send-helper-sse  eyre-id  'done'
+    (helper-done-json final-model truncated.st usage.st after aname)
+  (send-kick:http-res:io eyre-id)
 ::  +send-helper-json: send a JSON HTTP response from the helper routes
 ::
 ++  send-helper-json
@@ -5451,11 +5760,56 @@
 ::  +serve-helper-status: GET /apps/grubbery/helper/status
 ::
 ++  serve-helper-status
-  |=  eyre-id=@ta
+  |=  [rail=rail:tarball eyre-id=@ta]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   ;<  arm=armillary-state:helper  bind:m  read-armillary-state
-  (send-helper-json eyre-id 200 (status-json:helper arm))
+  ;<  aname=@t  bind:m  (read-assistant-name rail)
+  (send-helper-json eyre-id 200 (status-json-with-name:helper arm aname))
+::  +serve-helper-stream: POST /apps/grubbery/helper/stream
+::
+++  serve-helper-stream
+  |=  [rail=rail:tarball eyre-id=@ta req=inbound-request:eyre]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  =/  jon=json
+    %+  fall  (de:json:html ?~(body.request.req '' q.u.body.request.req))
+    *json
+  =/  prompt=@t  (gs:helper jon 'prompt')
+  ?:  =('' prompt)
+    %^  send-helper-json  eyre-id  400
+    (pairs:enjs:format ~[['error' s+'prompt required']])
+  ;<  arm=armillary-state:helper  bind:m  read-armillary-state
+  ;<  aname=@t  bind:m  (read-assistant-name rail)
+  ?.  configured.arm
+    %^  send-helper-json  eyre-id  503
+    %-  pairs:enjs:format
+    :~  ['error' s+'Armillary is not configured on this ship. Open Armillary to connect a vendor or provider.']
+        ['status' (status-json-with-name:helper arm aname)]
+    ==
+  ?.  funded.arm
+    %^  send-helper-json  eyre-id  402
+    %-  pairs:enjs:format
+    :~  ['error' s+'Your Armillary balance is empty. Top up to continue chatting.']
+        ['status' (status-json-with-name:helper arm aname)]
+    ==
+  =/  hist=(list chat-turn:helper)  (parse-history:helper jon)
+  ;<  ctx=ship-context:helper  bind:m  (gather-ship-context rail arm)
+  =/  sys=@t  (build-system-prompt-named:helper q.q.helper-prompt aname ctx)
+  =/  nonstream-body=json  (build-chat-body:helper model.arm sys hist prompt)
+  ;<  ~  bind:m  (send-header:http-res:io eyre-id helper-sse-header)
+  ;<  ~  bind:m
+    %^  send-helper-sse  eyre-id  'meta'
+    %-  pairs:enjs:format
+    :~  ['model' s+model.arm]
+        ['assistant_name' s+aname]
+        ['mode' s+mode.arm]
+        ['streaming' b+&]
+    ==
+  ?:  (supports-upstream-stream:helper arm)
+    =/  stream-body=json  (build-stream-chat-body:helper model.arm sys hist prompt)
+    (stream-via-upstream-sse eyre-id arm aname stream-body nonstream-body)
+  (stream-via-nonstreaming eyre-id arm aname nonstream-body)
 ::  +serve-helper-ask: POST /apps/grubbery/helper/ask
 ::
 ++  serve-helper-ask
@@ -5470,21 +5824,22 @@
     %^  send-helper-json  eyre-id  400
     (pairs:enjs:format ~[['error' s+'prompt required']])
   ;<  arm=armillary-state:helper  bind:m  read-armillary-state
+  ;<  aname=@t  bind:m  (read-assistant-name rail)
   ?.  configured.arm
     %^  send-helper-json  eyre-id  503
     %-  pairs:enjs:format
     :~  ['error' s+'Armillary is not configured on this ship. Open Armillary to connect a vendor or provider.']
-        ['status' (status-json:helper arm)]
+        ['status' (status-json-with-name:helper arm aname)]
     ==
   ?.  funded.arm
     %^  send-helper-json  eyre-id  402
     %-  pairs:enjs:format
     :~  ['error' s+'Your Armillary balance is empty. Top up in Armillary to ask questions.']
-        ['status' (status-json:helper arm)]
+        ['status' (status-json-with-name:helper arm aname)]
     ==
   =/  hist=(list chat-turn:helper)  (parse-history:helper jon)
   ;<  ctx=ship-context:helper  bind:m  (gather-ship-context rail arm)
-  =/  sys=@t  (build-system-prompt:helper q.q.helper-prompt ctx)
+  =/  sys=@t  (build-system-prompt-named:helper q.q.helper-prompt aname ctx)
   =/  body=json  (build-chat-body:helper model.arm sys hist prompt)
   ;<  res=[kind=?(%ok %cancel %timeout) status=@ud body=@t]  bind:m
     (helper-fetch-post (chat-url:helper base-url.arm) key.arm body ~m2)
@@ -5494,45 +5849,38 @@
     %^  send-helper-json  eyre-id  504
     %-  pairs:enjs:format
     :~  ['error' s+'No answer from the inference provider within two minutes.']
-        ['status' (status-json:helper after)]
+        ['status' (status-json-with-name:helper after aname)]
     ==
   ?:  ?=(%cancel kind.res)
     %^  send-helper-json  eyre-id  502
     %-  pairs:enjs:format
     :~  ['error' s+'Could not reach the inference provider. Check Armillary\'s connection and public URL.']
-        ['status' (status-json:helper after)]
+        ['status' (status-json-with-name:helper after aname)]
     ==
   ?.  &((gte status.res 200) (lth status.res 300))
-    =/  code=@ud  ?:(=(402 status.res) 402 502)
-    =/  parsed=(unit json)  (de:json:html body.res)
-    =/  err-obj=json  ?~(parsed ~ (gj:helper u.parsed 'error'))
-    =/  err-msg=@t
-      ?:  ?=([%s *] err-obj)  p.err-obj
-      (gs:helper err-obj 'message')
-    =/  msg=@t
-      ?.  =('' err-msg)  err-msg
-      ?:  =(402 status.res)  'Your Armillary balance is empty. Top up in Armillary to continue.'
-      ?:  =('' body.res)  'Could not reach the inference provider. Check Armillary\'s connection and public URL.'
-      (rap 3 'Inference provider returned HTTP ' (crip (a-co:co status.res)) '.' ~)
+    =/  [code=@ud msg=@t]  (helper-upstream-error-msg status.res body.res)
     %^  send-helper-json  eyre-id  code
     %-  pairs:enjs:format
     :~  ['error' s+msg]
-        ['status' (status-json:helper after)]
+        ['status' (status-json-with-name:helper after aname)]
     ==
-  =/  reply=(each [answer=@t model=@t truncated=?] @t)  (parse-chat-reply:helper body.res)
+  =/  reply=(each [answer=@t model=@t truncated=? usage=(unit chat-usage:helper)] @t)
+    (parse-chat-reply-full:helper body.res)
   ?:  ?=(%| -.reply)
     %^  send-helper-json  eyre-id  502
     %-  pairs:enjs:format
     :~  ['error' s+p.reply]
-        ['status' (status-json:helper after)]
+        ['status' (status-json-with-name:helper after aname)]
     ==
   =/  used-model=@t
     ?:(=('' model.p.reply) model.after model.p.reply)
-  %^  send-helper-json  eyre-id  200
-  %-  pairs:enjs:format
-  :~  ['answer' s+answer.p.reply]
-      ['model' s+used-model]
-      ['truncated' b+truncated.p.reply]
-      ['status' (status-json:helper after)]
-  ==
+  =/  fields=(list [@t json])
+    :~  ['answer' s+answer.p.reply]
+        ['model' s+used-model]
+        ['truncated' b+truncated.p.reply]
+        ['status' (status-json-with-name:helper after aname)]
+    ==
+  =?  fields  ?=(^ usage.p.reply)
+    (snoc fields ['usage' (usage-json:helper u.usage.p.reply)])
+  (send-helper-json eyre-id 200 (pairs:enjs:format fields))
 --

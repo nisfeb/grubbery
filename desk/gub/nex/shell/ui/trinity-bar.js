@@ -156,8 +156,49 @@
     if (!st.configured) return 'none';
     var n = Number(st.balance_micro);
     if (!isFinite(n) || n <= 0) return 'empty';
-    if (n < 250000) return 'low';
+    if (st.low_balance || n < 1000000) return 'low';
     return 'ok';
+  }
+
+  function cleanAssistantName(raw) {
+    var s = String(raw == null ? '' : raw)
+      .replace(/[\u0000-\u001f[\]()``]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!s) return 'Jake';
+    var chars = Array.from(s);
+    return chars.length > 32 ? chars.slice(0, 32).join('').trim() || 'Jake' : s;
+  }
+
+  function parseSseFrames(buffer, chunk) {
+    var combined = String(buffer || '') + String(chunk || '');
+    var normalized = combined.replace(/\r\n/g, '\n');
+    var parts = normalized.split('\n\n');
+    var rest = parts.pop();
+    var events = [];
+    for (var i = 0; i < parts.length; i++) {
+      var block = parts[i];
+      if (!block || !block.trim()) continue;
+      var lines = block.split('\n');
+      var evName = 'message';
+      var dataLines = [];
+      for (var j = 0; j < lines.length; j++) {
+        var ln = lines[j];
+        if (!ln || ln.charAt(0) === ':') continue;
+        if (ln.slice(0, 6) === 'event:') evName = ln.slice(6).trim() || 'message';
+        else if (ln.slice(0, 5) === 'data:') {
+          var v = ln.slice(5);
+          if (v.charAt(0) === ' ') v = v.slice(1);
+          dataLines.push(v);
+        }
+      }
+      if (!dataLines.length) continue;
+      var rawData = dataLines.join('\n');
+      var parsed = rawData;
+      try { parsed = JSON.parse(rawData); } catch (e) {}
+      events.push({ event: evName, data: parsed, raw: rawData });
+    }
+    return { rest: rest, events: events };
   }
 
   var MAX_TOPUP_MICRO = 10000000000; // $10,000 cap
@@ -400,17 +441,19 @@
   // 3. Quick Call (Dialer)
   function resolveDailyActions(tiles, helperStatus) {
     var hs = helperStatus || {};
+    var aName = cleanAssistantName(hs.assistant_name || 'Jake');
+    var aTitle = 'Ask ' + aName;
     var aiBadge = '';
     var aiTone = 'accent';
-    var aiSub = 'Ask about your ship, apps, or settings';
+    var aiSub = 'Ask about your ship, friends, or apps';
     if (hs.ready) {
       aiBadge = hs.free ? 'Free' : (hs.balance_text || 'Ready');
       aiTone = hs.free ? 'accent' : (balanceTone(hs) === 'low' ? 'amber' : 'green');
-      aiSub = hs.model ? ('AI chat · ' + hs.model) : 'AI chat powered by Armillary';
+      aiSub = hs.model ? ('Full-page AI chat · ' + hs.model) : 'Full-page AI chat powered by Armillary';
     } else if (hs.configured && !hs.funded && !hs.free) {
       aiBadge = 'Top up';
       aiTone = 'amber';
-      aiSub = 'Add Armillary credit to chat with Jake';
+      aiSub = 'Add Armillary credit to chat with ' + aName;
     } else {
       aiBadge = 'AI';
       aiTone = 'muted';
@@ -434,7 +477,7 @@
     return {
       ai: {
         id: 'ask-jake',
-        label: 'Ask Jake',
+        label: aTitle,
         subtitle: aiSub,
         badge: aiBadge,
         tone: aiTone,
@@ -1092,6 +1135,7 @@
               '<span id="gtb-ai-title" class="gtb-ai-title">Ask Jake</span>' +
             '</div>' +
             '<div class="gtb-ai-head-r">' +
+              '<a id="gtb-ai-full" class="gtb-hdr-btn" href="/apps/grubbery/ask" title="Open full-page chat">Full page &nearr;</a>' +
               '<a id="gtb-ai-bal" class="gtb-pill" href="/apps/armillary" target="_blank" rel="noopener" style="display:none"></a>' +
               '<button id="gtb-ai-topup-btn" class="gtb-hdr-btn" type="button" style="display:none">Top up</button>' +
               '<button id="gtb-ai-close" class="gtb-hdr-btn" type="button">Close</button>' +
@@ -1725,15 +1769,29 @@
         if (this._openPanel === 'ai') this._renderAiModal();
       }
 
+      _assistantName() {
+        var st = this._state.helperStatus || {};
+        var prefs = this._state.prefs || {};
+        return cleanAssistantName(prefs['assistant-name'] || st.assistant_name || 'Jake');
+      }
+
+      _assistantTitle() {
+        return 'Ask ' + this._assistantName();
+      }
+
       _renderAiTrigger() {
         var btn = this.$('gtb-ai-btn');
         if (!btn) return;
         var st = this._state.helperStatus || {};
-        btn.classList.toggle('is-amber', this._aiNeedsTopup());
+        var title = this._assistantTitle();
+        var lbl = btn.querySelector ? btn.querySelector('.gtb-ai-label') : null;
+        if (lbl) lbl.textContent = title;
+        btn.setAttribute('aria-label', title);
+        btn.classList.toggle('is-amber', this._aiNeedsTopup() || balanceTone(st) === 'low');
         btn.classList.toggle('is-muted', !st.ready && !this._aiNeedsTopup());
         btn.title = st.ready
-          ? ('Ask Jake (' + (st.free ? 'Free' : (st.balance_text || 'Ready')) + ')')
-          : (this._aiNeedsTopup() ? 'Ask Jake (Armillary balance empty, top up)' : 'Ask Jake');
+          ? (title + ' (' + (st.free ? 'Free' : (st.balance_text || 'Ready')) + ')')
+          : (this._aiNeedsTopup() ? (title + ' (Armillary balance empty, top up)') : title);
       }
 
       _fillAvatarBox(el, profile, ship) {
@@ -1936,6 +1994,10 @@
       /* Standalone Ask Jake Modal (used in Lattice, Calendar, Permits, etc.) */
       _renderAiModal() {
         var st = this._state.helperStatus || {};
+        var aName = this._assistantName();
+        var aTitle = this._assistantTitle();
+        var ttlEl = this.$('gtb-ai-title');
+        if (ttlEl) ttlEl.textContent = aTitle;
         var bal = this.$('gtb-ai-bal');
         var tuBtn = this.$('gtb-ai-topup-btn');
         var tuBox = this.$('gtb-ai-topup');
@@ -1951,12 +2013,16 @@
             bal.style.display = 'none';
           }
         }
-        if (tuBtn) tuBtn.style.display = canTopup ? '' : 'none';
+        if (tuBtn) {
+          tuBtn.style.display = canTopup ? '' : 'none';
+          tuBtn.textContent = balanceTone(st) === 'empty' ? 'Top up now' : 'Top up';
+        }
         if (tuBox) tuBox.classList.toggle('open', canTopup && this._topupOpen);
 
         var body = this.$('gtb-ai-body');
         if (body && global.document && global.document.createElement) {
           var aiSig = JSON.stringify({
+            name: aName,
             turns: this._aiTurns,
             busy: this._aiBusy,
             configured: !!st.configured,
@@ -1971,7 +2037,7 @@
               if (this._aiNeedsTopup()) {
                 var note = global.document.createElement('div');
                 note.className = 'gtb-ai-note';
-                note.textContent = 'Your Armillary balance is ' + (st.balance_text || '$0.00') + '. Top up above to chat with Jake.';
+                note.textContent = 'Your Armillary balance is ' + (st.balance_text || '$0.00') + '. Top up above to chat with ' + aName + '.';
                 body.appendChild(note);
               } else if (!st.configured) {
                 var unc = global.document.createElement('div');
@@ -1982,7 +2048,7 @@
                 var wel = global.document.createElement('div');
                 wel.className = 'gtb-ai-welcome';
                 var wp = global.document.createElement('p');
-                wp.textContent = 'Ask Jake about your ship, apps, permissions, usergroups, or settings.';
+                wp.textContent = aTitle + ' about your ship, friends, apps, permissions, or settings.';
                 wel.appendChild(wp);
                 var chips = global.document.createElement('div');
                 chips.className = 'gtb-starters';
@@ -2016,16 +2082,14 @@
                 }
               } else {
                 d.className = 'gtb-turn-a';
-                d.innerHTML = renderMarkdown(t.content);
+                if (t.streaming && !t.content) {
+                  d.textContent = st.model ? ('Streaming from ' + st.model + '\u2026') : 'Thinking\u2026';
+                } else {
+                  d.innerHTML = renderMarkdown(t.content);
+                }
               }
               body.appendChild(d);
             });
-            if (this._aiBusy) {
-              var ld = global.document.createElement('div');
-              ld.className = 'gtb-turn-a';
-              ld.textContent = st.model ? ('Asking ' + st.model + '\u2026') : 'Thinking\u2026';
-              body.appendChild(ld);
-            }
             body.scrollTop = body.scrollHeight;
           }
         }
@@ -2033,7 +2097,11 @@
         var inp = this.$('gtb-ai-input');
         var send = this.$('gtb-ai-send');
         var disabled = this._aiBusy || !st.ready;
-        if (inp) inp.disabled = disabled;
+        if (inp) {
+          inp.disabled = disabled;
+          inp.placeholder = aTitle + ' anything about your ship\u2026';
+          inp.setAttribute('aria-label', aTitle);
+        }
         if (send) send.disabled = disabled;
 
         var meta = this.$('gtb-ai-meta');
@@ -2049,59 +2117,122 @@
         if (typeof global.fetch !== 'function') return;
         var prior = buildPriorHistory(this._aiTurns);
         var userTurn = { role: 'user', content: question };
+        var aiTurn = { role: 'assistant', content: '', streaming: true };
         this._aiTurns.push(userTurn);
+        this._aiTurns.push(aiTurn);
         this._aiBusy = true;
         var seq = ++this._aiSeq;
         this._renderAiModal();
 
-        global.fetch('/apps/grubbery/helper/ask', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt: question, history: prior })
-        })
-          .then((r) => r.json().catch(function() { return {}; }).then(function(d) {
-            return { ok: r.ok, statusCode: r.status, data: d || {} };
-          }))
-          .then((res) => {
-            if (seq !== this._aiSeq) return;
-            this._aiBusy = false;
-            if (res.data.status) {
-              this._state.helperStatus = Object.assign({}, this._state.helperStatus, res.data.status);
-              this._renderAiTrigger();
-            }
-            if (res.ok && res.data.answer) {
-              if (res.data.model) this._aiLastModel = res.data.model;
-              this._aiTurns.push({ role: 'assistant', content: res.data.answer });
-            } else {
-              userTurn.failed = true;
-              this._aiTurns.push({
-                role: 'assistant',
-                content: res.data.error || ('Ask Jake failed (' + res.statusCode + ').'),
-                error: true,
-                emptyBalance: res.statusCode === 402
-              });
-            }
-            this._renderAiModal();
-            if (this._openPanel === 'ai') {
-              var inpAfter = this.$('gtb-ai-input');
-              if (inpAfter && !inpAfter.disabled && inpAfter.focus) inpAfter.focus();
-            }
-          })
-          .catch(() => {
-            if (seq !== this._aiSeq) return;
-            this._aiBusy = false;
+        var payload = JSON.stringify({ prompt: question, history: prior });
+        var focusInput = () => {
+          if (this._openPanel === 'ai') {
+            var inpAfter = this.$('gtb-ai-input');
+            if (inpAfter && !inpAfter.disabled && inpAfter.focus) inpAfter.focus();
+          }
+        };
+        var finishErr = (msg, emptyBalance) => {
+          if (seq !== this._aiSeq) return;
+          this._aiBusy = false;
+          aiTurn.streaming = false;
+          if (!aiTurn.content) {
             userTurn.failed = true;
-            this._aiTurns.push({
-              role: 'assistant',
-              content: 'Could not reach your ship to answer that question.',
-              error: true
-            });
-            this._renderAiModal();
-            if (this._openPanel === 'ai') {
-              var inpErr = this.$('gtb-ai-input');
-              if (inpErr && !inpErr.disabled && inpErr.focus) inpErr.focus();
+            aiTurn.error = true;
+            aiTurn.content = msg;
+            aiTurn.emptyBalance = !!emptyBalance;
+          }
+          this._renderAiModal();
+          focusInput();
+        };
+        var finishOk = (answer, modelName) => {
+          if (seq !== this._aiSeq) return;
+          this._aiBusy = false;
+          aiTurn.streaming = false;
+          if (answer) aiTurn.content = answer;
+          if (modelName) this._aiLastModel = modelName;
+          this._renderAiModal();
+          focusInput();
+        };
+        var handleJson = (r) => r.json().catch(function() { return {}; }).then((d) => {
+          if (seq !== this._aiSeq) return;
+          d = d || {};
+          if (d.status) {
+            this._state.helperStatus = Object.assign({}, this._state.helperStatus, d.status);
+            this._renderAiTrigger();
+          }
+          if (r.ok && d.answer) finishOk(d.answer, d.model || '');
+          else finishErr(d.error || (this._assistantTitle() + ' failed (' + r.status + ').'), r.status === 402);
+        });
+
+        global.fetch('/apps/grubbery/helper/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream, application/json' },
+          body: payload
+        })
+          .then((r) => {
+            if (seq !== this._aiSeq) return;
+            if (r && r.status === 404) {
+              return global.fetch('/apps/grubbery/helper/ask', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: payload
+              }).then(handleJson);
             }
-          });
+            var ct = (r && r.headers && typeof r.headers.get === 'function')
+              ? String(r.headers.get('content-type') || '').toLowerCase()
+              : '';
+            if (r && r.ok && ct.indexOf('text/event-stream') >= 0 && r.body && typeof r.body.getReader === 'function') {
+              var reader = r.body.getReader();
+              var dec = (typeof TextDecoder === 'function') ? new TextDecoder('utf-8') : null;
+              var buf = '';
+              var doneFlag = false;
+              var modName = '';
+              var pump = () => reader.read().then((step) => {
+                if (seq !== this._aiSeq) return;
+                if (step && step.value) {
+                  var txt = typeof step.value === 'string'
+                    ? step.value
+                    : (dec ? dec.decode(step.value, { stream: true }) : String.fromCharCode.apply(null, step.value));
+                  var parsed = parseSseFrames(buf, txt);
+                  buf = parsed.rest;
+                  for (var i = 0; i < parsed.events.length; i++) {
+                    var ev = parsed.events[i];
+                    var d = (ev.data && typeof ev.data === 'object') ? ev.data : {};
+                    if (ev.event === 'meta' && d.model) modName = d.model;
+                    else if (ev.event === 'delta' && typeof d.text === 'string') {
+                      aiTurn.content += d.text;
+                      this._renderAiModal();
+                    } else if (ev.event === 'done') {
+                      doneFlag = true;
+                      if (d.status) {
+                        this._state.helperStatus = Object.assign({}, this._state.helperStatus, d.status);
+                        this._renderAiTrigger();
+                      }
+                      finishOk(aiTurn.content, d.model || modName);
+                    } else if (ev.event === 'error') {
+                      doneFlag = true;
+                      if (d.status) {
+                        this._state.helperStatus = Object.assign({}, this._state.helperStatus, d.status);
+                        this._renderAiTrigger();
+                      }
+                      finishErr(d.error || 'Streaming failed.', Number(d.code) === 402);
+                    }
+                  }
+                }
+                if (!step || step.done) {
+                  if (!doneFlag && seq === this._aiSeq) {
+                    if (aiTurn.content) finishOk(aiTurn.content, modName);
+                    else finishErr('The assistant stream ended before returning an answer.', false);
+                  }
+                  return;
+                }
+                return pump();
+              });
+              return pump();
+            }
+            return handleJson(r);
+          })
+          .catch(() => finishErr('Could not reach your ship to answer that question.', false));
       }
 
       _toggleTopup(forceOpen) {
@@ -2293,6 +2424,8 @@
     avatarInitial: avatarInitial,
     formatMicroUsd: formatMicroUsd,
     balanceTone: balanceTone,
+    cleanAssistantName: cleanAssistantName,
+    parseSseFrames: parseSseFrames,
     parseDollarsToMicro: parseDollarsToMicro,
     extractTopupPlans: extractTopupPlans,
     buildPriorHistory: buildPriorHistory,

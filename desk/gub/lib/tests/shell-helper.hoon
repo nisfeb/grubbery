@@ -233,4 +233,73 @@
     (expect-eq:test !>(`(each [answer=@t model=@t truncated=?] @t)`[%& (crip "Line 1\0aLine 2") 'stub/alpha' |]) !>((parse-chat-reply:helper arr-raw)))
     (expect-eq:test !>(`(each [answer=@t model=@t truncated=?] @t)`[%| 'balance: empty']) !>((parse-chat-reply:helper err-raw)))
   ==
+::  +test-assistant-name-and-status: configurable name, low balance, stream mode
+::
+++  test-assistant-name-and-status
+  |.  ^-  tang
+  =/  inf-lease=json
+    %-  jobj
+    :~  ['mode' s+'lease']
+        ['base_url' s+'https://openrouter.ai/api/v1']
+        ['key' s+'sk-or-secret']
+        ['free' b+|]
+        ['suggested' (jobj ~[['models' (jobj ~[['assistant' s+'anthropic/claude-sonnet']])]])]
+    ==
+  =/  view-low=json   (jobj ~[['balance' n+'500000'] ['closed' b+|]])
+  =/  view-ok=json    (jobj ~[['balance' n+'2500000'] ['closed' b+|]])
+  =/  vend=json       (jobj ~[['ship' s+'~nisfeb']])
+  =/  s-low=armillary-state:helper  (eval-armillary:helper inf-lease view-low vend ~ ~ ~ ~)
+  =/  s-ok=armillary-state:helper   (eval-armillary:helper inf-lease view-ok vend ~ ~ ~ ~)
+  =/  sj=json  (status-json-with-name:helper s-low '  Scout [admin]  ')
+  =/  ctx=ship-context:helper
+    [~mun 'groundwire' ~ ~ ~ ~ 'off' s-ok]
+  =/  named-prompt=tape
+    (trip (build-system-prompt-named:helper 'You are {{ASSISTANT_NAME}}. Ask {{ASSISTANT_NAME}}.' 'Nova' ctx))
+  ;:  weld
+    (expect-eq:test !>('Jake') !>((clean-assistant-name:helper '')))
+    (expect-eq:test !>('Jake') !>((clean-assistant-name:helper '   ')))
+    (expect-eq:test !>('Scout admin') !>((clean-assistant-name:helper '  Scout [admin]  ')))
+    (expect-eq:test !>(%.y) !>((is-low-balance:helper s-low)))
+    (expect-eq:test !>(%.n) !>((is-low-balance:helper s-ok)))
+    (expect-eq:test !>(%.y) !>((supports-upstream-stream:helper s-ok)))
+    (expect-eq:test !>(`json`s+'Scout admin') !>((gj:helper sj 'assistant_name')))
+    (expect-eq:test !>(`json`b+&) !>((gj:helper sj 'low_balance')))
+    (expect-eq:test !>(`json`b+&) !>((gj:helper sj 'streaming')))
+    (expect-eq:test !>(`json`s+'/apps/armillary/api/checkout') !>((gj:helper sj 'topup_endpoint')))
+    (expect-eq:test !>(`json`~) !>((gj:helper sj 'key')))
+    (expect-eq:test !>(`json`~) !>((gj:helper sj 'base_url')))
+    (expect:test !>(?=(^ (find "You are Nova. Ask Nova." named-prompt))))
+  ==
+::  +test-streaming-sse-and-usage: incremental SSE parsing, usage, UTF-8 chunking
+::
+++  test-streaming-sse-and-usage
+  |.  ^-  tang
+  =/  sbody=json  (build-stream-chat-body:helper 'stub/alpha' 'sys' ~ 'hi')
+  =/  with-usage=@t
+    '{"model":"stub/alpha","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Done."}}],"usage":{"prompt_tokens":120,"completion_tokens":45,"total_tokens":165}}'
+  =/  full-rep=(each [answer=@t model=@t truncated=? usage=(unit chat-usage:helper)] @t)
+    (parse-chat-reply-full:helper with-usage)
+  ::  Split an SSE stream across two chunks mid-line AND include comment + usage + [DONE]
+  =/  c1=@t
+    (rap 3 ': OPENROUTER PROCESSING' `@t`10 'data: {"model":"m1","choices":[{"delta":{"content":"Hel' ~)
+  =/  c2=@t
+    (rap 3 'lo "}}]}' `@t`13 `@t`10 'data: {"choices":[{"delta":{"content":"world!"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}' `@t`10 'data: [DONE]' `@t`10 ~)
+  =/  p1=[rest=@t deltas=(list sse-delta:helper)]  (parse-sse-chunk:helper '' c1)
+  =/  p2=[rest=@t deltas=(list sse-delta:helper)]  (parse-sse-chunk:helper rest.p1 c2)
+  =/  all-ds=(list sse-delta:helper)  (weld deltas.p1 deltas.p2)
+  ::  UTF-8 chunking preserves multibyte characters and reassembles identically
+  =/  em=@t  (crip (tufa ~[`@c`0x2014]))
+  =/  long-txt=@t
+    (rap 3 'Groundwire ships connect over Ames ' em ' add friends in Contacts and approve permissions in Permits.' ~)
+  =/  chunks=(list @t)  (chunk-text-utf8:helper long-txt 24)
+  ;:  weld
+    (expect-eq:test !>(`json`b+&) !>((gj:helper sbody 'stream')))
+    (expect-eq:test !>(`json`~) !>((gj:helper sbody 'temperature')))
+    (expect-eq:test !>(`(each [answer=@t model=@t truncated=? usage=(unit chat-usage:helper)] @t)`[%& 'Done.' 'stub/alpha' | `[120 45 165]]) !>(full-rep))
+    (expect-eq:test !>(~) !>(deltas.p1))
+    (expect-eq:test !>('') !>(rest.p2))
+    (expect-eq:test !>(`(list sse-delta:helper)`~[[%model 'm1'] [%text 'Hello '] [%text 'world!'] [%finish 'stop'] [%usage [10 5 15]] [%done ~]]) !>(all-ds))
+    (expect:test !>((gth (lent chunks) 2)))
+    (expect-eq:test !>(long-txt) !>((rap 3 chunks)))
+  ==
 --

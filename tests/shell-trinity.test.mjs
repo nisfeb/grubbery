@@ -357,13 +357,15 @@ test('trinity-bar.js compiles cleanly and shell.hoon serves trinity-bar.{js,css}
   assert.match(homeHtml, /<grubbery-trinity\b[^>]*id="trinity-bar"/);
   assert.match(homeHtml, /class="trinity-fallback"/);
   assert.match(homeHtml, /id="daily-actions"/);
-  assert.match(homeHtml, /id="helper-title">Ask Jake</);
+  assert.match(homeHtml, /id="helper-title"[^>]*>Ask Jake</);
+  assert.match(homeHtml, /id="ask-view"/);
+  assert.match(homeHtml, /id="ask-usage-dock"/);
   assert.match(permitsHtml, /href="\/apps\/grubbery\/trinity-bar\.css"/);
   assert.match(permitsHtml, /src="\/apps\/grubbery\/trinity-bar\.js"/);
   assert.match(permitsHtml, /<grubbery-trinity\b[^>]*active-href="\/apps\/grubbery\/permits"/);
 
-  // helper-prompt.md documents Ask Jake and the Trinity top bar
-  assert.match(helperPrompt, /You are Jake/);
+  // helper-prompt.md documents Ask Jake (configurable name) and the Trinity top bar
+  assert.match(helperPrompt, /You are \{\{ASSISTANT_NAME\}\}/);
   assert.match(helperPrompt, /3x3 App Matrix/);
   assert.match(helperPrompt, /Daily Actions/);
 
@@ -462,10 +464,11 @@ test('<grubbery-topbar> renders the three-part Trinity controls, 3x3 App Matrix,
   const fetchCalls = [];
   const env = makeWebComponentEnv((url, opts) => {
     fetchCalls.push({ url, opts });
-    if (url === '/apps/grubbery/helper/ask') {
+    if (url === '/apps/grubbery/helper/stream' || url === '/apps/grubbery/helper/ask') {
       return Promise.resolve({
         ok: true,
         status: 200,
+        headers: { get: () => 'application/json' },
         json: () => Promise.resolve({ answer: 'Open [Permissions](/apps/grubbery/permits).', model: 'claude-sonnet' })
       });
     }
@@ -575,7 +578,7 @@ test('<grubbery-topbar> renders the three-part Trinity controls, 3x3 App Matrix,
   bar.$('gtb-ai-input')._focused = false;
   starters[0].click();
   await new Promise((r) => setTimeout(r, 10));
-  assert.ok(fetchCalls.some((c) => c.url === '/apps/grubbery/helper/ask'));
+  assert.ok(fetchCalls.some((c) => c.url === '/apps/grubbery/helper/stream' || c.url === '/apps/grubbery/helper/ask'));
   assert.match(bar.$('gtb-ai-body').textContent, /Permissions/);
   assert.equal(bar.$('gtb-ai-input')._focused, true, 'input focus restored after response');
 
@@ -717,7 +720,8 @@ test('Home surface renders prominent Daily Actions, wires Trinity events, Quick 
     'profile-backdrop', 'set-menu', 'set-window', 'set-back', 'set-title', 'pref-solo', 'prof-ship', 'prof-copied',
     'me-backdrop', 'me-form', 'me-facets', 'me-saved',
     'get-backdrop', 'get-panel', 'get-title', 'peer-ship', 'peer-suggest', 'peer-lists',
-    'helper-backdrop', 'helper-panel', 'helper-body', 'helper-balance', 'helper-meta',
+    'app', 'ask-view', 'ask-scroll', 'ask-model-chip', 'ask-usage-dock', 'ask-usage-pill', 'ask-token-meter', 'ask-stop',
+    'helper-title', 'helper-body', 'helper-balance', 'helper-meta', 'pref-assistant-name',
     'helper-topup', 'helper-topup-btn', 'helper-topup-presets', 'helper-topup-input', 'helper-topup-go', 'helper-topup-status',
     'helper-followup', 'helper-send',
     'dialer-backdrop', 'dialer-panel', 'dialer-input', 'dialer-status', 'dialer-contacts',
@@ -787,12 +791,12 @@ test('Home surface renders prominent Daily Actions, wires Trinity events, Quick 
     helperStatusLoaded = false;
     openAskJake('');
   `, sandbox);
-  assert.equal(byId.get('helper-backdrop').classList.contains('open'), true);
-  assert.match(byId.get('helper-body').children[0].innerHTML, /Checking Armillary status/);
+  assert.equal(byId.get('ask-view').classList.contains('open'), true);
+  assert.match(byId.get('helper-body').textContent, /Checking Armillary status/);
   vm.runInContext(`
     applyHelperStatus({ ready: true, configured: true, funded: true, free: true, balance_micro: 0, balance_text: 'Free (self-hosted)', mode: 'proxy', vendor: '~bus', model: 'qwen' });
   `, sandbox);
-  assert.doesNotMatch(byId.get('helper-body').children[0].innerHTML, /Checking Armillary status/, 'async helperStatus re-renders open modal out of loading spinner');
+  assert.doesNotMatch(byId.get('helper-body').textContent, /Checking Armillary status/, 'async helperStatus re-renders open view out of loading spinner');
   assert.match(byId.get('helper-body').textContent, /Ask Jake/);
   vm.runInContext(`
     closeHelperNow();
@@ -814,9 +818,10 @@ test('Home surface renders prominent Daily Actions, wires Trinity events, Quick 
   vm.runInContext('renderDailyActions();', sandbox);
   assert.equal(daily.children[0], aiCardBefore, 'identical daily actions state must not rebuild DOM nodes');
 
-  // Clicking Ask Jake daily action opens #helper-backdrop in interactive welcome state
+  // Clicking Ask Jake daily action opens full-page #ask-view in interactive welcome state
   daily.children[0].onclick();
-  assert.equal(byId.get('helper-backdrop').classList.contains('open'), true);
+  assert.equal(byId.get('ask-view').classList.contains('open'), true);
+  assert.equal(byId.get('app').classList.contains('is-ask-open'), true);
   assert.match(byId.get('helper-body').textContent, /Ask Jake/);
   vm.runInContext('closeHelperNow();', sandbox);
 
@@ -852,7 +857,7 @@ test('Home surface renders prominent Daily Actions, wires Trinity events, Quick 
     preventDefault: () => { aiPrevented = true; }
   });
   assert.equal(aiPrevented, true);
-  assert.equal(byId.get('helper-backdrop').classList.contains('open'), true);
+  assert.equal(byId.get('ask-view').classList.contains('open'), true);
   vm.runInContext('closeHelperNow();', sandbox);
 
   // Typing '/' inside a Shadow DOM input does not hijack focus to #cmd-input
