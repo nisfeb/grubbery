@@ -48,7 +48,7 @@
   ;:  weld
     (expect-eq:test !>(%.y) !>(?=(^ lat)))
     (expect-eq:test !>(%.y) !>(?=(^ gws)))
-    (expect-eq:test !>(~) !>(bad))
+    (expect-eq:test !>(`(unit stock-entry:catalog)`~) !>(bad))
     (expect-eq:test !>(`@t`'Lattice') !>(?~(lat '' title.u.lat)))
     (expect-eq:test !>(`setup:catalog`%boot) !>(?~(lat %offer setup.u.lat)))
     (expect-eq:test !>(`@t`'Groundwire Suite') !>(?~(gws '' title.u.gws)))

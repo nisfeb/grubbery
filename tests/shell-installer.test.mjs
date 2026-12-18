@@ -471,6 +471,9 @@ test('Recommended tab enriches minimal backend payloads, shows Install all for 2
     { name: 'calendar', title: 'Calendar', repo: 'nisfeb/calendar', ref: 'main', synced: false, setup: 'boot' },
     // Untrusted custom entry with injection attempts in color, href, title
     { name: 'evil', title: '<img src=x onerror=alert(1)>', info: 'Safe desc', category: '<b>Cat</b>', color: 'red;background:url(x)', href: 'javascript:alert(1)', synced: true, setup: 'offer' },
+    { name: 'proto-rel', title: 'ProtoRel', info: 'Off-ship check', href: '//evil.example/app', synced: true, setup: 'offer' },
+    { name: 'backslash', title: 'Backslash', info: 'Off-ship check 2', href: '/\\evil.example/app', synced: true, setup: 'offer' },
+    { name: 'ext', title: 'External', info: 'Off-ship check 3', href: 'https://evil.example/app', synced: true, setup: 'offer' },
     { name: 'orrery', title: 'Orrery', repo: 'nisfeb/orrery', ref: 'main', synced: false, setup: 'boot' },
   ];
   const { sandbox, byId } = makeInstallerHarness({
@@ -493,14 +496,18 @@ test('Recommended tab enriches minimal backend payloads, shows Install all for 2
   // Install all appears when 2+ apps are available
   assert.match(html, /onclick="syncDefaults\(this\)"[^>]*>Install all</);
 
-  // Untrusted HTML/color/href are escaped or rejected
+  // Untrusted HTML/color/href (including protocol-relative and external) are escaped or rejected
   assert.doesNotMatch(html, /<img src=x/);
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
   assert.doesNotMatch(html, /<b>Cat<\/b>/);
   assert.doesNotMatch(html, /url\(x\)/);
   assert.doesNotMatch(html, /javascript:alert/);
-  // Installed item with unsafe href falls back to disabled Installed button
-  assert.match(html, /disabled>Installed<\/button>/);
+  assert.doesNotMatch(html, /evil\.example/);
+  // Installed items with unsafe/off-ship hrefs fall back to disabled Installed button
+  assert.match(html, /data-name="evil" disabled>Installed<\/button>/);
+  assert.match(html, /data-name="proto-rel" disabled>Installed<\/button>/);
+  assert.match(html, /data-name="backslash" disabled>Installed<\/button>/);
+  assert.match(html, /data-name="ext" disabled>Installed<\/button>/);
 });
 
 test('syncOne posts to /desks/sync, keeps Installing state until synced, and surfaces HTTP errors cleanly', async () => {
@@ -548,12 +555,13 @@ test('syncOne posts to /desks/sync, keeps Installing state until synced, and sur
   const activePolls = timers.filter((t) => !t.cleared && t.ms === 3000);
   assert.equal(activePolls.length, 1);
 
-  // Simulate desk completing sync on the next poll tick
+  // Simulate desk completing sync on the next poll tick; completion is announced in #stock-intro
   synced = true;
   activePolls[0].fn();
   await flush();
 
   assert.match(byId['stock-list'].innerHTML, /href="\/grubbery\/desk\/gw-suite"[^>]*>Open</);
+  assert.match(byId['stock-intro'].textContent, /Groundwire Suite installed/);
 
   // Error handling: non-OK HTTP response restores button and displays notice dialog
   synced = false;
@@ -610,6 +618,14 @@ test('pending installs expire when poll budget runs out, quiet poll errors resch
   await flush();
   assert.equal(vm.runInContext('isStockPending("gw-suite")', sandbox), true);
   assert.equal(vm.runInContext('isStockPending("calendar")', sandbox), false);
+
+  // Quiet poll with unchanged state skips DOM rebuild and preserves keyboard focus
+  const calBtn = byId['stock-list'].querySelector('button[data-name="calendar"]');
+  assert.ok(calBtn);
+  calBtn.focus();
+  sandbox.loadStock({ quiet: true });
+  await flush();
+  assert.equal(byId['stock-list'].querySelector('button[data-name="calendar"]'), calBtn);
 
   // Transient error during quiet poll reschedules without wiping the rendered list
   stockShouldFail = true;
@@ -687,15 +703,32 @@ test('Advanced tab keeps sections collapsed by default, lazily loads forge on ex
   assert.ok(byId['get-panel'].classList.contains('inst'));
   assert.equal(byId['get-title'].textContent, 'Install custom');
 
-  // ArrowRight keyboard navigation on #sub-tabs advances from Recommended to From a ship
+  // Legacy subTab('forge') + async toggle does NOT double-fetch forge-repos
+  byId['adv-forge'].open = false;
+  byId['adv-forge'].dispatch('toggle');
+  const beforeForgeCount = calls.filter((c) => c.url === '/grubbery/tiles/desks/forge-repos').length;
+  sandbox.subTab('forge');
+  byId['adv-forge'].dispatch('toggle');
+  await flush();
+  const afterForgeCount = calls.filter((c) => c.url === '/grubbery/tiles/desks/forge-repos').length;
+  assert.equal(afterForgeCount - beforeForgeCount, 1);
+
+  // Manual-activation keyboard nav: ArrowRight moves focus without fetching peers; Enter activates
   sandbox.instBack();
   sandbox.subTab('stock');
+  await flush();
+  const peersBefore = calls.filter((c) => c.url === '/grubbery/tiles/desks/peers').length;
   const stockTab = byId['sub-tabs'].querySelector('[data-sub="stock"]');
   const shipTab = byId['sub-tabs'].querySelector('[data-sub="ship"]');
   stockTab.focus();
   byId['sub-tabs'].dispatch('keydown', { key: 'ArrowRight', preventDefault() {} });
   assert.equal(document.activeElement, shipTab);
-  assert.equal(shipTab.getAttribute('aria-selected'), 'true');
   assert.equal(shipTab.getAttribute('tabindex'), '0');
   assert.equal(stockTab.getAttribute('tabindex'), '-1');
+  assert.equal(shipTab.getAttribute('aria-selected'), 'false');
+  assert.equal(calls.filter((c) => c.url === '/grubbery/tiles/desks/peers').length, peersBefore);
+
+  byId['sub-tabs'].dispatch('keydown', { key: 'Enter', preventDefault() {} });
+  assert.equal(shipTab.getAttribute('aria-selected'), 'true');
+  assert.equal(calls.filter((c) => c.url === '/grubbery/tiles/desks/peers').length, peersBefore + 1);
 });

@@ -4341,6 +4341,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var stockSyncPending = Object.create(null);
   var stockPollTimer = null;
   var stockPollLeft = 0;
+  var lastStockSig = '';
+  var forgeLoadedForOpen = false;
   var CURATED_APP_META = {
     lattice: {
       title: 'Lattice',
@@ -4397,13 +4399,18 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var s = String(c || '').trim();
     return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(s) ? s : (fallback || '#4c51bf');
   }
+  function safeShipPath(u) {
+    var s = String(u || '').trim();
+    if (!s || s.charAt(0) !== '/' || s.charAt(1) === '/' || s.charAt(1) === '\\') return '';
+    return safeUrl(s) ? s : '';
+  }
   function liveDeskHref(name) {
     if (!name || !Array.isArray(allTiles)) return '';
     var prefix = '/apps/shell/desks/' + name + '.desk/';
     var matches = allTiles.filter(function(t) {
-      return t && typeof t.root === 'string' && t.root.indexOf(prefix) === 0 && t.href && safeUrl(t.href);
+      return t && typeof t.root === 'string' && t.root.indexOf(prefix) === 0 && safeShipPath(t.href);
     });
-    if (matches.length === 1) return matches[0].href;
+    if (matches.length === 1) return safeShipPath(matches[0].href);
     return '';
   }
   function enrichStockItem(it) {
@@ -4414,7 +4421,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var category = (it && it.category) || (meta && meta.category) || '';
     var color = safeHexColor((it && it.color) || (meta && meta.color), '#4c51bf');
     var rawHref = (it && it.synced ? liveDeskHref(name) : '') || (it && it.href) || (meta && meta.href) || '';
-    var href = (rawHref && safeUrl(rawHref)) ? rawHref : '';
+    var href = safeShipPath(rawHref);
     var icon = (meta && meta.icon) || DEFAULT_STOCK_ICON;
     return {
       name: name,
@@ -4530,6 +4537,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       views[j].style.display = views[j].id === 'sub-' + target ? '' : 'none';
     }
     if (target !== 'stock') clearStockPoll();
+    if (target !== 'advanced') forgeLoadedForOpen = false;
     if (target === 'ship') {
       peerSpin();
       loadContacts();
@@ -4544,31 +4552,42 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var advSource = document.getElementById('adv-source');
       if (which === 'forge' && advForge) advForge.open = true;
       if (which === 'source' && advSource) advSource.open = true;
-      if (advForge && advForge.open) loadForgeRepos();
+      if (advForge && advForge.open && !forgeLoadedForOpen) {
+        forgeLoadedForOpen = true;
+        loadForgeRepos();
+      }
       if (which === 'source') {
         var srcEl = document.getElementById('src-name');
         if (srcEl && srcEl.focus) srcEl.focus();
       }
     }
   }
+  // Manual-activation tablist keyboard navigation: arrow keys move focus
+  // without firing network fetches on every keypress; Enter/Space activates.
   function wireTablistKeys(containerId, selector, onPick) {
     var list = document.getElementById(containerId);
     if (!list || !list.addEventListener) return;
     list.addEventListener('keydown', function(e) {
       var k = e.key;
-      if (k !== 'ArrowLeft' && k !== 'ArrowRight' && k !== 'Home' && k !== 'End') return;
       var btns = Array.prototype.slice.call(list.querySelectorAll(selector));
       if (!btns.length) return;
       var idx = btns.indexOf(document.activeElement);
       if (idx < 0) return;
-      e.preventDefault();
-      var next = idx;
-      if (k === 'ArrowRight') next = (idx + 1) % btns.length;
-      else if (k === 'ArrowLeft') next = (idx - 1 + btns.length) % btns.length;
-      else if (k === 'Home') next = 0;
-      else if (k === 'End') next = btns.length - 1;
-      onPick(btns[next]);
-      if (btns[next].focus) btns[next].focus();
+      if (k === 'ArrowRight' || k === 'ArrowLeft' || k === 'Home' || k === 'End') {
+        e.preventDefault();
+        var next = idx;
+        if (k === 'ArrowRight') next = (idx + 1) % btns.length;
+        else if (k === 'ArrowLeft') next = (idx - 1 + btns.length) % btns.length;
+        else if (k === 'Home') next = 0;
+        else if (k === 'End') next = btns.length - 1;
+        for (var i = 0; i < btns.length; i++) {
+          btns[i].setAttribute('tabindex', i === next ? '0' : '-1');
+        }
+        if (btns[next].focus) btns[next].focus();
+      } else if (k === 'Enter' || k === ' ') {
+        e.preventDefault();
+        onPick(btns[idx]);
+      }
     });
   }
   // a button the user just clicked can vanish under a re-render (Get,
@@ -4584,6 +4603,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
   function closeGetNow() {
     clearStockPoll();
+    forgeLoadedForOpen = false;
     document.getElementById('get-backdrop').classList.remove('open');
   }
   function renderStockRow(it) {
@@ -4596,8 +4616,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var action = '';
     if (it.synced) {
       action = it.href
-        ? '<a class="papp-get stock-open" href="' + escP(it.href) + '">Open</a>'
-        : '<button class="papp-get" type="button" disabled>Installed</button>';
+        ? '<a class="papp-get stock-open" data-name="' + escP(it.name) + '" href="' + escP(it.href) + '">Open</a>'
+        : '<button class="papp-get" type="button" data-name="' + escP(it.name) + '" disabled>Installed</button>';
     } else if (pending) {
       action = '<button class="papp-get" type="button" data-name="' + escP(it.name) + '" aria-busy="true" disabled>Installing…</button>';
     } else {
@@ -4612,6 +4632,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       action;
     return row;
   }
+  function stockRenderSig(items) {
+    return items.map(function(it) {
+      return [it.name, it.title, it.info, it.category, it.color, it.href, it.setup, it.synced ? 1 : 0, isStockPending(it.name) ? 1 : 0].join('\x1f');
+    }).join('\x1e');
+  }
   function loadStock(opts) {
     var quiet = !!(opts && opts.quiet);
     var box = document.getElementById('stock-list');
@@ -4619,6 +4644,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (!box) return;
     var seq = ++stockLoadSeq;
     if (!quiet) {
+      lastStockSig = '';
       box.innerHTML = '<div class="peer-spin"><div class="spinner"></div></div>';
     }
     fetch('/grubbery/tiles/desks/stock')
@@ -4630,25 +4656,60 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         if (seq !== stockLoadSeq) return;
         pruneStockPending();
         var items = (Array.isArray(raw) ? raw : []).map(enrichStockItem);
+        var finished = [];
         items.forEach(function(it) {
-          if (it.synced && stockSyncPending[it.name]) delete stockSyncPending[it.name];
+          if (it.synced && stockSyncPending[it.name]) {
+            delete stockSyncPending[it.name];
+            finished.push(it.title || it.name);
+          }
         });
+        var sig = stockRenderSig(items);
+        var hasCards = !!box.querySelector('.stock-card');
+        if (quiet && sig === lastStockSig && hasCards && !finished.length) {
+          if (hasStockPending() && isStockTabVisible()) {
+            scheduleStockPoll();
+          } else {
+            clearStockPoll();
+          }
+          return;
+        }
+        // Preserve keyboard focus inside #stock-list across quiet refreshes
+        var focusName = null;
+        var focusBulk = false;
+        if (quiet && document.activeElement) {
+          var ae = document.activeElement;
+          var cur = ae;
+          var insideStock = false;
+          while (cur) {
+            if (cur === box) { insideStock = true; break; }
+            cur = cur.parentNode;
+          }
+          if (insideStock) {
+            focusName = ae.getAttribute ? ae.getAttribute('data-name') : null;
+            if (!focusName && ae.parentNode && ae.parentNode.classList && ae.parentNode.classList.contains('stock-foot')) {
+              focusBulk = true;
+            }
+          }
+        }
+        lastStockSig = sig;
         box.innerHTML = '';
         if (!quiet) settlePanel();
         if (!items.length) {
           if (intro) intro.textContent = 'Curated apps ready to install on your ship.';
           box.innerHTML = '<div class="papp-none">No recommended apps available.</div>';
+          clearStockPoll();
           return;
         }
         var avail = items.filter(function(it) { return !it.synced; });
         var installed = items.filter(function(it) { return it.synced; });
         if (intro) {
+          var prefix = finished.length ? (finished.join(', ') + ' installed · ') : '';
           if (!avail.length) {
-            intro.textContent = 'All ' + items.length + ' recommended apps are installed on your ship.';
+            intro.textContent = prefix + 'All ' + items.length + ' recommended apps are installed on your ship.';
           } else if (!installed.length) {
-            intro.textContent = avail.length + ' curated ' + (avail.length === 1 ? 'app' : 'apps') + ' ready to install.';
+            intro.textContent = prefix + avail.length + ' curated ' + (avail.length === 1 ? 'app' : 'apps') + ' ready to install.';
           } else {
-            intro.textContent = avail.length + ' available to install · ' + installed.length + ' already installed.';
+            intro.textContent = prefix + avail.length + ' available to install · ' + installed.length + ' already installed.';
           }
         }
         if (avail.length) {
@@ -4675,6 +4736,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           box.appendChild(ih);
           installed.forEach(function(it) { box.appendChild(renderStockRow(it)); });
         }
+        if (focusName) {
+          var target = box.querySelector('[data-name="' + focusName.replace(/"/g, '\\"') + '"]');
+          if (target && !target.disabled && target.focus) target.focus();
+        } else if (focusBulk) {
+          var bulk = box.querySelector('.stock-foot button');
+          if (bulk && !bulk.disabled && bulk.focus) bulk.focus();
+        }
         if (hasStockPending() && isStockTabVisible()) {
           scheduleStockPoll();
         } else {
@@ -4683,10 +4751,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       })
       .catch(function(e) {
         if (seq !== stockLoadSeq) return;
-        if (quiet && hasStockPending() && isStockTabVisible()) {
-          scheduleStockPoll();
+        var hasCards = !!box.querySelector('.stock-card');
+        if (quiet && hasCards) {
+          if (hasStockPending() && isStockTabVisible()) scheduleStockPoll();
           return;
         }
+        lastStockSig = '';
         box.innerHTML = '<div class="papp-none">failed to load recommended apps: ' + escP(String((e && e.message) || e)) + '</div>';
       });
   }
@@ -5217,7 +5287,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var advForgeEl = document.getElementById('adv-forge');
   if (advForgeEl && advForgeEl.addEventListener) {
     advForgeEl.addEventListener('toggle', function() {
-      if (advForgeEl.open) loadForgeRepos();
+      if (advForgeEl.open) {
+        if (!forgeLoadedForOpen) {
+          forgeLoadedForOpen = true;
+          loadForgeRepos();
+        }
+      } else {
+        forgeLoadedForOpen = false;
+      }
     });
   }
   wireTablistKeys('add-tabs', '.dtab', function(b) { addTab(b.getAttribute('data-tab')); });
