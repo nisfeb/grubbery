@@ -301,9 +301,9 @@
   =/  t=tape  (trip url)
   ?~  t  |
   =/  raw=tape  t
-  ::  reject whitespace or control chars
+  ::  reject whitespace, control chars, or userinfo '@'
   ?:  %+  lien  raw
-      |=(c=@tD |((lte c 32) =(127 c)))
+      |=(c=@tD |((lte c 32) =(127 c) =('@' c)))
     |
   =/  low=tape  (ascii-lower raw)
   ?:  (has-prefix low "https://")
@@ -315,7 +315,17 @@
     ^-  ?
     ?.  (has-prefix rest host)  |
     =/  after=tape  (slag (lent host) rest)
-    |(?=(~ after) =(':' i.after) =('/' i.after))
+    ?:  ?=(~ after)  &
+    ?:  =('/' i.after)  &
+    ?.  =(':' i.after)  |
+    =/  port=tape  t.after
+    ?~  port  |
+    =/  saw=?  |
+    |-  ^-  ?
+    ?~  port  saw
+    ?:  &((gte i.port '0') (lte i.port '9'))
+      $(port t.port, saw &)
+    &(saw =('/' i.port))
   |((is-loop "localhost") (is-loop "127.0.0.1") (is-loop "[::1]"))
 ::  +get-header-ci: case-insensitive HTTP header lookup
 ::
@@ -345,17 +355,15 @@
   =/  after=tape  (slag 16 trimmed)
   |(?=(~ after) =(';' i.after) =(32 i.after) =(9 i.after))
 ::  +check-same-origin: if Origin header is present, require its authority
-::  to match the Host header (blocks cross-origin and null-origin requests).
+::  to match Host or X-Forwarded-Host (blocks cross-origin and null-origin
+::  requests while remaining compatible with reverse proxies).
 ::
 ++  check-same-origin
   |=  heads=(list [@t @t])
   ^-  ?
   =/  orig=(unit @t)  (get-header-ci 'origin' heads)
   ?~  orig  &
-  =/  host=(unit @t)  (get-header-ci 'host' heads)
-  ?~  host  |
   =/  ot=tape  (ascii-lower (trip u.orig))
-  =/  ht=tape  (ascii-lower (trip u.host))
   =/  rest=tape
     ?:  (has-prefix ot "https://")  (slag 8 ot)
     ?:  (has-prefix ot "http://")   (slag 7 ot)
@@ -368,7 +376,21 @@
     ?~  cur  (flop rev)
     ?:  =('/' i.cur)  (flop rev)
     $(cur t.cur, rev [i.cur rev])
-  =(auth ht)
+  =/  host=(unit @t)  (get-header-ci 'host' heads)
+  ?:  &(?=(^ host) =(auth (ascii-lower (trip u.host))))  &
+  =/  xfh=(unit @t)  (get-header-ci 'x-forwarded-host' heads)
+  ?~  xfh  |
+  =/  first=tape
+    =/  t=tape  (ascii-lower (trip u.xfh))
+    =|  rev=tape
+    |-  ^-  tape
+    ?~  t  (flop rev)
+    ?:  =(',' i.t)  (flop rev)
+    ?:  |(=(32 i.t) =(9 i.t))
+      ?~  rev  $(t t.t)
+      (flop rev)
+    $(t t.t, rev [i.t rev])
+  =(auth first)
 ::  +sanitize-upstream-error: cap upstream error strings and strip control
 ::  characters before forwarding to the browser.
 ::
@@ -439,9 +461,10 @@
   |=  [txt=@t max=@ud]
   ^-  @t
   ?:  (lte (met 3 txt) max)  txt
-  =/  chars=(list @c)  (tuba (trip txt))
-  ?:  (lte (lent chars) max)  txt
-  (crip (tufa (scag max chars)))
+  =/  maybe=(unit (list @c))  (mole |.((tuba (trip txt))))
+  ?~  maybe  (end [3 max] txt)
+  ?:  (lte (lent u.maybe) max)  txt
+  (crip (tufa (scag max u.maybe)))
 ::  +clean-field: sanitize untrusted app-supplied metadata before placing
 ::  it into the system prompt snapshot (replace control/newlines with
 ::  spaces, strip markdown link/fence delimiters, cap codepoint length).
@@ -449,9 +472,10 @@
 ++  clean-field
   |=  [txt=@t max=@ud]
   ^-  @t
-  =/  chars=(list @c)  (tuba (trip txt))
+  =/  maybe=(unit (list @c))  (mole |.((tuba (trip txt))))
+  ?~  maybe  (end [3 max] txt)
   =/  cleaned=(list @c)
-    %+  murn  chars
+    %+  murn  u.maybe
     |=  c=@c
     ^-  (unit @c)
     ?:  |(=(10 c) =(13 c) =(9 c))  ``@c`32

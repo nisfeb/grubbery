@@ -13,6 +13,7 @@
 var API = '/grubbery/api';
 var BALL = 'apps/shell/contacts';
 var MAX_FILE_BYTES = 2 * 1024 * 1024;
+var MAX_CHUNK_BYTES = 1500 * 1024;
 var PREVIEW_PAGE_SIZE = 200;
 var me = '';
 var people = {};   // ship (no sig) -> {profile, facets, clashes, overlay}
@@ -20,6 +21,8 @@ var overlayShips = {}; // ship (no sig) -> true when an overlay file exists on s
 var book = {};     // id -> non-ship contact object
 var facets = {};   // group path -> the profile published to it
 var groups = [];   // this ship's usergroups, for the facet picker
+var importInFlight = false;
+var importLastFocus = null;
 
 var importState = {
   filename: '',
@@ -513,6 +516,15 @@ function loadImportText(text, filename) {
     renderImportPreview();
     return;
   }
+  var byteLen = (typeof TextEncoder !== 'undefined')
+    ? new TextEncoder().encode(text).length
+    : text.length;
+  if (byteLen > MAX_FILE_BYTES) {
+    importState = { filename: '', format: '', contacts: [], warnings: [], excluded: {}, visibleLimit: PREVIEW_PAGE_SIZE };
+    showImportMsg('Input is too large (max 2 MB).');
+    renderImportPreview();
+    return;
+  }
   var parsed = imp.parseContacts(text, filename || '');
   importState = {
     filename: filename || '',
@@ -571,17 +583,54 @@ function resetImportPanel() {
 }
 
 function openImportPanel() {
-  document.getElementById('import-panel').classList.remove('hidden');
+  var panel = document.getElementById('import-panel');
+  if (!panel) return;
+  if (panel.classList.contains('hidden')) {
+    importLastFocus = (typeof document !== 'undefined' && document.activeElement) ? document.activeElement : null;
+  }
+  panel.classList.remove('hidden');
+  if (typeof panel.focus === 'function') panel.focus();
 }
 
-function closeImportPanel() {
-  document.getElementById('import-panel').classList.add('hidden');
+function closeImportPanel(force) {
+  if (importInFlight && !force) return;
+  var panel = document.getElementById('import-panel');
+  if (panel) panel.classList.add('hidden');
   resetImportPanel();
+  var prev = importLastFocus;
+  importLastFocus = null;
+  if (prev && typeof prev.focus === 'function') prev.focus();
+  else {
+    var openBtn = document.getElementById('open-import');
+    if (openBtn && typeof openBtn.focus === 'function') openBtn.focus();
+  }
+}
+
+function buildImportChunks(contacts, maxCount, maxBytes) {
+  var chunks = [];
+  var cur = [];
+  var curBytes = 32; // wrapper overhead for {"mode":"overwrite","contacts":[]}
+  for (var i = 0; i < contacts.length; i++) {
+    var item = contacts[i];
+    var itemJson = JSON.stringify(item);
+    var itemBytes = (typeof TextEncoder !== 'undefined')
+      ? new TextEncoder().encode(itemJson).length + 1
+      : itemJson.length + 1;
+    if (cur.length > 0 && (cur.length >= maxCount || curBytes + itemBytes > maxBytes)) {
+      chunks.push(cur);
+      cur = [];
+      curBytes = 32;
+    }
+    cur.push(item);
+    curBytes += itemBytes;
+  }
+  if (cur.length) chunks.push(cur);
+  return chunks;
 }
 
 function submitImport() {
   var imp = importHelper();
-  if (!imp || !importState.contacts.length) return;
+  if (importInFlight || !imp || !importState.contacts.length) return;
   var opts = currentImportOptions();
   var plan = imp.classifyImport(importState.contacts, existingSnapshot(), opts);
   var payloadContacts = [];
@@ -592,11 +641,9 @@ function submitImport() {
   });
   if (!payloadContacts.length) return;
 
-  var chunks = [];
-  for (var off = 0; off < payloadContacts.length; off += imp.MAX_BATCH) {
-    chunks.push(payloadContacts.slice(off, off + imp.MAX_BATCH));
-  }
+  var chunks = buildImportChunks(payloadContacts, imp.MAX_BATCH, MAX_CHUNK_BYTES);
 
+  importInFlight = true;
   var btn = document.getElementById('import-submit');
   btn.disabled = true;
   btn.textContent = 'Importing...';
@@ -632,15 +679,17 @@ function submitImport() {
   }
 
   sendChunk(0).then(function(sum) {
+    importInFlight = false;
     var parts = [];
     parts.push((sum.created || 0) + ' added');
     if (sum.updated) parts.push(sum.updated + ' updated');
     if (sum.skipped) parts.push(sum.skipped + ' skipped');
     if (sum.invalid) parts.push(sum.invalid + ' invalid');
     showImportResult('Import complete: ' + parts.join(', ') + '.');
-    closeImportPanel();
+    closeImportPanel(true);
     return load();
   }).catch(function(err) {
+    importInFlight = false;
     var msg = (err && err.message) || 'Import failed.';
     if (completedChunks > 0) {
       msg = 'Stopped after batch ' + completedChunks + ' of ' + chunks.length +
@@ -739,5 +788,15 @@ if (moreBtn) {
   };
 }
 document.getElementById('import-submit').onclick = submitImport;
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('keydown', function(e) {
+    if (!e || e.key !== 'Escape') return;
+    var panel = document.getElementById('import-panel');
+    if (panel && !panel.classList.contains('hidden')) {
+      e.preventDefault();
+      closeImportPanel();
+    }
+  });
+}
 
 load();

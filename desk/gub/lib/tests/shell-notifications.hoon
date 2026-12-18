@@ -96,5 +96,10 @@
     (expect-eq:test !>(`?`%.y) !>((is-shell-sender:notifications /apps/shell /apps/shell)))
     (expect-eq:test !>(`?`%.n) !>((is-shell-sender:notifications /apps/shell desk-app)))
     (expect-eq:test !>(`?`%.n) !>((is-shell-sender:notifications /apps/shell /apps/other)))
+    (expect-eq:test !>(`@t`'/apps/talk/dm/~zod') !>((safe-push-url:notifications '/apps/talk/dm/~zod')))
+    (expect-eq:test !>(`@t`'/grubbery/inbox') !>((safe-push-url:notifications '//evil.example/x')))
+    (expect-eq:test !>(`@t`'/grubbery/inbox') !>((safe-push-url:notifications '/\\evil.example/x')))
+    (expect-eq:test !>(`@t`'/grubbery/inbox') !>((safe-push-url:notifications 'https://evil.example/x')))
+    (expect-eq:test !>(`@t`'/grubbery/inbox') !>((safe-push-url:notifications '')))
   ==
 --

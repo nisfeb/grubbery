@@ -753,9 +753,22 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     else say('could not copy');
   }
 
+  function activeFocusEl() {
+    if (typeof document === 'undefined') return null;
+    var el = document.activeElement || null;
+    while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+      el = el.shadowRoot.activeElement;
+    }
+    return el;
+  }
+
   function openBell(e) {
     if (e && e.preventDefault) e.preventDefault();
-    bellLastFocus = (typeof document !== 'undefined' && document.activeElement) ? document.activeElement : null;
+    if (isBellOpen()) {
+      bellFetch().then(function() { if (isBellOpen()) bellRender(); });
+      return;
+    }
+    bellLastFocus = activeFocusEl();
     var bd = document.getElementById('bell-backdrop');
     if (bd) bd.classList.add('open');
     bellRender();
@@ -784,11 +797,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (fallback && typeof fallback.focus === 'function') fallback.focus();
     }
   }
-  function trapBellFocus(e) {
-    if (!e || e.key !== 'Tab' || !isBellOpen() || hasTopOverlayOpen()) return;
-    var panel = document.getElementById('bell-panel');
+  function trapDialogFocus(e, panelId) {
+    var panel = document.getElementById(panelId);
     if (!panel || !panel.querySelectorAll) return;
-    var all = Array.prototype.slice.call(panel.querySelectorAll('button, a, input, [tabindex]'));
+    var all = Array.prototype.slice.call(panel.querySelectorAll('button, a, input, textarea, select, [tabindex]'));
     var focusables = all.filter(function(el) {
       if (!el || el.disabled || el.hidden) return false;
       if (el.getAttribute && el.getAttribute('tabindex') === '-1') return false;
@@ -807,7 +819,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     var first = focusables[0];
     var last = focusables[focusables.length - 1];
-    var curEl = document.activeElement;
+    var curEl = activeFocusEl();
     if (e.shiftKey) {
       if (curEl === first || curEl === panel || focusables.indexOf(curEl) < 0) {
         if (e.preventDefault) e.preventDefault();
@@ -817,6 +829,15 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (e.preventDefault) e.preventDefault();
       if (typeof first.focus === 'function') first.focus();
     }
+  }
+  function trapBellFocus(e) {
+    if (!e || e.key !== 'Tab' || !isBellOpen() || hasTopOverlayOpen()) return;
+    trapDialogFocus(e, 'bell-panel');
+  }
+  function trapDialerFocus(e) {
+    var back = document.getElementById('dialer-backdrop');
+    if (!e || e.key !== 'Tab' || !back || !back.classList.contains('open')) return;
+    trapDialogFocus(e, 'dialer-panel');
   }
   function bellClear(id) {
     ++bellFetchSeq;
@@ -1479,13 +1500,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (!skipBroadcast && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
       try { window.dispatchEvent(new CustomEvent('grubbery-theme-sync', { detail: { theme: dark ? 'dark' : 'light' } })); } catch (e) {}
     }
-  }
-  function toggleTheme() {
-    var isDark = typeof document !== 'undefined' && document.documentElement &&
-      document.documentElement.getAttribute('data-theme') === 'dark';
-    var next = isDark ? 'light' : 'dark';
-    applyTheme(next);
-    savePrefs({ theme: next });
   }
   // Today can be shut, which hands its height to the tile grid -- the
   // only thing that scrolls. The head stays either way, carrying a count
@@ -3027,8 +3041,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var appEl = document.getElementById('app');
     var view = document.getElementById('ask-view');
     var wasOpen = helperModalOpen();
-    if (!wasOpen && typeof document !== 'undefined' && document.activeElement && document.activeElement !== document.body) {
-      helperOpenerEl = document.activeElement;
+    if (!wasOpen) {
+      var act = activeFocusEl();
+      if (act && act !== document.body) helperOpenerEl = act;
     }
     if (appEl) appEl.classList.add('is-ask-open');
     if (view) {
@@ -5301,7 +5316,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   });
   function hasTopOverlayOpen() {
     if (document.querySelector && document.querySelector('.dlg-back')) return true;
-    var overlays = ['dialer-backdrop', 'edit-backdrop', 'get-backdrop', 'profile-backdrop', 'me-backdrop', 'helper-backdrop'];
+    var overlays = ['dialer-backdrop', 'edit-backdrop', 'get-backdrop', 'profile-backdrop', 'me-backdrop'];
     for (var i = 0; i < overlays.length; i++) {
       var el = document.getElementById(overlays[i]);
       if (el && el.classList && el.classList.contains('open')) return true;
@@ -5311,7 +5326,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   document.addEventListener('keydown', function(e) {
     if (e.key === 'Escape' && tileMenuEl) closeTileMenu(true);
     else if (e.key === 'Escape' && isBellOpen() && !hasTopOverlayOpen()) closeBellNow();
-    else if (e.key === 'Tab' && isBellOpen()) trapBellFocus(e);
+    else if (e.key === 'Tab') {
+      trapDialerFocus(e);
+      trapBellFocus(e);
+    }
   });
   // captured, so it hears whichever box scrolls: #home-main, or the page
   document.addEventListener('scroll', function() { if (tileMenuEl) closeTileMenu(false); }, true);
@@ -6023,7 +6041,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function openQuickDialer() {
     var back = document.getElementById('dialer-backdrop');
     if (!back) return;
-    dialerOpener = (typeof document !== 'undefined' && document.activeElement) || null;
+    if (!back.classList.contains('open')) dialerOpener = activeFocusEl();
     back.classList.add('open');
     setDialerStatus('');
     dialerContacts = [];
@@ -6302,7 +6320,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         return;
       }
       var topModal = null;
-      var modalIds = ['profile-backdrop', 'me-backdrop', 'bell-backdrop', 'get-backdrop', 'edit-backdrop', 'card-backdrop'];
+      var modalIds = ['profile-backdrop', 'me-backdrop', 'bell-backdrop', 'get-backdrop', 'edit-backdrop'];
       for (var mi = 0; mi < modalIds.length; mi++) {
         var mel = document.getElementById(modalIds[mi]);
         if (mel && mel.classList && mel.classList.contains('open')) { topModal = modalIds[mi]; break; }
@@ -6315,7 +6333,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           else if (topModal === 'bell-backdrop') closeBellNow();
           else if (topModal === 'get-backdrop') closeGetNow();
           else if (topModal === 'edit-backdrop' && typeof closeEditNow === 'function') closeEditNow();
-          else if (topModal === 'card-backdrop' && typeof closeCardNow === 'function') closeCardNow();
         }
         return;
       }
@@ -7110,7 +7127,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var ov = document.getElementById('inst-screen');
     var icon = a.icon
       ? '<img class="papp-icon" src="' + escP(a.icon) + '">'
-      : '<div class="papp-icon" style="background:' + escP(a.color || '#8558b0') + '"></div>';
+      : '<div class="papp-icon" style="background:' + (safeHexColor(a.color) || '#8558b0') + '"></div>';
     ov.innerHTML =
       '<div class="inst-app">' + icon +
         '<div><div class="inst-app-title">' + escP(a.title || a.name) + '</div>' +
@@ -7205,7 +7222,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           var apps = (g.apps || []).map(function(a, ai) {
             var icon = a.icon
               ? '<img class="papp-icon" src="' + escP(a.icon) + '">'
-              : '<div class="papp-icon" style="background:' + escP(a.color || '#8558b0') + '"></div>';
+              : '<div class="papp-icon" style="background:' + (safeHexColor(a.color) || '#8558b0') + '"></div>';
             return '<div class="papp">' + icon +
               '<div class="papp-body">' +
                 '<div class="papp-title">' + escP(a.title || a.name) + '</div>' +

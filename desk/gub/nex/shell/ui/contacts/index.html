@@ -40,10 +40,10 @@
         </div>
       </div>
       <div id="import-result" class="import-result hidden" role="status"></div>
-      <div id="import-panel" class="import-panel hidden">
+      <div id="import-panel" class="import-panel hidden" role="dialog" aria-labelledby="import-title" tabindex="-1">
         <div class="import-head">
           <div>
-            <h3>Import contacts</h3>
+            <h3 id="import-title">Import contacts</h3>
             <div class="hint">Upload a vCard (.vcf) or CSV export from Apple Contacts, Google Contacts, Thunderbird, or Urbit.</div>
           </div>
           <button type="button" id="import-close" aria-label="Close import panel">Close</button>

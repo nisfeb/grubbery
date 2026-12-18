@@ -318,7 +318,11 @@
     ?:  (~(has by acc) 'source')  $(items t.items)
     $(items t.items, acc (~(put by acc) 'source' v), chg %.y)
   =/  cur=(unit json)  (~(get by acc) k)
+  =/  has-name=?
+    =/  nm=(unit json)  (~(get by acc) 'name')
+    &(?=([~ %s *] nm) !=('' p.u.nm))
   =/  empty=?
+    ?:  &(=('nickname' k) has-name)  %.n
     ?~  cur  %.y
     ?:  ?=([%s *] u.cur)  =('' p.u.cur)
     ?=(~ u.cur)

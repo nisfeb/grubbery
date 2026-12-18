@@ -71,7 +71,7 @@
       :*  (md-str metadata 'title')
           (md-str metadata 'body')
           ~
-          ?:(=('' (md-str metadata 'url')) `'/grubbery/inbox' `(md-str metadata 'url'))
+          `(safe-push-url (md-str metadata 'url'))
           ~
       ==
     $
@@ -151,6 +151,17 @@
   ^-  @t
   =/  j=(unit json)  (~(get by md) k)
   ?.(?=([~ %s *] j) '' p.u.j)
+::  +safe-push-url: allow only same-origin root-relative paths (not // or /\)
+::
+++  safe-push-url
+  |=  url=@t
+  ^-  @t
+  =/  t=tape  (trip url)
+  ?~  t  '/grubbery/inbox'
+  ?.  =('/' i.t)  '/grubbery/inbox'
+  ?:  &(?=(^ t.t) |(=('/' i.t.t) =('\\' i.t.t)))
+    '/grubbery/inbox'
+  url
 ::
 ++  read-registry
   =/  m  (fiber:fiber:nexus ,(map @t json))

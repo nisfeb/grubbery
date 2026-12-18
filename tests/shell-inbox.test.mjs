@@ -359,6 +359,7 @@ test('incoming DMs prioritize above app, system, and permission items; deduplica
   // M5 + L5 + R2-F1 + R2-F5: Untrusted apps (including desk apps under /apps/shell/desks/) and missing `from` cannot spoof permissions or system
   assert.equal(IU.isShellSender({ from: '/apps/shell/sync/main.sig' }), true);
   assert.equal(IU.isShellSender({ from: '/apps/shell.shell/sync/main.sig' }), true);
+  assert.equal(IU.isShellSender({ from: '/apps/shell.evil/sync/main.sig' }), false);
   assert.equal(IU.isShellSender({ from: '/apps/shell/desks/evil.desk/desk/data/evil/main.sig' }), false);
   assert.equal(IU.isShellSender({ from: '' }), false);
   assert.equal(IU.isShellSender({}), false);

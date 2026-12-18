@@ -61,8 +61,8 @@
   function isShellSender(n) {
     if (!n || typeof n !== 'object' || typeof n.from !== 'string' || !n.from) return false;
     var f = n.from;
-    if (!/^\/apps\/shell(?:\.[^\/]+)?(?:\/|$)/.test(f)) return false;
-    return !/^\/apps\/shell(?:\.[^\/]+)?\/desks(?:\/|$)/.test(f);
+    if (!/^\/apps\/shell(?:\.shell)?(?:\/|$)/.test(f)) return false;
+    return !/^\/apps\/shell(?:\.shell)?\/desks(?:\/|$)/.test(f);
   }
 
   function isTrustedPermissionNote(n) {

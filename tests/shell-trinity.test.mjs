@@ -428,6 +428,8 @@ test('Trinity pure helpers partition the 3x3 App Matrix, match active apps, sani
   assert.equal(T.isValidPatp('~zod'), true);
   assert.equal(T.isValidPatp('~sampel-palnet'), true);
   assert.equal(T.isValidPatp('~mister-botter-dozzod-nisfeb'), true);
+  assert.equal(T.isValidPatp('~abc'), false);
+  assert.equal(T.isValidPatp('~abcdef-ghijkl'), false);
   assert.equal(T.isValidPatp('hello world'), false);
   assert.equal(T.isValidPatp('~1234'), false);
   assert.equal(T.isValidPatp(''), false);

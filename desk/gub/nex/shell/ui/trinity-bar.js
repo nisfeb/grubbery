@@ -86,11 +86,69 @@
     return !/^[a-z][a-z0-9+.\-]*:/i.test(s) || /^(https?|mailto):/i.test(s);
   }
 
+  var PATP_PREFIX_STR =
+    'dozmarbinwansamlitsighidfidlissogdirwacsabwissibrigsoldopmodfoglidhopdardorlorhodfolrintogsilmir' +
+    'holpaslacrovlivdalsatlibtabhanticpidtorbolfosdotlosdilforpilramtirwintadbicdifrocwidbisdasmidlop' +
+    'rilnardapmolsanlocnovsitnidtipsicropwitnatpanminritpodmottamtolsavposnapnopsomfinfonbanmorworsip' +
+    'ronnorbotwicsocwatdolmagpicdavbidbaltimtasmalligsivtagpadsaldivdactansidfabtarmonranniswolmisp' +
+    'allasdismaprabtobrollatlonnodnavfignomnibpagsopralbilhaddocridmocpacravripfaltodtiltinhapmicfanp' +
+    'attaclabmogsimsonpinlomrictapfirhasbosbatpochactidhavsaplindibhosdabbitbarracparloddosbortochilm' +
+    'actomdigfilfasmithobharmighinradmashalraglagfadtopmophabnilnosmilfopfamdatnoldinhatnacrisfotribh' +
+    'ocnimlarfitwalrapsarnalmoslandondanladdovrivbacpollaptalpitnambonrostonfodponsovnocsorlavmatmipfip';
+
+  var PATP_SUFFIX_STR =
+    'zodnecbudwessevpersutletfulpensytdurwepserwylsunrypsyxdyrnuphebpeglupdepdysputlughecryttyvsydnex' +
+    'lunmeplutseppesdelsulpedtemledtulmetwenbynhexfebpyldulhetmevruttylwydtepbesdexsefwycburderneppur' +
+    'rysrebdennutsubpetrulsynregtydsupsemwynrecmegnetsecmulnymtevwebsummutnyxrextebfushepbenmuswyxsym' +
+    'selrucdecwexsyrwetdylmynmesdetbetbeltuxtugmyrpelsyptermebsetdutdegtexsurfeltudnuxruxrenwytnubmed' +
+    'lytdusnebrumtynseglyxpunresredfunrevrefmectedrusbexlebduxrynnumpyxrygryxfeptyrtustyclegnemfermer' +
+    'tenlusnussyltecmexpubrymtucfyllepdebbermughuttunbylsudpemdevlurdefbusbeprunmelpexdytbyttyplevmyl' +
+    'wedducfurfexnulluclennerlexrupnedlecrydlydfenwelnydhusrelrudneshesfetdesretdunlernyrsebhulryllud' +
+    'remlysfynwerrycsugnysnyllyndyndemluxfedsedbecmunlyrtesmudnytbyrsenwegfyrmurtelreptegpecnelnevfes';
+
+  var PATP_PREFIXES = (function() {
+    var m = Object.create(null);
+    for (var i = 0; i < PATP_PREFIX_STR.length; i += 3) m[PATP_PREFIX_STR.slice(i, i + 3)] = true;
+    return m;
+  })();
+  var PATP_SUFFIXES = (function() {
+    var m = Object.create(null);
+    for (var i = 0; i < PATP_SUFFIX_STR.length; i += 3) m[PATP_SUFFIX_STR.slice(i, i + 3)] = true;
+    return m;
+  })();
+
+  function isValidPatpPair(w) {
+    return w.length === 6 && !!PATP_PREFIXES[w.slice(0, 3)] && !!PATP_SUFFIXES[w.slice(3, 6)];
+  }
+
   function isValidPatp(raw) {
     var s = String(raw || '').trim().toLowerCase();
     if (!s) return false;
     if (s.charAt(0) === '~') s = s.slice(1);
-    return /^[a-z]{3}(?:[a-z]{3}(?:-[a-z]{6})*(?:--[a-z]{6}(?:-[a-z]{6})*)?)?$/.test(s);
+    if (!/^[a-z-]+$/.test(s)) return false;
+    var halves = s.split('--');
+    if (halves.length > 2) return false;
+    if (halves.length === 1) {
+      var parts = halves[0].split('-');
+      if (parts.length === 1) {
+        if (parts[0].length === 3) return !!PATP_SUFFIXES[parts[0]];
+        return isValidPatpPair(parts[0]);
+      }
+      if (parts.length === 2 || parts.length === 4) {
+        for (var i = 0; i < parts.length; i++) {
+          if (!isValidPatpPair(parts[i])) return false;
+        }
+        return true;
+      }
+      return false;
+    }
+    var left = halves[0].split('-');
+    var right = halves[1].split('-');
+    if (left.length !== 4 || right.length !== 4) return false;
+    for (var j = 0; j < 4; j++) {
+      if (!isValidPatpPair(left[j]) || !isValidPatpPair(right[j])) return false;
+    }
+    return true;
   }
 
   function webUrl(u) {
@@ -631,57 +689,57 @@
     '}',
     ':host([data-gtb-theme="light"]) {',
     '  color-scheme: light;',
-    '  --_bg: var(--gtb-light-bg, #f5f4f0);',
-    '  --_surface: var(--gtb-light-surface, #ffffff);',
-    '  --_surface-hover: var(--gtb-light-surface-hover, #faf9f6);',
-    '  --_surface-muted: var(--gtb-light-surface-muted, #f2f1ec);',
-    '  --_border: var(--gtb-light-border, rgba(20, 22, 28, 0.09));',
-    '  --_border-strong: var(--gtb-light-border-strong, rgba(20, 22, 28, 0.16));',
-    '  --_text: var(--gtb-light-text, #14161c);',
-    '  --_text-secondary: var(--gtb-light-text-secondary, #5c6370);',
-    '  --_text-muted: var(--gtb-light-text-muted, #5f6673);',
-    '  --_accent: var(--gtb-light-accent, #5b46c4);',
-    '  --_accent-hover: var(--gtb-light-accent-hover, #4c38b0);',
-    '  --_on-accent: var(--gtb-light-on-accent, #ffffff);',
-    '  --_accent-soft: var(--gtb-light-accent-soft, rgba(91, 70, 196, 0.09));',
-    '  --_accent-border: var(--gtb-light-accent-border, rgba(91, 70, 196, 0.24));',
-    '  --_green: var(--gtb-light-green, #176b46);',
-    '  --_green-soft: var(--gtb-light-green-soft, rgba(23, 107, 70, 0.11));',
-    '  --_amber: var(--gtb-light-amber, #9a5506);',
-    '  --_on-amber: var(--gtb-light-on-amber, #ffffff);',
-    '  --_amber-soft: var(--gtb-light-amber-soft, #fef7eb);',
-    '  --_amber-border: var(--gtb-light-amber-border, rgba(204, 134, 38, 0.34));',
-    '  --_red: var(--gtb-light-red, #c23b2b);',
-    '  --_red-soft: var(--gtb-light-red-soft, #fef2f2);',
-    '  --_red-border: var(--gtb-light-red-border, rgba(194, 59, 43, 0.28));',
-    '  --_shadow: var(--gtb-light-shadow, 0 14px 36px rgba(20, 22, 28, 0.14), 0 2px 6px rgba(20, 22, 28, 0.06));',
+    '  --_bg: var(--gtb-light-bg, var(--gtb-bg, #f5f4f0));',
+    '  --_surface: var(--gtb-light-surface, var(--gtb-surface, #ffffff));',
+    '  --_surface-hover: var(--gtb-light-surface-hover, var(--gtb-surface-hover, #faf9f6));',
+    '  --_surface-muted: var(--gtb-light-surface-muted, var(--gtb-surface-muted, #f2f1ec));',
+    '  --_border: var(--gtb-light-border, var(--gtb-border, rgba(20, 22, 28, 0.09)));',
+    '  --_border-strong: var(--gtb-light-border-strong, var(--gtb-border-strong, rgba(20, 22, 28, 0.16)));',
+    '  --_text: var(--gtb-light-text, var(--gtb-text, #14161c));',
+    '  --_text-secondary: var(--gtb-light-text-secondary, var(--gtb-text-secondary, #5c6370));',
+    '  --_text-muted: var(--gtb-light-text-muted, var(--gtb-text-muted, #5f6673));',
+    '  --_accent: var(--gtb-light-accent, var(--gtb-accent, #5b46c4));',
+    '  --_accent-hover: var(--gtb-light-accent-hover, var(--gtb-accent-hover, #4c38b0));',
+    '  --_on-accent: var(--gtb-light-on-accent, var(--gtb-on-accent, #ffffff));',
+    '  --_accent-soft: var(--gtb-light-accent-soft, var(--gtb-accent-soft, rgba(91, 70, 196, 0.09)));',
+    '  --_accent-border: var(--gtb-light-accent-border, var(--gtb-accent-border, rgba(91, 70, 196, 0.24)));',
+    '  --_green: var(--gtb-light-green, var(--gtb-green, #176b46));',
+    '  --_green-soft: var(--gtb-light-green-soft, var(--gtb-green-soft, rgba(23, 107, 70, 0.11)));',
+    '  --_amber: var(--gtb-light-amber, var(--gtb-amber, #9a5506));',
+    '  --_on-amber: var(--gtb-light-on-amber, var(--gtb-on-amber, #ffffff));',
+    '  --_amber-soft: var(--gtb-light-amber-soft, var(--gtb-amber-soft, #fef7eb));',
+    '  --_amber-border: var(--gtb-light-amber-border, var(--gtb-amber-border, rgba(204, 134, 38, 0.34)));',
+    '  --_red: var(--gtb-light-red, var(--gtb-red, #c23b2b));',
+    '  --_red-soft: var(--gtb-light-red-soft, var(--gtb-red-soft, #fef2f2));',
+    '  --_red-border: var(--gtb-light-red-border, var(--gtb-red-border, rgba(194, 59, 43, 0.28)));',
+    '  --_shadow: var(--gtb-light-shadow, var(--gtb-shadow, 0 14px 36px rgba(20, 22, 28, 0.14), 0 2px 6px rgba(20, 22, 28, 0.06)));',
     '}',
     ':host([data-gtb-theme="dark"]) {',
     '  color-scheme: dark;',
-    '  --_bg: var(--gtb-dark-bg, #0f1116);',
-    '  --_surface: var(--gtb-dark-surface, #161922);',
-    '  --_surface-hover: var(--gtb-dark-surface-hover, #1c202b);',
-    '  --_surface-muted: var(--gtb-dark-surface-muted, #1e222e);',
-    '  --_border: var(--gtb-dark-border, rgba(255, 255, 255, 0.09));',
-    '  --_border-strong: var(--gtb-dark-border-strong, rgba(255, 255, 255, 0.16));',
-    '  --_text: var(--gtb-dark-text, #f0f2f7);',
-    '  --_text-secondary: var(--gtb-dark-text-secondary, #a1a8b8);',
-    '  --_text-muted: var(--gtb-dark-text-muted, #929aab);',
-    '  --_accent: var(--gtb-dark-accent, #9582ff);',
-    '  --_accent-hover: var(--gtb-dark-accent-hover, #a99aff);',
-    '  --_on-accent: var(--gtb-dark-on-accent, #0f1116);',
-    '  --_accent-soft: var(--gtb-dark-accent-soft, rgba(149, 130, 255, 0.15));',
-    '  --_accent-border: var(--gtb-dark-accent-border, rgba(149, 130, 255, 0.32));',
-    '  --_green: var(--gtb-dark-green, #3cd08c);',
-    '  --_green-soft: var(--gtb-dark-green-soft, rgba(60, 208, 140, 0.13));',
-    '  --_amber: var(--gtb-dark-amber, #f5b352);',
-    '  --_on-amber: var(--gtb-dark-on-amber, #14161c);',
-    '  --_amber-soft: var(--gtb-dark-amber-soft, rgba(245, 179, 82, 0.12));',
-    '  --_amber-border: var(--gtb-dark-amber-border, rgba(245, 179, 82, 0.32));',
-    '  --_red: var(--gtb-dark-red, #f87171);',
-    '  --_red-soft: var(--gtb-dark-red-soft, rgba(248, 113, 113, 0.14));',
-    '  --_red-border: var(--gtb-dark-red-border, rgba(248, 113, 113, 0.34));',
-    '  --_shadow: var(--gtb-dark-shadow, 0 18px 44px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35));',
+    '  --_bg: var(--gtb-dark-bg, var(--gtb-bg, #0f1116));',
+    '  --_surface: var(--gtb-dark-surface, var(--gtb-surface, #161922));',
+    '  --_surface-hover: var(--gtb-dark-surface-hover, var(--gtb-surface-hover, #1c202b));',
+    '  --_surface-muted: var(--gtb-dark-surface-muted, var(--gtb-surface-muted, #1e222e));',
+    '  --_border: var(--gtb-dark-border, var(--gtb-border, rgba(255, 255, 255, 0.09)));',
+    '  --_border-strong: var(--gtb-dark-border-strong, var(--gtb-border-strong, rgba(255, 255, 255, 0.16)));',
+    '  --_text: var(--gtb-dark-text, var(--gtb-text, #f0f2f7));',
+    '  --_text-secondary: var(--gtb-dark-text-secondary, var(--gtb-text-secondary, #a1a8b8));',
+    '  --_text-muted: var(--gtb-dark-text-muted, var(--gtb-text-muted, #929aab));',
+    '  --_accent: var(--gtb-dark-accent, var(--gtb-accent, #9582ff));',
+    '  --_accent-hover: var(--gtb-dark-accent-hover, var(--gtb-accent-hover, #a99aff));',
+    '  --_on-accent: var(--gtb-dark-on-accent, var(--gtb-on-accent, #0f1116));',
+    '  --_accent-soft: var(--gtb-dark-accent-soft, var(--gtb-accent-soft, rgba(149, 130, 255, 0.15)));',
+    '  --_accent-border: var(--gtb-dark-accent-border, var(--gtb-accent-border, rgba(149, 130, 255, 0.32)));',
+    '  --_green: var(--gtb-dark-green, var(--gtb-green, #3cd08c));',
+    '  --_green-soft: var(--gtb-dark-green-soft, var(--gtb-green-soft, rgba(60, 208, 140, 0.13)));',
+    '  --_amber: var(--gtb-dark-amber, var(--gtb-amber, #f5b352));',
+    '  --_on-amber: var(--gtb-dark-on-amber, var(--gtb-on-amber, #14161c));',
+    '  --_amber-soft: var(--gtb-dark-amber-soft, var(--gtb-amber-soft, rgba(245, 179, 82, 0.12)));',
+    '  --_amber-border: var(--gtb-dark-amber-border, var(--gtb-amber-border, rgba(245, 179, 82, 0.32)));',
+    '  --_red: var(--gtb-dark-red, var(--gtb-red, #f87171));',
+    '  --_red-soft: var(--gtb-dark-red-soft, var(--gtb-red-soft, rgba(248, 113, 113, 0.14)));',
+    '  --_red-border: var(--gtb-dark-red-border, var(--gtb-red-border, rgba(248, 113, 113, 0.34)));',
+    '  --_shadow: var(--gtb-dark-shadow, var(--gtb-shadow, 0 18px 44px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35)));',
     '}',
     ':host([mode="controls"]) { display: inline-flex; width: auto; }',
     '*, *::before, *::after { box-sizing: border-box; }',
@@ -1232,13 +1290,14 @@
         this._topupRail = 'stripe';
         this._topupBusy = false;
         this._topupPlans = null;
+        this._topupPlansLoading = false;
         this._topupSeq = 0;
         this._pendingTopupTab = null;
         this._timers = [];
         this._themeObs = null;
         this._copyTimer = null;
 
-        this.attachShadow({ mode: 'open' });
+        this.attachShadow({ mode: 'open', delegatesFocus: true });
         var template = getTemplate();
         if (template && template.content) {
           this.shadowRoot.appendChild(template.content.cloneNode(true));
@@ -1264,6 +1323,36 @@
           if (e.key === 'Escape' && this._openPanel) {
             e.preventDefault();
             this.closePanels(true);
+            return;
+          }
+          if (e.key === 'Tab' && this._openPanel === 'ai') {
+            var panel = this.$('gtb-ai-panel');
+            if (!panel || !panel.querySelectorAll) return;
+            var all = Array.prototype.slice.call(panel.querySelectorAll('button, a[href], input, textarea, select, [tabindex]'));
+            var focusables = all.filter(function(el) {
+              if (!el || el.disabled || el.hidden) return false;
+              if (el.getAttribute && el.getAttribute('tabindex') === '-1') return false;
+              if (el.style && el.style.display === 'none') return false;
+              var cur = el;
+              while (cur && cur !== panel) {
+                if (cur.style && cur.style.display === 'none') return false;
+                cur = cur.parentNode;
+              }
+              return true;
+            });
+            if (!focusables.length) return;
+            var first = focusables[0];
+            var last = focusables[focusables.length - 1];
+            var active = this.shadowRoot && this.shadowRoot.activeElement;
+            if (e.shiftKey) {
+              if (active === first || focusables.indexOf(active) < 0) {
+                e.preventDefault();
+                if (last.focus) last.focus();
+              }
+            } else if (active === last || focusables.indexOf(active) < 0) {
+              e.preventDefault();
+              if (first.focus) first.focus();
+            }
           }
         };
         this._onWinResize = () => {
@@ -1527,6 +1616,7 @@
             }
           }
           if (hstat && typeof hstat === 'object') patch.helperStatus = hstat;
+          var pendAskList = [];
           if (Array.isArray(asks)) {
             var ps = global.grubberyPermitSummary;
             var appMap = (approved && typeof approved === 'object') ? approved : {};
@@ -1536,13 +1626,29 @@
               var isPend = ps && typeof ps.isAskPending === 'function'
                 ? ps.isAskPending(a, appMap[a.app])
                 : !appMap[a.app];
-              if (isPend) pend[a.app] = true;
+              if (isPend) {
+                pend[a.app] = true;
+                pendAskList.push({ ask: a });
+              }
             });
             patch.pendingAsks = pend;
             patch.pendingCount = Object.keys(pend).length;
           }
           if (Array.isArray(inbox)) {
-            patch.unreadInbox = inbox.filter(function(n) { return n && n.mack == null; }).length;
+            var rawUnread = inbox.filter(function(n) { return n && n.mack == null; });
+            var iu = global.grubberyInboxUtil;
+            if (iu && typeof iu.dedupeDashboardUnread === 'function') {
+              patch.unreadInbox = iu.dedupeDashboardUnread(rawUnread, pendAskList, global.grubberyPermitSummary).length;
+            } else if (pendAskList.length > 0) {
+              patch.unreadInbox = rawUnread.filter(function(n) {
+                var appLow = String(n.app || '').trim().toLowerCase();
+                var f = String(n.from || '');
+                var fromShell = /^\/apps\/shell(?:\.shell)?(?:\/|$)/.test(f) && !/^\/apps\/shell(?:\.shell)?\/desks(?:\/|$)/.test(f);
+                return !(appLow === 'permissions' && fromShell);
+              }).length;
+            } else {
+              patch.unreadInbox = rawUnread.length;
+            }
           }
           self.setData(patch);
         }).catch(function() {});
@@ -2346,15 +2452,22 @@
         this._renderAiModal();
         if (!this._topupOpen) return;
         this._renderTopupPresets();
-        if (this._topupPlans === null && typeof global.fetch === 'function') {
-          this._topupPlans = [];
+        if (this._topupPlans === null && !this._topupPlansLoading && typeof global.fetch === 'function') {
+          this._topupPlansLoading = true;
           global.fetch('/apps/armillary/api/plans')
-            .then(function(r) { return r && r.ok ? r.json() : []; })
+            .then(function(r) {
+              if (!r || !r.ok) throw new Error('plans fetch failed');
+              return r.json();
+            })
             .then((list) => {
+              this._topupPlansLoading = false;
               this._topupPlans = Array.isArray(list) ? list : [];
               if (this._topupOpen) this._renderTopupPresets();
             })
-            .catch(function() {});
+            .catch(() => {
+              this._topupPlansLoading = false;
+              this._topupPlans = null;
+            });
         }
       }
 

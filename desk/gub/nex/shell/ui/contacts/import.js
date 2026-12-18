@@ -429,18 +429,19 @@
     var text = stripBom(String(rawText || '')).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     var rawLines = text.split('\n');
 
-    // Unfold RFC 6350 continuation lines and vCard 2.1 QP soft line breaks
+    // Unfold vCard 2.1 QP soft line breaks BEFORE RFC 6350 folding so a
+    // continuation line that begins with a real leading space is preserved.
     var lines = [];
     for (var i = 0; i < rawLines.length; i++) {
       var ln = rawLines[i];
-      if ((ln[0] === ' ' || ln[0] === '\t') && lines.length > 0) {
-        lines[lines.length - 1] += ln.slice(1);
-      } else if (
+      if (
         lines.length > 0 &&
         /QUOTED-PRINTABLE/i.test(lines[lines.length - 1].split(':')[0] || '') &&
         /=$/.test(lines[lines.length - 1])
       ) {
         lines[lines.length - 1] = lines[lines.length - 1].slice(0, -1) + ln;
+      } else if ((ln[0] === ' ' || ln[0] === '\t') && lines.length > 0) {
+        lines[lines.length - 1] += ln.slice(1);
       } else {
         lines.push(ln);
       }
@@ -506,6 +507,9 @@
       if (!asciiTrim(line)) continue;
       var upper = asciiTrim(line).toUpperCase();
       if (upper === 'BEGIN:VCARD') {
+        if (cur) {
+          warnings.push('Nested BEGIN:VCARD without END:VCARD; previous card skipped.');
+        }
         cur = {
           fn: '',
           n: '',
@@ -935,6 +939,7 @@
         }
       } else {
         var cur = merged[k];
+        if (k === 'nickname' && merged.name != null && merged.name !== '') continue;
         if ((cur == null || cur === '') && incObj[k] != null && incObj[k] !== '') {
           merged[k] = incObj[k];
           changed = true;

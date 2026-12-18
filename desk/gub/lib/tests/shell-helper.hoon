@@ -362,6 +362,9 @@
     (expect-eq:test !>(%.y) !>((safe-upstream-url:helper 'http://[::1]:8080/v1')))
     (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'http://evil.example/v1')))
     (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'http://localhost.evil.example/v1')))
+    (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'http://localhost:1@evil.example/v1')))
+    (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'http://localhost:evil/v1')))
+    (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'https://user@openrouter.ai/v1')))
     (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'https://openrouter.ai/v1 bad')))
     (expect-eq:test !>(%.n) !>((safe-upstream-url:helper '')))
     (expect-eq:test !>(%.y) !>((is-json-content-type:helper ~[['Content-Type' 'application/json; charset=utf-8']])))
@@ -370,8 +373,10 @@
     (expect-eq:test !>(%.n) !>((is-json-content-type:helper ~)))
     (expect-eq:test !>(%.y) !>((check-same-origin:helper ~[['host' 'ship.local:8080']])))
     (expect-eq:test !>(%.y) !>((check-same-origin:helper ~[['host' 'ship.local:8080'] ['origin' 'https://ship.local:8080']])))
+    (expect-eq:test !>(%.y) !>((check-same-origin:helper ~[['host' '127.0.0.1:8080'] ['x-forwarded-host' 'ship.example, proxy.internal'] ['origin' 'https://ship.example']])))
     (expect-eq:test !>(%.n) !>((check-same-origin:helper ~[['host' 'ship.local:8080'] ['origin' 'https://evil.example']])))
     (expect-eq:test !>(%.n) !>((check-same-origin:helper ~[['host' 'ship.local:8080'] ['origin' 'null']])))
     (expect-eq:test !>(%.n) !>((check-same-origin:helper ~[['origin' 'https://ship.local']])))
+    (expect-eq:test !>(`@ud`4) !>((met 3 (trim-utf8:helper (rap 3 ~['abc' `@t`0xff 'defgh']) 4))))
   ==
 --

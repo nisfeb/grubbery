@@ -287,4 +287,17 @@
     (expect-eq:test !>(`json`n+'3') !>((fall (~(get by (json-map:cimp sum)) 'skipped') ~)))
     (expect-eq:test !>(`json`n+'6') !>((fall (~(get by (json-map:cimp sum)) 'total') ~)))
   ==
+::  +test-merge-preserves-name-over-nickname: existing name blocks nickname fill
+::
+++  test-merge-preserves-name-over-nickname
+  |.  ^-  tang
+  =/  old=(map @t json)  (~(gas by *(map @t json)) ~[['name' s+'My Custom Name']])
+  =/  inc=(map @t json)  (~(gas by *(map @t json)) ~[['nickname' s+'Imported Nick'] ['email' s+'a@b.co']])
+  =/  res=[merged=(map @t json) changed=?]  (merge-fields:cimp old inc)
+  ;:  weld
+    (expect:test !>(changed.res))
+    (expect:test !>(!(~(has by merged.res) 'nickname')))
+    (expect-eq:test !>('My Custom Name') !>((map-gs:cimp merged.res 'name')))
+    (expect-eq:test !>('a@b.co') !>((map-gs:cimp merged.res 'email')))
+  ==
 --

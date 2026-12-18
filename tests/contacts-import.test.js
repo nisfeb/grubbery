@@ -291,4 +291,43 @@ test('classifyImport matches book duplicates safely across email, secondary emai
   const lab = emojiPlan.rows[0].contact.labels[0];
   assert.equal(Array.from(lab).length, 64);
   assert.equal(/[\uD800-\uDBFF]$/.test(lab), false);
+
+  // QP soft line break before leading space preserves the space cleanly
+  const qpLeadingSpace = [
+    'BEGIN:VCARD',
+    'VERSION:2.1',
+    'FN:QP Test',
+    'NOTE;ENCODING=QUOTED-PRINTABLE:abc=',
+    ' def=20ghi',
+    'END:VCARD',
+  ].join('\r\n');
+  const qpRes = CI.parseVCard(qpLeadingSpace);
+  assert.equal(qpRes.contacts.length, 1);
+  assert.equal(qpRes.contacts[0].notes, 'abc def ghi');
+
+  // Nested BEGIN:VCARD warns instead of silently dropping the previous card
+  const nestedVcf = [
+    'BEGIN:VCARD',
+    'FN:Dropped Card',
+    'BEGIN:VCARD',
+    'FN:Kept Card',
+    'END:VCARD',
+  ].join('\n');
+  const nestedRes = CI.parseVCard(nestedVcf);
+  assert.equal(nestedRes.contacts.length, 1);
+  assert.equal(nestedRes.contacts[0].nickname, 'Kept Card');
+  assert.ok(nestedRes.warnings.some((w) => /Nested BEGIN:VCARD/i.test(w)));
+
+  // Merge does not overwrite existing name-only contact with incoming nickname
+  const nameExisting = {
+    me: '~mun',
+    overlays: { '~zod': { name: 'My Custom Zod' } },
+    book: {}
+  };
+  const namePlan = CI.classifyImport(
+    [{ ship: '~zod', nickname: 'Imported Nick' }],
+    nameExisting,
+    { mode: 'merge' }
+  );
+  assert.equal(namePlan.rows[0].action, 'skip');
 });
