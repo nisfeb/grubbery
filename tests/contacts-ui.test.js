@@ -182,6 +182,9 @@ function makeDom() {
   reg('button', 'import-select-all');
   reg('button', 'import-select-none');
   reg('tbody', 'import-tbody');
+  reg('div', 'import-more', 'import-more hidden');
+  reg('span', 'import-more-text');
+  reg('button', 'import-more-btn');
   reg('button', 'import-submit');
   reg('button', 'import-cancel');
   reg('div', 'people');
@@ -380,4 +383,61 @@ test('contacts UI supports editing and deleting book contacts via set-book and d
   assert.equal(pokes[0].contact.org, 'NASA');
   assert.equal(pokes[1].action, 'del-book');
   assert.equal(pokes[1].id, 'carol-danvers');
+});
+
+test('contacts UI paginates large previews and chunks >1000 contact imports sequentially', async () => {
+  const importBatches = [];
+  const fetchMock = async (url, opts = {}) => {
+    if (url === '/~/host') return { ok: true, text: async () => '~mun' };
+    if (url === '/grubbery/contacts/api/facets') return { ok: true, json: async () => ({}) };
+    if (url === '/apps/grubbery/groups.json') return { ok: true, json: async () => [] };
+    if (url === '/grubbery/contacts/api/peers') return { ok: true, json: async () => ({}) };
+    if (url === '/grubbery/contacts/api/overlays') return { ok: true, json: async () => ({}) };
+    if (url === '/grubbery/contacts/api/book') return { ok: true, json: async () => ({}) };
+    if (url === '/grubbery/contacts/api/import' && opts.method === 'POST') {
+      const payload = JSON.parse(opts.body);
+      importBatches.push(payload.contacts.length);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          created: payload.contacts.length,
+          updated: 0,
+          skipped: 0,
+          invalid: 0,
+          total: payload.contacts.length
+        })
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+
+  const { byId } = bootContactsApp(fetchMock);
+  await flush();
+
+  byId['open-import'].click();
+  const lines = ['Name,Email'];
+  for (let i = 1; i <= 1250; i++) {
+    lines.push('User ' + i + ',user' + i + '@example.com');
+  }
+  byId['import-paste'].value = lines.join('\n');
+  byId['import-parse-btn'].click();
+
+  // Preview caps initial DOM rows at 200 and exposes Show more
+  assert.equal(byId['import-tbody'].children.length, 200);
+  assert.equal(byId['import-more'].classList.contains('hidden'), false);
+  assert.equal(byId['import-submit'].disabled, false);
+  assert.equal(byId['import-submit'].textContent, 'Import 1250 contacts');
+
+  // Clicking Show more loads the next 200 preview rows
+  byId['import-more-btn'].click();
+  assert.equal(byId['import-tbody'].children.length, 400);
+
+  // Submitting chunks 1250 contacts into 1000 + 250 sequential POST requests
+  byId['import-submit'].click();
+  await flush();
+
+  assert.deepEqual(importBatches, [1000, 250]);
+  assert.equal(byId['import-result'].classList.contains('hidden'), false);
+  assert.ok(byId['import-result'].textContent.includes('1250 added'));
 });

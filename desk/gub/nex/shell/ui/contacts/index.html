@@ -71,7 +71,7 @@
             <select id="import-mode">
               <option value="skip">Skip existing contacts</option>
               <option value="merge">Merge new fields into existing</option>
-              <option value="overwrite">Overwrite existing contacts</option>
+              <option value="overwrite">Overwrite matching fields on existing contacts</option>
             </select>
           </label>
           <label class="import-field">
@@ -99,6 +99,10 @@
               </thead>
               <tbody id="import-tbody"></tbody>
             </table>
+          </div>
+          <div id="import-more" class="import-more hidden">
+            <span id="import-more-text" class="muted"></span>
+            <button type="button" id="import-more-btn">Show more</button>
           </div>
         </div>
         <div class="import-actions">

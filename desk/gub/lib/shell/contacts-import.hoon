@@ -7,13 +7,27 @@
 ::      - non-ship contacts land in /contacts/book/ under safe @ta IDs
 ::
 |%
+::  +$  dup-mode: strategy when an incoming contact matches an existing one
+::
 +$  dup-mode  ?(%skip %merge %overwrite)
+::  +$  match-kind: how an incoming non-ship contact matched a book entry
+::
++$  match-kind  ?(%id %email %phone %name)
+::  +$  clean-contact: validated, normalized incoming contact record
 ::
 +$  clean-contact
   $:  ship=(unit @p)
       id=(unit @ta)
       fields=(map @t json)
   ==
+::  +$  book-index: lookup tables for fast duplicate matching across book/
+::
++$  book-index
+  $:  by-email=(map @t @ta)
+      by-phone=(map @t @ta)
+      by-name=(map @t (list @ta))
+  ==
+::  +$  import-plan: deterministic writes and per-row outcome counts
 ::
 +$  import-plan
   $:  overlays=(list [who=@p doc=json])
@@ -24,14 +38,28 @@
       invalid=@ud
       total=@ud
   ==
+::  +$  dup-step: outcome of applying a duplicate strategy to one contact
 ::
-++  max-batch    1.000
-++  max-fields   32
-++  max-labels   50
-++  max-key-len  64
-++  max-val-len  512
++$  dup-step
+  $%  [%skip ~]
+      [%write doc=(map @t json)]
+  ==
+::  bounds on batch size, fields, labels, and string lengths
+::
+++  max-batch     1.000
+++  max-fields    32
+++  max-labels    50
+++  max-key-len   64
+++  max-val-len   512
 ++  max-note-len  4.096
-++  max-id-len   64
+++  max-id-len    64
+::  +priority-keys: standard contact fields processed before arbitrary keys
+::
+++  priority-keys
+  ^-  (list @t)
+  :~  'nickname'  'name'  'email'  'phone'  'other_emails'  'other_phones'
+      'org'  'title'  'url'  'address'  'notes'  'note'  'labels'  'source'
+  ==
 ::  +parse-mode: decode duplicate strategy string, defaulting to %skip
 ::
 ++  parse-mode
@@ -42,7 +70,7 @@
   ?:  =('merge' low)              `%merge
   ?:  =('overwrite' low)          `%overwrite
   ~
-::  +valid-book-id: check that a book entry ID is safe as a @ta filename
+::  +valid-book-id: check that a book entry id is safe as a @ta filename
 ::
 ::    Only lowercase ASCII letters, digits, and hyphens are allowed, with
 ::    no leading or trailing hyphen and length 1..64. This prevents path
@@ -80,7 +108,7 @@
     $(rev t.rev)
   ?~  trimmed  %contact
   `@ta`(crip (flop trimmed))
-::  +next-book-id: pick a unique @ta book ID not already present in used
+::  +next-book-id: pick a unique @ta book id not already present in used
 ::
 ++  next-book-id
   |=  [fields=(map @t json) hint=(unit @ta) used=(set @ta)]
@@ -105,7 +133,7 @@
   =/  cand=@ta  `@ta`(rap 3 base '-' (crip (a-co:co n)) ~)
   ?.  (~(has in used) cand)  cand
   $(n +(n))
-::  +parse-ship: parse an Urbit @p with or without leading sig
+::  +parse-ship: parse an urbit @p with or without leading sig
 ::
 ++  parse-ship
   |=  raw=@t
@@ -123,7 +151,7 @@
   ?:  (lth (lent clean) 3)  ''
   ?~  (find "@" clean)  ''
   (crip clean)
-::  +norm-phone: keep ASCII digits only; require at least 7 digits to match
+::  +norm-phone: keep ascii digits only; require at least 7 digits to match
 ::
 ++  norm-phone
   |=  raw=@t
@@ -133,7 +161,7 @@
     |=(c=@tD &((gte c '0') (lte c '9')))
   ?:  (lth (lent digits) 7)  ''
   (crip digits)
-::  +norm-name: lowercase trimmed name with collapsed whitespace
+::  +norm-name: lowercase trimmed name with collapsed ascii whitespace
 ::
 ++  norm-name
   |=  raw=@t
@@ -148,44 +176,98 @@
       [' ' acc]
     [c acc]
   (crip (flop rev))
-::  +sanitize-contact: validate and normalize one incoming JSON contact
+::  +all-emails: collect normalized primary and secondary emails from a contact
 ::
-::    Returns ~ when the JSON is not an object, carries an unparseable
-::    non-empty ship field, or lacks any identifying field (ship, nickname,
+++  all-emails
+  |=  doc=(map @t json)
+  ^-  (list @t)
+  =/  raw=(list @t)
+    :-  (map-gs doc 'email')
+    (split-comma (map-gs doc 'other_emails'))
+  =/  seen=(set @t)  ~
+  =/  out=(list @t)  ~
+  |-
+  ?~  raw  (flop out)
+  =/  em=@t  (norm-email i.raw)
+  ?:  |(=('' em) (~(has in seen) em))  $(raw t.raw)
+  $(raw t.raw, seen (~(put in seen) em), out [em out])
+::  +all-phones: collect normalized primary and secondary phones from a contact
+::
+++  all-phones
+  |=  doc=(map @t json)
+  ^-  (list @t)
+  =/  raw=(list @t)
+    :-  (map-gs doc 'phone')
+    (split-comma (map-gs doc 'other_phones'))
+  =/  seen=(set @t)  ~
+  =/  out=(list @t)  ~
+  |-
+  ?~  raw  (flop out)
+  =/  tel=@t  (norm-phone i.raw)
+  ?:  |(=('' tel) (~(has in seen) tel))  $(raw t.raw)
+  $(raw t.raw, seen (~(put in seen) tel), out [tel out])
+::  +sanitize-fields: normalize object fields with priority keys processed first
+::
+::    Processes known contact keys ahead of arbitrary keys so an object with
+::    more than max-fields extra entries cannot crowd out identifying fields.
+::
+++  sanitize-fields
+  |=  raw=(map @t json)
+  ^-  (map @t json)
+  =/  prio=(list [@t json])
+    %+  murn  priority-keys
+    |=  k=@t
+    =/  v=(unit json)  (~(get by raw) k)
+    ?~(v ~ `[k u.v])
+  =/  prio-set=(set @t)  (silt priority-keys)
+  =/  rest=(list [@t json])
+    %+  sort
+      %+  skim  ~(tap by raw)
+      |=([k=@t *] !(~(has in prio-set) k))
+    |=([[a=@t *] [b=@t *]] (aor a b))
+  =/  ordered=(list [@t json])  (weld prio rest)
+  %+  roll  ordered
+  |=  [[k=@t v=json] acc=(map @t json)]
+  ?:  (gte ~(wyt by acc) max-fields)  acc
+  =/  ck=@t  (trim-ws k)
+  ?.  (safe-key ck)  acc
+  ?:  |(=('ship' ck) =('id' ck))  acc
+  ?:  =('labels' ck)
+    =/  labs=(list @t)  (parse-labels v)
+    ?~  labs  acc
+    (~(put by acc) 'labels' [%a (turn labs |=(l=@t s+l))])
+  ?.  ?=([%s *] v)  acc
+  =/  cap=@ud  ?:(|(=('notes' ck) =('note' ck)) max-note-len max-val-len)
+  =/  cv=@t  (trim-utf8 (trim-ws p.v) cap)
+  ?:  =('' cv)  acc
+  (~(put by acc) ck s+cv)
+::  +sanitize-contact: validate and normalize one incoming json contact
+::
+::    Returns ~ when the JSON is not an object, carries a non-string or
+::    unparseable ship field, or lacks any identifying field (ship, nickname,
 ::    email, or phone).
 ::
 ++  sanitize-contact
   |=  jon=json
   ^-  (unit clean-contact)
   ?.  ?=([%o *] jon)  ~
-  =/  raw-ship=@t  (trim-ws (map-gs p.jon 'ship'))
-  =/  who=(unit @p)
-    ?:  =('' raw-ship)  ~
-    (parse-ship raw-ship)
-  ::  reject explicit but invalid ship strings rather than misfiling in book
-  ?:  &(!=('' raw-ship) ?=(~ who))  ~
+  =/  ship-val=(unit json)  (~(get by p.jon) 'ship')
+  =/  ship-check=(each (unit @p) ~)
+    ?~  ship-val  [%& ~]
+    ?~  u.ship-val  [%& ~]
+    ?.  ?=([%s *] u.ship-val)  [%| ~]
+    =/  raw-ship=@t  (trim-ws p.u.ship-val)
+    ?:  =('' raw-ship)  [%& ~]
+    =/  who=(unit @p)  (parse-ship raw-ship)
+    ?~  who  [%| ~]
+    [%& who]
+  ?:  ?=(%| -.ship-check)  ~
+  =/  who=(unit @p)  p.ship-check
   =/  raw-id=@t  (trim-ws (map-gs p.jon 'id'))
   =/  hid=(unit @ta)
     ?:  (valid-book-id raw-id)  ``@ta`raw-id
     ~
-  =/  sorted=(list [@t json])
-    (sort ~(tap by p.jon) |=([[a=@t *] [b=@t *]] (aor a b)))
-  =/  fields=(map @t json)
-    %+  roll  sorted
-    |=  [[k=@t v=json] acc=(map @t json)]
-    ?:  (gte ~(wyt by acc) max-fields)  acc
-    =/  ck=@t  (trim-ws k)
-    ?.  (safe-key ck)  acc
-    ?:  |(=('ship' ck) =('id' ck))  acc
-    ?:  =('labels' ck)
-      =/  labs=(list @t)  (parse-labels v)
-      ?~  labs  acc
-      (~(put by acc) 'labels' [%a (turn labs |=(l=@t s+l))])
-    ?.  ?=([%s *] v)  acc
-    =/  cap=@ud  ?:(|(=('notes' ck) =('note' ck)) max-note-len max-val-len)
-    =/  cv=@t  (trim-utf8 (trim-ws p.v) cap)
-    ?:  =('' cv)  acc
-    (~(put by acc) ck s+cv)
+  =/  fields=(map @t json)  (sanitize-fields p.jon)
   ::  promote 'name' to 'nickname' when nickname is absent (wallet convention)
   =/  fields=(map @t json)
     =/  nick=@t  (map-gs fields 'nickname')
@@ -210,25 +292,7 @@
   |=  jon=json
   ^-  (unit (map @t json))
   ?.  ?=([%o *] jon)  ~
-  =/  sorted=(list [@t json])
-    (sort ~(tap by p.jon) |=([[a=@t *] [b=@t *]] (aor a b)))
-  =/  fields=(map @t json)
-    %+  roll  sorted
-    |=  [[k=@t v=json] acc=(map @t json)]
-    ?:  (gte ~(wyt by acc) max-fields)  acc
-    =/  ck=@t  (trim-ws k)
-    ?.  (safe-key ck)  acc
-    ?:  |(=('ship' ck) =('id' ck))  acc
-    ?:  =('labels' ck)
-      =/  labs=(list @t)  (parse-labels v)
-      ?~  labs  acc
-      (~(put by acc) 'labels' [%a (turn labs |=(l=@t s+l))])
-    ?.  ?=([%s *] v)  acc
-    =/  cap=@ud  ?:(|(=('notes' ck) =('note' ck)) max-note-len max-val-len)
-    =/  cv=@t  (trim-utf8 (trim-ws p.v) cap)
-    ?:  =('' cv)  acc
-    (~(put by acc) ck s+cv)
-  `fields
+  `(sanitize-fields p.jon)
 ::  +merge-fields: fill empty fields from incoming and union labels
 ::
 ::    Preserves existing non-empty values so user edits are not clobbered.
@@ -260,40 +324,141 @@
     ?=(~ u.cur)
   ?.  empty  $(items t.items)
   $(items t.items, acc (~(put by acc) k v), chg %.y)
-::  +match-book: find an existing book entry matching incoming fields
+::  +overwrite-fields: let incoming fields win while keeping unimported keys
 ::
-::    Checks explicit ID first, then normalized email, normalized phone
-::    (7+ digits), and finally normalized nickname when emails do not
-::    conflict.
+::    Preserves keys the importer cannot supply (such as overlay groups or
+::    custom user fields) instead of wiping them on overwrite.
+::
+++  overwrite-fields
+  |=  [old=(map @t json) inc=(map @t json)]
+  ^-  (map @t json)
+  (~(uni by old) inc)
+::  +apply-dup: resolve a duplicate match under the selected strategy
+::
+::    A weak name-only match never drives destructive overwrite; it is
+::    downgraded to merge so two people sharing a name cannot clobber each
+::    other.
+::
+++  apply-dup
+  |=  [mode=dup-mode weak=? old=(map @t json) inc=(map @t json)]
+  ^-  dup-step
+  =/  eff=dup-mode  ?:(&(=(%overwrite mode) weak) %merge mode)
+  ?-    eff
+      %skip
+    [%skip ~]
+  ::
+      %merge
+    =/  [merged=(map @t json) chg=?]  (merge-fields old inc)
+    ?.  chg  [%skip ~]
+    [%write merged]
+  ::
+      %overwrite
+    [%write (overwrite-fields old inc)]
+  ==
+::  +index-book: build lookup tables over existing book entries in sorted order
+::
+++  index-book
+  |=  book=(map @ta (map @t json))
+  ^-  book-index
+  =/  rows=(list [@ta (map @t json)])
+    (sort ~(tap by book) |=([[a=@ta *] [b=@ta *]] (aor a b)))
+  %+  roll  rows
+  |=  [[id=@ta doc=(map @t json)] idx=book-index]
+  (index-put idx id doc)
+::  +index-remove: remove an id's stale email and phone pointers before update
+::
+++  index-remove
+  |=  [idx=book-index id=@ta old=(map @t json)]
+  ^-  book-index
+  =/  em=(map @t @ta)
+    %+  roll  (all-emails old)
+    |=  [e=@t acc=_by-email.idx]
+    ?.  =(`id (~(get by acc) e))  acc
+    (~(del by acc) e)
+  =/  ph=(map @t @ta)
+    %+  roll  (all-phones old)
+    |=  [p=@t acc=_by-phone.idx]
+    ?.  =(`id (~(get by acc) p))  acc
+    (~(del by acc) p)
+  [em ph by-name.idx]
+::  +index-put: add one contact's emails, phones, and name to the lookup index
+::
+::    Existing email/phone mappings keep their deterministic earlier id.
+::    Name buckets stay sorted by aor and deduplicated.
+::
+++  index-put
+  |=  [idx=book-index id=@ta doc=(map @t json)]
+  ^-  book-index
+  =/  em=(map @t @ta)
+    %+  roll  (all-emails doc)
+    |=  [e=@t acc=_by-email.idx]
+    ?:  (~(has by acc) e)  acc
+    (~(put by acc) e id)
+  =/  ph=(map @t @ta)
+    %+  roll  (all-phones doc)
+    |=  [p=@t acc=_by-phone.idx]
+    ?:  (~(has by acc) p)  acc
+    (~(put by acc) p id)
+  =/  nm=@t  (norm-name (map-gs doc 'nickname'))
+  =/  by-nm=(map @t (list @ta))
+    ?:  =('' nm)  by-name.idx
+    =/  cur=(list @ta)  (~(gut by by-name.idx) nm ~)
+    ?:  ?=(^ (find ~[id] cur))  by-name.idx
+    (~(put by by-name.idx) nm (sort [id cur] aor))
+  [em ph by-nm]
+::  +match-book-indexed: find an existing book entry matching incoming fields
+::
+::    Checks explicit id, any normalized email (primary or secondary), any
+::    normalized phone (7+ digits, primary or secondary), and finally
+::    normalized nickname only when there are no email/phone conflicts and
+::    at least one side has neither email nor phone.
+::
+++  match-book-indexed
+  |=  $:  inc=(map @t json)
+          hint=(unit @ta)
+          book=(map @ta (map @t json))
+          idx=book-index
+      ==
+  ^-  (unit [id=@ta by=match-kind])
+  ?:  ?&(?=(^ hint) (~(has by book) u.hint))  `[u.hint %id]
+  =/  inc-mails=(list @t)  (all-emails inc)
+  =/  em-hit=(unit @ta)
+    (first-indexed inc-mails by-email.idx)
+  ?^  em-hit  `[u.em-hit %email]
+  =/  inc-tels=(list @t)  (all-phones inc)
+  =/  ph-hit=(unit @ta)
+    (first-indexed inc-tels by-phone.idx)
+  ?^  ph-hit  `[u.ph-hit %phone]
+  =/  inc-name=@t  (norm-name (map-gs inc 'nickname'))
+  ?:  =('' inc-name)  ~
+  =/  cands=(list @ta)  (~(gut by by-name.idx) inc-name ~)
+  =/  inc-has-contact=?  |(?=(^ inc-mails) ?=(^ inc-tels))
+  |-
+  ?~  cands  ~
+  =/  doc=(unit (map @t json))  (~(get by book) i.cands)
+  ?~  doc  $(cands t.cands)
+  ::  re-check current nickname in case an earlier overwrite changed it
+  ?.  =(inc-name (norm-name (map-gs u.doc 'nickname')))
+    $(cands t.cands)
+  =/  doc-mails=(list @t)  (all-emails u.doc)
+  =/  doc-tels=(list @t)   (all-phones u.doc)
+  =/  doc-has-contact=?  |(?=(^ doc-mails) ?=(^ doc-tels))
+  ::  if both sides carry email or phone and neither matched above, they differ
+  ?:  &(inc-has-contact doc-has-contact)  $(cands t.cands)
+  `[i.cands %name]
+::  +match-book: convenience wrapper around indexed matching for direct callers
 ::
 ++  match-book
   |=  [inc=(map @t json) hint=(unit @ta) book=(map @ta (map @t json))]
   ^-  (unit @ta)
-  ?:  ?&(?=(^ hint) (~(has by book) u.hint))  hint
-  =/  rows=(list [@ta (map @t json)])
-    (sort ~(tap by book) |=([[a=@ta *] [b=@ta *]] (aor a b)))
-  =/  inc-mail=@t  (norm-email (map-gs inc 'email'))
-  =/  by-mail=(unit @ta)
-    ?:  =('' inc-mail)  ~
-    (find-first rows |=([* doc=(map @t json)] =(inc-mail (norm-email (map-gs doc 'email')))))
-  ?^  by-mail  by-mail
-  =/  inc-tel=@t  (norm-phone (map-gs inc 'phone'))
-  =/  by-tel=(unit @ta)
-    ?:  =('' inc-tel)  ~
-    (find-first rows |=([* doc=(map @t json)] =(inc-tel (norm-phone (map-gs doc 'phone')))))
-  ?^  by-tel  by-tel
-  =/  inc-name=@t  (norm-name (map-gs inc 'nickname'))
-  ?:  =('' inc-name)  ~
-  %+  find-first  rows
-  |=  [* doc=(map @t json)]
-  ?.  =(inc-name (norm-name (map-gs doc 'nickname')))  %.n
-  =/  doc-mail=@t  (norm-email (map-gs doc 'email'))
-  ?|(=('' inc-mail) =('' doc-mail) =(inc-mail doc-mail))
+  =/  hit=(unit [id=@ta by=match-kind])
+    (match-book-indexed inc hint book (index-book book))
+  ?~(hit ~ `id.u.hit)
 ::  +plan-import: compute deterministic writes and counts for an import batch
 ::
 ::    Folds incoming entries in order against existing overlays and book
 ::    entries, handling duplicates both against stored contacts and within
-::    the same batch. Never creates an overlay for `our`.
+::    the same batch. Never creates an overlay for our own ship.
 ::
 ++  plan-import
   |=  $:  our=@p
@@ -305,6 +470,7 @@
   ^-  import-plan
   =/  ov=_cur-overlays  cur-overlays
   =/  bk=_cur-book      cur-book
+  =/  idx=book-index    (index-book cur-book)
   =/  used=(set @ta)    ~(key by cur-book)
   =/  w-ov=(map @p json)   ~
   =/  w-bk=(map @ta json)  ~
@@ -338,63 +504,40 @@
         w-ov      (~(put by w-ov) who [%o fields.u.clean])
         created   +(created)
       ==
-    ?-    mode
-        %skip
+    =/  step=dup-step  (apply-dup mode %.n u.ex fields.u.clean)
+    ?:  ?=(%skip -.step)
       $(incoming t.incoming, skipped +(skipped))
-    ::
-        %merge
-      =/  [merged=(map @t json) chg=?]  (merge-fields u.ex fields.u.clean)
-      ?.  chg  $(incoming t.incoming, skipped +(skipped))
-      %=  $
-        incoming  t.incoming
-        ov        (~(put by ov) who merged)
-        w-ov      (~(put by w-ov) who [%o merged])
-        updated   +(updated)
-      ==
-    ::
-        %overwrite
-      %=  $
-        incoming  t.incoming
-        ov        (~(put by ov) who fields.u.clean)
-        w-ov      (~(put by w-ov) who [%o fields.u.clean])
-        updated   +(updated)
-      ==
+    %=  $
+      incoming  t.incoming
+      ov        (~(put by ov) who doc.step)
+      w-ov      (~(put by w-ov) who [%o doc.step])
+      updated   +(updated)
     ==
   ::  non-ship contact -> /contacts/book/
-  =/  hit=(unit @ta)  (match-book fields.u.clean id.u.clean bk)
+  =/  hit=(unit [id=@ta by=match-kind])
+    (match-book-indexed fields.u.clean id.u.clean bk idx)
   ?~  hit
     =/  nid=@ta  (next-book-id fields.u.clean id.u.clean used)
     %=  $
       incoming  t.incoming
       bk        (~(put by bk) nid fields.u.clean)
+      idx       (index-put idx nid fields.u.clean)
       used      (~(put in used) nid)
       w-bk      (~(put by w-bk) nid [%o fields.u.clean])
       created   +(created)
     ==
-  =/  ex=(map @t json)  (~(got by bk) u.hit)
-  ?-    mode
-      %skip
+  =/  ex=(map @t json)  (~(got by bk) id.u.hit)
+  =/  step=dup-step  (apply-dup mode =(%name by.u.hit) ex fields.u.clean)
+  ?:  ?=(%skip -.step)
     $(incoming t.incoming, skipped +(skipped))
-  ::
-      %merge
-    =/  [merged=(map @t json) chg=?]  (merge-fields ex fields.u.clean)
-    ?.  chg  $(incoming t.incoming, skipped +(skipped))
-    %=  $
-      incoming  t.incoming
-      bk        (~(put by bk) u.hit merged)
-      w-bk      (~(put by w-bk) u.hit [%o merged])
-      updated   +(updated)
-    ==
-  ::
-      %overwrite
-    %=  $
-      incoming  t.incoming
-      bk        (~(put by bk) u.hit fields.u.clean)
-      w-bk      (~(put by w-bk) u.hit [%o fields.u.clean])
-      updated   +(updated)
-    ==
+  %=  $
+    incoming  t.incoming
+    bk        (~(put by bk) id.u.hit doc.step)
+    idx       (index-put (index-remove idx id.u.hit ex) id.u.hit doc.step)
+    w-bk      (~(put by w-bk) id.u.hit [%o doc.step])
+    updated   +(updated)
   ==
-::  +parse-import-request: validate an import request JSON object
+::  +parse-import-request: validate an import request json object
 ::
 ++  parse-import-request
   |=  jon=json
@@ -411,7 +554,7 @@
   ?:  (gth (lent p.u.cval) max-batch)
     [%| 'Import is limited to 1000 contacts at a time.']
   [%& u.mode p.u.cval]
-::  +encode-summary: JSON response body for a completed import plan
+::  +encode-summary: json response body for a completed import plan
 ::
 ++  encode-summary
   |=  plan=import-plan
@@ -430,7 +573,10 @@
   ^-  (map @t json)
   ?.  ?=([%o *] j)  ~
   p.j
-::  +safe-key: reject empty, overly long, control, or prototype-pollution keys
+::  +safe-key: reject empty, overly long, control, or js-unsafe property names
+::
+::    Blocks __proto__, constructor, and prototype to protect JS clients
+::    that materialize contact objects from JSON.
 ::
 ++  safe-key
   |=  k=@t
@@ -485,15 +631,16 @@
     =/  part=@t  (trim-ws (crip (flop cur)))
     $(tap t.tap, cur ~, out ?:(=(part '') out [part out]))
   $(tap t.tap, cur [i.tap cur])
-::  +find-first: return the key of the first row matching predicate
+::  +first-indexed: look up the first key in keys present in idx-map
 ::
-++  find-first
-  |=  [rows=(list [@ta (map @t json)]) pred=$-([@ta (map @t json)] ?)]
+++  first-indexed
+  |=  [keys=(list @t) idx-map=(map @t @ta)]
   ^-  (unit @ta)
   |-
-  ?~  rows  ~
-  ?:  (pred i.rows)  `-.i.rows
-  $(rows t.rows)
+  ?~  keys  ~
+  =/  hit=(unit @ta)  (~(get by idx-map) i.keys)
+  ?^  hit  hit
+  $(keys t.keys)
 ::  +map-gs: read a string field from a json map, empty if absent or non-string
 ::
 ++  map-gs
@@ -502,13 +649,13 @@
   =/  v=(unit json)  (~(get by m) k)
   ?.  ?=([~ %s *] v)  ''
   p.u.v
-::  +is-ws: ASCII whitespace check
+::  +is-ws: ascii whitespace check
 ::
 ++  is-ws
   |=  c=@tD
   ^-  ?
   |(=(0x20 c) =(0x9 c) =(0xa c) =(0xd c))
-::  +trim-ws: strip leading and trailing ASCII whitespace
+::  +trim-ws: strip leading and trailing ascii whitespace
 ::
 ++  trim-ws
   |=  raw=@t
@@ -526,15 +673,16 @@
     ?.  (is-ws i.rev)  rev
     $(rev t.rev)
   (crip (flop right))
-::  +trim-utf8: truncate cord to at most max Unicode codepoints safely
+::  +trim-utf8: truncate cord to at most max unicode codepoints safely
+::
+::    Drops malformed non-UTF-8 cords to empty rather than splitting a
+::    multi-byte sequence.
 ::
 ++  trim-utf8
   |=  [t=@t max=@ud]
   ^-  @t
   =/  cps=(unit (list @c))  (mole |.((tuba (trip t))))
-  ?~  cps
-    ?:  (lte (met 3 t) max)  t
-    (end [3 max] t)
+  ?~  cps  ''
   ?:  (lte (lent u.cps) max)  t
   (crip (tufa (scag max u.cps)))
 --

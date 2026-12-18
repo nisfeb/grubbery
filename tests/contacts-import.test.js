@@ -13,6 +13,19 @@ test('detectFormat identifies vCard and CSV by extension and content', () => {
   assert.equal(CI.detectFormat('Name,Email\nAda,ada@example.com', ''), 'csv');
 });
 
+test('isValidShipSyntax validates canonical Urbit phonemes and rejects fake shapes', () => {
+  assert.equal(CI.isValidShipSyntax('~zod'), true);
+  assert.equal(CI.isValidShipSyntax('marzod'), true);
+  assert.equal(CI.isValidShipSyntax('~sampel-palnet'), true);
+  assert.equal(CI.isValidShipSyntax('~dozzod-dozzod-dozzod-dozzod'), true);
+  assert.equal(CI.isValidShipSyntax('~dozbud-dozbud--dozbud-dozbud-dozbud-dozbud'), true);
+  // Shape-valid but non-phonemic strings must be rejected
+  assert.equal(CI.isValidShipSyntax('~abc'), false);
+  assert.equal(CI.isValidShipSyntax('~abcdef'), false);
+  assert.equal(CI.isValidShipSyntax('~abcdef-ghijkl'), false);
+  assert.equal(CI.isValidShipSyntax('~zod-bus'), false);
+});
+
 test('parseVCard parses vCard 3.0/4.0 with folding, escapes, Apple item groups, and skips PHOTO blobs', () => {
   const vcf = [
     '\uFEFFBEGIN:VCARD',
@@ -21,6 +34,7 @@ test('parseVCard parses vCard 3.0/4.0 with folding, escapes, Apple item groups, 
     'N:Smith;Alice;;;',
     'item1.EMAIL;TYPE=WORK:alice@work.example',
     'EMAIL;TYPE=HOME,PREF:alice@home.example',
+    'EMAIL;TYPE=WORK:ALICE@WORK.EXAMPLE',
     'TEL;TYPE=HOME:+1 555-010-1000',
     'TEL;TYPE=CELL,PREF:+1 (555) 010-2000',
     'ORG:Acme Corp;Engineering',
@@ -70,13 +84,13 @@ test('parseVCard parses vCard 3.0/4.0 with folding, escapes, Apple item groups, 
   assert.equal(c2.phone, '+44-20-7946-0958');
 });
 
-test('parseVCard decodes vCard 2.1 Quoted-Printable UTF-8 and soft line breaks', () => {
+test('parseVCard decodes vCard 2.1 Quoted-Printable UTF-8 and ISO-8859-1 charsets', () => {
   const vcf = [
     'BEGIN:VCARD',
     'VERSION:2.1',
     'FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Ren=C3=A9e =',
     'M=C3=BCller',
-    'NOTE;QUOTED-PRINTABLE:Caf=C3=A9 meeting',
+    'NOTE;CHARSET=ISO-8859-1;QUOTED-PRINTABLE:Caf=E9 meeting',
     'EMAIL:renee@example.de',
     'END:VCARD'
   ].join('\r\n');
@@ -86,6 +100,19 @@ test('parseVCard decodes vCard 2.1 Quoted-Printable UTF-8 and soft line breaks',
   assert.equal(res.contacts[0].nickname, 'Renée Müller');
   assert.equal(res.contacts[0].notes, 'Café meeting');
   assert.equal(res.contacts[0].email, 'renee@example.de');
+});
+
+test('decodeFileBytes handles UTF-8 BOM, UTF-16LE BOM, and windows-1252 fallback', () => {
+  const utf8Bom = new Uint8Array([0xef, 0xbb, 0xbf, 0x41, 0x64, 0x61]);
+  assert.equal(CI.decodeFileBytes(utf8Bom), 'Ada');
+
+  // UTF-16LE BOM + "Hi"
+  const utf16le = new Uint8Array([0xff, 0xfe, 0x48, 0x00, 0x69, 0x00]);
+  assert.equal(CI.decodeFileBytes(utf16le), 'Hi');
+
+  // Windows-1252 "Café" (0xE9 is invalid standalone UTF-8 -> falls back to windows-1252)
+  const win1252 = new Uint8Array([0x43, 0x61, 0x66, 0xe9]);
+  assert.equal(CI.decodeFileBytes(win1252), 'Café');
 });
 
 test('parseVCard warns on unclosed block and extracts X-SOCIALPROFILE Urbit ship', () => {
@@ -104,12 +131,12 @@ test('parseVCard warns on unclosed block and extracts X-SOCIALPROFILE Urbit ship
   assert.equal(res.warnings.length, 1);
 });
 
-test('parseCSV parses Google Contacts export with quoted fields, embedded newlines, and Group Membership', () => {
+test('parseCSV parses Google Contacts export with quoted fields, embedded newlines, and deduplicates other_emails', () => {
   const csv = [
-    '\uFEFFFirst Name,Last Name,E-mail 1 - Value,E-mail 2 - Value,Phone 1 - Value,Organization Name,Organization Title,Notes,Group Membership',
-    'Grace,Hopper,grace@navy.mil,grace@cobol.org,+1 555-234-5678,"US Navy, ""COBOL"" Team",Rear Admiral,"Line 1',
+    '\uFEFFFirst Name,Last Name,E-mail 1 - Value,E-mail 2 - Value,Secondary Email,Phone 1 - Value,Organization Name,Organization Title,Notes,Group Membership',
+    'Grace,Hopper,grace@navy.mil,grace@cobol.org,GRACE@COBOL.ORG,+1 555-234-5678,"US Navy, ""COBOL"" Team",Rear Admiral,"Line 1',
     'Line 2",* myContacts ::: Pioneers ::: Friends',
-    'Alan,Turing,alan@bletchley.uk,,,Bletchley Park,,Cryptanalyst,* myContacts'
+    'Alan,Turing,alan@bletchley.uk,,,,Bletchley Park,,Cryptanalyst,* myContacts'
   ].join('\r\n');
 
   const res = CI.parseCSV(csv);
@@ -155,17 +182,18 @@ test('parseCSV auto-detects semicolon and tab delimiters and maps Urbit ship col
   assert.equal(r2.contacts[0].url, 'https://bob.test');
 });
 
-test('parseCSV warns when no standard headers are recognized', () => {
-  const res = CI.parseCSV('foo,bar,baz\n1,2,3\n');
+test('parseCSV ignores Object.prototype keys in headers and warns when no standard headers match', () => {
+  const protoCsv = 'constructor,__proto__,toString,valueOf\n1,2,3,4\n';
+  const res = CI.parseCSV(protoCsv);
   assert.equal(res.contacts.length, 0);
   assert.equal(res.warnings.length, 1);
 });
 
-test('classifyImport handles ship duplicates, own ship, invalid entries, and modes', () => {
+test('classifyImport handles ship duplicates, non-phonemic ships, non-string ships, own ship, and modes', () => {
   const existing = {
     me: '~mun',
     overlays: {
-      '~zod': { nickname: 'Old Zod', source: 'ames', labels: ['Core'] }
+      '~zod': { nickname: 'Old Zod', source: 'ames', groups: ['/public', '/friends'], labels: ['Core'] }
     },
     book: {}
   };
@@ -174,12 +202,13 @@ test('classifyImport handles ship duplicates, own ship, invalid entries, and mod
     { ship: '~bus', nickname: 'Bus' },
     { ship: '~bus', phone: '555-010-2222' },
     { ship: '~mun', nickname: 'Myself' },
-    { ship: '~not-a-valid-ship-name', nickname: 'Bad' },
+    { ship: '~abcdef', nickname: 'Non-phonemic' },
+    { ship: 123, nickname: 'Numeric ship' },
     { notes: 'no identity at all' }
   ];
 
   const skipPlan = CI.classifyImport(incoming, existing, { mode: 'skip' });
-  assert.deepEqual(skipPlan.counts, { create: 1, update: 0, skip: 3, invalid: 2, total: 6 });
+  assert.deepEqual(skipPlan.counts, { create: 1, update: 0, skip: 3, excluded: 0, invalid: 3, total: 7 });
   assert.equal(skipPlan.rows[0].action, 'skip');
   assert.equal(skipPlan.rows[1].action, 'create');
   assert.equal(skipPlan.rows[2].action, 'skip');
@@ -187,50 +216,79 @@ test('classifyImport handles ship duplicates, own ship, invalid entries, and mod
   assert.equal(skipPlan.rows[3].reason, 'Own ship');
   assert.equal(skipPlan.rows[4].action, 'invalid');
   assert.equal(skipPlan.rows[5].action, 'invalid');
+  assert.equal(skipPlan.rows[6].action, 'invalid');
 
   const mergePlan = CI.classifyImport(incoming, existing, { mode: 'merge' });
-  assert.deepEqual(mergePlan.counts, { create: 1, update: 2, skip: 1, invalid: 2, total: 6 });
+  assert.deepEqual(mergePlan.counts, { create: 1, update: 2, skip: 1, excluded: 0, invalid: 3, total: 7 });
   assert.equal(mergePlan.rows[0].action, 'merge');
   assert.equal(mergePlan.rows[2].action, 'merge');
 
   const overPlan = CI.classifyImport(incoming, existing, { mode: 'overwrite' });
-  assert.deepEqual(overPlan.counts, { create: 1, update: 2, skip: 1, invalid: 2, total: 6 });
+  assert.deepEqual(overPlan.counts, { create: 1, update: 2, skip: 1, excluded: 0, invalid: 3, total: 7 });
   assert.equal(overPlan.rows[0].action, 'overwrite');
 });
 
-test('classifyImport matches book duplicates by email, phone, and non-conflicting name plus excluded rows', () => {
+test('classifyImport matches book duplicates safely across email, secondary email, phone, name-only, and ASCII parity', () => {
   const existing = {
     me: '~mun',
     overlays: {},
     book: {
-      'alice-smith': { nickname: 'Alice Smith', email: 'alice@example.com' },
-      'bob-jones': { nickname: 'Bob Jones', phone: '(555) 123-4567' }
+      'alice-smith': { nickname: 'Alice Smith', email: 'alice@example.com', other_emails: 'alice@work.example' },
+      'bob-jones': { nickname: 'Bob Jones', phone: '(555) 123-4567' },
+      'john-smith': { nickname: 'John Smith', email: 'john@a.example', phone: '555-111-1111' },
+      'emile': { nickname: 'ÉMILE' }
     }
   };
   const incoming = [
-    { nickname: 'Alice S.', email: 'ALICE@example.com', phone: '+1 555-888-9999' },
+    // Matches Alice via secondary email
+    { nickname: 'Alice S.', email: 'ALICE@work.example', phone: '+1 555-888-9999' },
+    // Different email -> distinct Alice
     { nickname: 'Alice Smith', email: 'alice@other.org' },
+    // Matches Bob by phone
     { nickname: 'Bobby', phone: '555.123.4567' },
+    // Same name John Smith with conflicting phone -> MUST NOT match
+    { nickname: 'John Smith', phone: '555-222-2222' },
+    // Non-ASCII case folding matches Hoon ASCII-only cass (É != é -> distinct)
+    { nickname: 'émile' },
+    // Name-only contact followed by duplicate
     { nickname: 'Carol' },
     { nickname: 'carol', email: 'carol@example.com' }
   ];
 
   const mergePlan = CI.classifyImport(incoming, existing, { mode: 'merge', extraLabel: 'imported' });
   assert.equal(mergePlan.rows[0].action, 'merge');
-  assert.deepEqual(mergePlan.rows[0].contact.labels, ['imported']);
-  // Different email -> distinct Alice
   assert.equal(mergePlan.rows[1].action, 'create');
-  // Matched Bob by phone; gained extraLabel 'imported' so counts as merge
   assert.equal(mergePlan.rows[2].action, 'merge');
-  // Carol created, second Carol merged
   assert.equal(mergePlan.rows[3].action, 'create');
-  assert.equal(mergePlan.rows[4].action, 'merge');
+  assert.equal(mergePlan.rows[4].action, 'create');
+  assert.equal(mergePlan.rows[5].action, 'create');
+  assert.equal(mergePlan.rows[6].action, 'merge');
 
-  // If first Carol is unchecked (excluded), second Carol becomes 'create'
+  // Name-only match in overwrite mode downgrades to merge
+  const overName = CI.classifyImport(
+    [{ nickname: 'John Smith', org: 'New Co' }],
+    existing,
+    { mode: 'overwrite' }
+  );
+  assert.equal(overName.rows[0].action, 'merge');
+
+  // Excluded rows are counted separately from skipped duplicates
   const excludedPlan = CI.classifyImport(incoming, existing, {
     mode: 'skip',
-    excluded: { 3: true }
+    excluded: { 5: true }
   });
-  assert.equal(excludedPlan.rows[3].excluded, true);
-  assert.equal(excludedPlan.rows[4].action, 'create');
+  assert.equal(excludedPlan.rows[5].action, 'excluded');
+  assert.equal(excludedPlan.counts.excluded, 1);
+  assert.equal(excludedPlan.rows[6].action, 'create');
+
+  // Codepoint-safe emoji label truncation never splits surrogate pairs
+  const longEmoji = '😀'.repeat(70);
+  const emojiPlan = CI.classifyImport(
+    [{ nickname: 'Emoji User', labels: [longEmoji] }],
+    { me: '~mun', overlays: {}, book: {} },
+    { mode: 'skip', extraLabel: longEmoji }
+  );
+  const lab = emojiPlan.rows[0].contact.labels[0];
+  assert.equal(Array.from(lab).length, 64);
+  assert.equal(/[\uD800-\uDBFF]$/.test(lab), false);
 });

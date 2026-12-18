@@ -220,6 +220,11 @@
   (ensure-fold:io (at [%| /]) (put-bole:loader empty-dir:loader /book empty-dir:loader))
 ::  +run-import: plan and persist a batch contact import across overlays and book
 ::
+::    Reads a snapshot of /overlays and /book, computes the deterministic
+::    import plan, and writes each planned file sequentially. Writes are
+::    not atomic across files: an abrupt failure mid-batch can leave
+::    earlier entries written while returning no summary.
+::
 ++  run-import
   |=  [at=$-(lane:tarball road:tarball) mode=dup-mode:cimp contacts=(list json)]
   =/  m  (fiber:fiber:nexus ,import-plan:cimp)
@@ -482,6 +487,8 @@
   ?:  ?=([%api %import ~] suffix)
     ?.  =('POST' method.request.req)
       (send-json eyre-id 405 (pairs:enjs:format ~[['error' s+'Method not allowed.']]))
+    ?.  (is-json-content-type header-list.request.req)
+      (send-json eyre-id 415 (pairs:enjs:format ~[['error' s+'Content-Type must be application/json.']]))
     =/  raw-body=octs  (fall body.request.req [0 ''])
     ?:  (gth p.raw-body 2.097.152)
       (send-json eyre-id 413 (pairs:enjs:format ~[['error' s+'Import payload exceeds 2 MB limit.']]))
@@ -550,6 +557,17 @@
   =/  =mime  !<(mime (need-vase:tarball sang.file-view))
   ;<  ~  bind:m  (send-simple:http-res:io eyre-id (mime-response:http-utils mime))
   (pure:m ~)
+::  +is-json-content-type: check that content-type header is application/json
+::
+++  is-json-content-type
+  |=  hed=header-list:http
+  ^-  ?
+  =/  ct=(unit @t)  (get-header:http 'content-type' hed)
+  ?~  ct  %.n
+  =/  low=tape  (cass (trip (trim-ws:cimp u.ct)))
+  =("application/json" (scag 16 low))
+::  +send-json: send an http json response with status code
+::
 ++  send-json
   |=  [eyre-id=@ta code=@ud out=json]
   =/  m  (fiber:fiber:nexus ,~)
@@ -558,11 +576,15 @@
     %+  send-simple:http-res:io  eyre-id
     [[code ~[['content-type' 'application/json']]] `(as-octs:mimes:html (en:json:html out))]
   (pure:m ~)
+::  +gs: extract string field from json object, empty if absent or non-string
+::
 ++  gs
   |=  [jon=json k=@t]
   ^-  @t
   =/  v=json  (gj jon k)
   ?:(?=([%s *] v) p.v '')
+::  +gj: extract json value by key from json object, null if absent
+::
 ++  gj
   |=  [jon=json k=@t]
   ^-  json

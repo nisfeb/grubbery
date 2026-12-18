@@ -13,6 +13,7 @@
 var API = '/grubbery/api';
 var BALL = 'apps/shell/contacts';
 var MAX_FILE_BYTES = 2 * 1024 * 1024;
+var PREVIEW_PAGE_SIZE = 200;
 var me = '';
 var people = {};   // ship (no sig) -> {profile, facets, clashes, overlay}
 var overlayShips = {}; // ship (no sig) -> true when an overlay file exists on ship
@@ -25,7 +26,8 @@ var importState = {
   format: '',
   contacts: [],
   warnings: [],
-  excluded: {}     // index -> true if user unchecked row
+  excluded: {},    // index -> true if user unchecked row
+  visibleLimit: PREVIEW_PAGE_SIZE
 };
 
 function status(t) { document.getElementById('status').textContent = t || ''; }
@@ -149,7 +151,7 @@ function renderFacets() {
       '<span class="muted">' + (g === '/public' ? 'every ship' : 'the ships in this group') + '</span>';
     card.appendChild(head);
     var f = document.createElement('form'); f.className = 'fields';
-    fieldForm(f, Object.assign({ nickname: '' }, facets[g]), function(out) {
+    fieldForm(f, Object.assign({ name: '' }, facets[g]), function(out) {
       status('saving');
       poke({ action: 'facet', group: g, profile: out }).then(reload);
     }, 'Save');
@@ -231,7 +233,10 @@ function renderShipCard(s) {
   var oh = document.createElement('h3'); oh.textContent = 'your overlay';
   body.appendChild(oh);
   var f = document.createElement('form'); f.className = 'fields';
-  fieldForm(f, Object.assign({ nickname: '', labels: [] }, p.overlay), function(out) {
+  var ovSeed = Object.prototype.hasOwnProperty.call(p.overlay, 'nickname')
+    ? Object.assign({ nickname: '', labels: [] }, p.overlay)
+    : Object.assign({ name: '', labels: [] }, p.overlay);
+  fieldForm(f, ovSeed, function(out) {
     status('saving');
     poke({ action: 'set', ship: '~' + s, overlay: out }).then(reload);
   }, 'Save');
@@ -358,6 +363,7 @@ function badgeMeta(action) {
   if (action === 'merge') return { cls: 'badge-merge', label: 'Merge' };
   if (action === 'overwrite') return { cls: 'badge-overwrite', label: 'Overwrite' };
   if (action === 'invalid') return { cls: 'badge-invalid', label: 'Invalid' };
+  if (action === 'excluded') return { cls: 'badge-skip', label: 'Excluded' };
   return { cls: 'badge-skip', label: 'Skip' };
 }
 
@@ -390,20 +396,22 @@ function renderImportPreview() {
   var plan = imp.classifyImport(importState.contacts, existingSnapshot(), opts);
 
   var selectedActionable = 0;
-  var selectedTotal = 0;
   var tbody = document.getElementById('import-tbody');
   tbody.innerHTML = '';
 
   plan.rows.forEach(function(row) {
+    var isInvalid = row.action === 'invalid';
+    var checked = !isInvalid && !importState.excluded[row.index];
+    if (checked && (row.action === 'create' || row.action === 'merge' || row.action === 'overwrite')) {
+      selectedActionable++;
+    }
+  });
+
+  var visibleRows = plan.rows.slice(0, importState.visibleLimit);
+  visibleRows.forEach(function(row) {
     var c = row.contact;
     var isInvalid = row.action === 'invalid';
     var checked = !isInvalid && !importState.excluded[row.index];
-    if (checked) {
-      selectedTotal++;
-      if (row.action === 'create' || row.action === 'merge' || row.action === 'overwrite') {
-        selectedActionable++;
-      }
-    }
 
     var tr = document.createElement('tr');
     if (!checked || row.action === 'skip') tr.className = 'row-muted';
@@ -452,6 +460,17 @@ function renderImportPreview() {
     tbody.appendChild(tr);
   });
 
+  var moreBox = document.getElementById('import-more');
+  if (moreBox) {
+    if (plan.rows.length > visibleRows.length) {
+      moreBox.classList.remove('hidden');
+      document.getElementById('import-more-text').textContent =
+        'Showing ' + visibleRows.length + ' of ' + plan.rows.length + ' contacts';
+    } else {
+      moreBox.classList.add('hidden');
+    }
+  }
+
   var sumEl = document.getElementById('import-summary');
   var pills = [];
   if (importState.filename) {
@@ -466,22 +485,19 @@ function renderImportPreview() {
   if (plan.counts.skip) {
     pills.push('<span class="badge badge-skip">' + plan.counts.skip + ' skip</span>');
   }
+  if (plan.counts.excluded) {
+    pills.push('<span class="badge badge-skip">' + plan.counts.excluded + ' excluded</span>');
+  }
   if (plan.counts.invalid) {
     pills.push('<span class="badge badge-invalid">' + plan.counts.invalid + ' invalid</span>');
   }
   sumEl.innerHTML = pills.join('');
 
-  if (selectedTotal > imp.MAX_BATCH) {
-    showImportMsg('Too many contacts selected (' + selectedTotal + '). Import at most ' + imp.MAX_BATCH + ' contacts per batch.');
-    submitBtn.disabled = true;
-    submitBtn.textContent = 'Import';
-  } else {
-    showImportMsg(importState.warnings.join(' '));
-    submitBtn.disabled = selectedActionable === 0;
-    submitBtn.textContent = selectedActionable === 1
-      ? 'Import 1 contact'
-      : (selectedActionable > 1 ? 'Import ' + selectedActionable + ' contacts' : 'Nothing to import');
-  }
+  showImportMsg(importState.warnings.join(' '));
+  submitBtn.disabled = selectedActionable === 0;
+  submitBtn.textContent = selectedActionable === 1
+    ? 'Import 1 contact'
+    : (selectedActionable > 1 ? 'Import ' + selectedActionable + ' contacts' : 'Nothing to import');
 }
 
 function loadImportText(text, filename) {
@@ -492,7 +508,7 @@ function loadImportText(text, filename) {
   }
   showImportResult('');
   if (!text || !text.trim()) {
-    importState = { filename: '', format: '', contacts: [], warnings: [], excluded: {} };
+    importState = { filename: '', format: '', contacts: [], warnings: [], excluded: {}, visibleLimit: PREVIEW_PAGE_SIZE };
     showImportMsg('The selected input is empty.');
     renderImportPreview();
     return;
@@ -503,7 +519,8 @@ function loadImportText(text, filename) {
     format: parsed.format || '',
     contacts: parsed.contacts || [],
     warnings: parsed.warnings || [],
-    excluded: {}
+    excluded: {},
+    visibleLimit: PREVIEW_PAGE_SIZE
   };
   if (!importState.contacts.length) {
     showImportMsg(importState.warnings.join(' ') || 'No contacts found in this file.');
@@ -519,19 +536,33 @@ function readImportFile(file) {
     showImportMsg('File is too large (max 2 MB).');
     return;
   }
+  var imp = importHelper();
+  if (typeof file.arrayBuffer === 'function' && imp && typeof imp.decodeFileBytes === 'function') {
+    file.arrayBuffer().then(function(buf) {
+      loadImportText(imp.decodeFileBytes(new Uint8Array(buf)), file.name);
+    }).catch(function() { showImportMsg('Could not read file.'); });
+    return;
+  }
   if (typeof file.text === 'function') {
     file.text().then(function(txt) { loadImportText(txt, file.name); })
       .catch(function() { showImportMsg('Could not read file.'); });
     return;
   }
   var reader = new FileReader();
-  reader.onload = function() { loadImportText(String(reader.result || ''), file.name); };
+  reader.onload = function() {
+    if (reader.result instanceof ArrayBuffer && imp && typeof imp.decodeFileBytes === 'function') {
+      loadImportText(imp.decodeFileBytes(new Uint8Array(reader.result)), file.name);
+    } else {
+      loadImportText(String(reader.result || ''), file.name);
+    }
+  };
   reader.onerror = function() { showImportMsg('Could not read file.'); };
-  reader.readAsText(file);
+  if (typeof reader.readAsArrayBuffer === 'function') reader.readAsArrayBuffer(file);
+  else reader.readAsText(file);
 }
 
 function resetImportPanel() {
-  importState = { filename: '', format: '', contacts: [], warnings: [], excluded: {} };
+  importState = { filename: '', format: '', contacts: [], warnings: [], excluded: {}, visibleLimit: PREVIEW_PAGE_SIZE };
   document.getElementById('import-file').value = '';
   document.getElementById('import-paste').value = '';
   document.getElementById('import-tag').value = '';
@@ -560,9 +591,10 @@ function submitImport() {
     payloadContacts.push(row.contact);
   });
   if (!payloadContacts.length) return;
-  if (payloadContacts.length > imp.MAX_BATCH) {
-    showImportMsg('Import is limited to ' + imp.MAX_BATCH + ' contacts at a time.');
-    return;
+
+  var chunks = [];
+  for (var off = 0; off < payloadContacts.length; off += imp.MAX_BATCH) {
+    chunks.push(payloadContacts.slice(off, off + imp.MAX_BATCH));
   }
 
   var btn = document.getElementById('import-submit');
@@ -571,18 +603,35 @@ function submitImport() {
   status('importing contacts');
   showImportMsg('');
 
-  fetch('/grubbery/contacts/api/import', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mode: opts.mode, contacts: payloadContacts })
-  }).then(function(r) {
-    return r.json().catch(function() { return {}; }).then(function(data) {
-      if (!r.ok) {
-        throw new Error((data && data.error) || ('Import failed (HTTP ' + r.status + ')'));
-      }
-      return data;
+  var totals = { created: 0, updated: 0, skipped: 0, invalid: 0, total: 0 };
+  var completedChunks = 0;
+
+  function sendChunk(idx) {
+    if (idx >= chunks.length) return Promise.resolve(totals);
+    if (chunks.length > 1) {
+      status('importing batch ' + (idx + 1) + ' of ' + chunks.length);
+    }
+    return fetch('/grubbery/contacts/api/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: opts.mode, contacts: chunks[idx] })
+    }).then(function(r) {
+      return r.json().catch(function() { return {}; }).then(function(data) {
+        if (!r.ok) {
+          throw new Error((data && data.error) || ('Import failed (HTTP ' + r.status + ')'));
+        }
+        totals.created += data.created || 0;
+        totals.updated += data.updated || 0;
+        totals.skipped += data.skipped || 0;
+        totals.invalid += data.invalid || 0;
+        totals.total += data.total || 0;
+        completedChunks++;
+        return sendChunk(idx + 1);
+      });
     });
-  }).then(function(sum) {
+  }
+
+  sendChunk(0).then(function(sum) {
     var parts = [];
     parts.push((sum.created || 0) + ' added');
     if (sum.updated) parts.push(sum.updated + ' updated');
@@ -592,7 +641,13 @@ function submitImport() {
     closeImportPanel();
     return load();
   }).catch(function(err) {
-    showImportMsg((err && err.message) || 'Import failed.');
+    var msg = (err && err.message) || 'Import failed.';
+    if (completedChunks > 0) {
+      msg = 'Stopped after batch ' + completedChunks + ' of ' + chunks.length +
+        ' (' + totals.created + ' added, ' + totals.updated + ' updated): ' + msg;
+      load();
+    }
+    showImportMsg(msg);
     status('');
     renderImportPreview();
   });
@@ -604,7 +659,7 @@ document.getElementById('facet-form').onsubmit = function(e) {
   if (g[0] !== '/') g = '/' + g;
   if (facets[g]) { status('that group already has a facet'); return; }
   status('publishing to ' + g);
-  poke({ action: 'facet', group: g, profile: { nickname: '' } }).then(function(ok) {
+  poke({ action: 'facet', group: g, profile: { name: '' } }).then(function(ok) {
     if (!ok) { status('refused'); return; }
     document.getElementById('facet-group').value = '';
     reload();
@@ -676,6 +731,13 @@ document.getElementById('import-select-none').onclick = function() {
   for (var i = 0; i < importState.contacts.length; i++) importState.excluded[i] = true;
   renderImportPreview();
 };
+var moreBtn = document.getElementById('import-more-btn');
+if (moreBtn) {
+  moreBtn.onclick = function() {
+    importState.visibleLimit += PREVIEW_PAGE_SIZE;
+    renderImportPreview();
+  };
+}
 document.getElementById('import-submit').onclick = submitImport;
 
 load();
