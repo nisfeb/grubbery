@@ -8,8 +8,10 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHELL_UI = path.join(ROOT, 'desk/gub/nex/shell/ui');
 const PS = (await import(path.join(SHELL_UI, 'permit-summary.js'))).default;
+const IU = (await import(path.join(SHELL_UI, 'inbox-util.js'))).default;
 
 const homeHtml = fs.readFileSync(path.join(SHELL_UI, 'home.html'), 'utf8');
+const inboxUtilJs = fs.readFileSync(path.join(SHELL_UI, 'inbox-util.js'), 'utf8');
 const appJs = fs.readFileSync(path.join(SHELL_UI, 'app.js'), 'utf8');
 const styleCss = fs.readFileSync(path.join(SHELL_UI, 'style.css'), 'utf8');
 const notifHtml = fs.readFileSync(path.join(SHELL_UI, 'notifications/index.html'), 'utf8');
@@ -17,7 +19,16 @@ const notifJs = fs.readFileSync(path.join(SHELL_UI, 'notifications/app.js'), 'ut
 const notifCss = fs.readFileSync(path.join(SHELL_UI, 'notifications/style.css'), 'utf8');
 const shellHoon = fs.readFileSync(path.join(ROOT, 'desk/gub/nex/shell.hoon'), 'utf8');
 
-function makeRichDom() {
+function makeStorage() {
+  const store = new Map();
+  return {
+    getItem(k) { return store.has(k) ? store.get(k) : null; },
+    setItem(k, v) { store.set(k, String(v)); },
+    removeItem(k) { store.delete(k); }
+  };
+}
+
+function makeRichDom(opts = {}) {
   class ClassList {
     constructor(el) { this.el = el; this.set = new Set(); }
     add(...cs) { cs.forEach((c) => { if (c) this.set.add(c); }); }
@@ -33,6 +44,8 @@ function makeRichDom() {
     contains(c) { return this.set.has(c); }
     toString() { return Array.from(this.set).join(' '); }
   }
+
+  let activeEl = null;
 
   class Node {
     constructor(tag) {
@@ -94,6 +107,8 @@ function makeRichDom() {
     setAttribute(k, v) { this.attributes[k] = String(v); }
     getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; }
     removeAttribute(k) { delete this.attributes[k]; }
+    focus() { activeEl = this; }
+    blur() { if (activeEl === this) activeEl = null; }
     addEventListener(ev, fn) {
       this._listeners = this._listeners || {};
       (this._listeners[ev] = this._listeners[ev] || []).push(fn);
@@ -104,10 +119,11 @@ function makeRichDom() {
     }
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
     querySelectorAll(sel) {
+      const parts = sel.split(',').map((s) => s.trim()).filter(Boolean);
       const out = [];
       const walk = (n) => {
         for (const c of n.children) {
-          if (matches(c, sel)) out.push(c);
+          if (parts.some((p) => matches(c, p))) out.push(c);
           walk(c);
         }
       };
@@ -186,7 +202,8 @@ function makeRichDom() {
     'edit-hide', 'edit-preview', 'edit-preview-title', 'edit-fields',
     'edit-form', 'f-title', 'f-href', 'f-info', 'f-color', 'f-color-pick',
     'f-image', 'f-kind', 'peer-ship', 'peer-suggest', 'peer-lists',
-    'get-backdrop', 'get-panel', 'get-title', 'pref-solo'
+    'get-backdrop', 'get-panel', 'get-title', 'pref-solo',
+    'profile-backdrop', 'me-backdrop', 'helper-backdrop'
   ]) {
     reg(id);
   }
@@ -207,6 +224,7 @@ function makeRichDom() {
   const docListeners = {};
   const document = {
     body: root,
+    get activeElement() { return activeEl; },
     getElementById: (id) => byId.get(id) || null,
     createElement: (tag) => new Node(tag),
     createTextNode: (t) => { const n = new Node('#text'); n._text = String(t); return n; },
@@ -217,13 +235,16 @@ function makeRichDom() {
     }
   };
 
+  const sessionStorage = opts.sessionStorage || makeStorage();
   const openedUrls = [];
   const locationMock = { href: '/apps/grubbery', origin: 'https://ship.example' };
   const sandbox = {
     document,
+    sessionStorage,
     location: locationMock,
     window: {
       grubberyPermitSummary: PS,
+      grubberyInboxUtil: IU,
       requestIdleCallback: () => {},
       open: (u, t, f) => openedUrls.push({ u, t, f }),
       addEventListener: () => {}
@@ -238,13 +259,22 @@ function makeRichDom() {
   sandbox.window.document = document;
   vm.createContext(sandbox);
   vm.runInContext(appJs, sandbox, { filename: 'app.js' });
-  return { sandbox, document, byId, openedUrls, locationMock, docListeners };
+  return { sandbox, document, byId, openedUrls, locationMock, docListeners, sessionStorage };
 }
 
-test('inbox UI files parse cleanly and wire home, bell, and standalone inbox controls', () => {
+test('inbox UI files parse cleanly and wire shared inbox-util.js across shell, home, and standalone inbox', () => {
+  assert.doesNotThrow(() => new vm.Script(inboxUtilJs, { filename: 'inbox-util.js' }));
   assert.doesNotThrow(() => new vm.Script(appJs, { filename: 'app.js' }));
   assert.doesNotThrow(() => new vm.Script(notifJs, { filename: 'notifications/app.js' }));
+  assert.match(shellHoon, /\/<\s+inbox-util-js\s+shell\/ui\/inbox-util\.js/);
+  assert.match(shellHoon, /\[%over %& \[\/ui %'inbox-util\.js'\] \[\[\/ %mime\] inbox-util-js\]\]/);
+  assert.match(shellHoon, /\?=\(\[%'inbox-util\.js' ~\] suffix\)/);
+  assert.ok(homeHtml.indexOf('/apps/grubbery/inbox-util.js') > 0);
+  assert.ok(homeHtml.indexOf('/apps/grubbery/inbox-util.js') < homeHtml.indexOf('/grubbery/tiles/app.js'));
+  assert.ok(notifHtml.indexOf('/apps/grubbery/inbox-util.js') > 0);
+  assert.ok(notifHtml.indexOf('/apps/grubbery/inbox-util.js') < notifHtml.indexOf('/grubbery/inbox/app.js'));
   assert.match(homeHtml, /id="bento-section"[^>]*class="is-hidden"/);
+  assert.match(homeHtml, /id="bell-panel"[^>]*tabindex="-1"/);
   assert.match(homeHtml, /id="bell-ack-all"/);
   assert.match(homeHtml, /id="bell-clear-read"/);
   assert.match(homeHtml, /id="bell-clear-all"/);
@@ -253,10 +283,9 @@ test('inbox UI files parse cleanly and wire home, bell, and standalone inbox con
   assert.match(notifHtml, /id="clear-read"/);
   assert.match(notifHtml, /id="clear-all"/);
   assert.match(notifHtml, /id="close-inbox"/);
-  // Ensure delete/clear buttons are never hidden until hover in CSS
   assert.doesNotMatch(styleCss, /\.bn-del\s*\{[^}]*visibility:\s*hidden/);
   assert.doesNotMatch(notifCss, /\.note-del\s*\{[^}]*visibility:\s*hidden/);
-  // Shell permission notification collapses duplicate desk/app slugs and drops verbose em-dash copy
+  assert.match(styleCss, /#bell\.has-dms #bell-count/);
   assert.match(shellHoon, /Review access request/);
   assert.doesNotMatch(shellHoon, /A new access request/);
 });
@@ -265,7 +294,6 @@ test('dashboard Inbox hides completely when empty or when only read history exis
   const { sandbox, byId } = makeRichDom();
   await new Promise((r) => setTimeout(r, 0));
 
-  // Case 1: completely empty (no notifications, no asks, no widgets)
   vm.runInContext(`
     bellNotes = [];
     widgetData = {};
@@ -275,7 +303,6 @@ test('dashboard Inbox hides completely when empty or when only read history exis
   assert.equal(byId.get('bento-section').classList.contains('is-hidden'), true);
   assert.equal(byId.get('bento-grid').children.length, 0);
 
-  // Case 2: only read notifications in history -> Inbox stays hidden on home screen
   vm.runInContext(`
     bellNotes = [
       { id: 'r1', app: 'chat', created_ms: Date.now() - 1000, mack: Date.now(), metadata: { title: '~zod', body: 'Old DM' } }
@@ -285,7 +312,6 @@ test('dashboard Inbox hides completely when empty or when only read history exis
   assert.equal(byId.get('bento-section').classList.contains('is-hidden'), true);
   assert.equal(byId.get('bento-grid').children.length, 0);
 
-  // Case 3: app widget exists, inbox is empty -> only widget renders (no empty Inbox card)
   vm.runInContext(`
     widgetData = { calendar: { stat: '1 today', highlight: { title: 'Standup' } } };
     allTiles = [{ name: 'calendar', title: 'Calendar', kind: 'app', href: '/apps/calendar' }];
@@ -297,7 +323,7 @@ test('dashboard Inbox hides completely when empty or when only read history exis
   assert.doesNotMatch(byId.get('bento-grid').textContent, /Inbox/);
 });
 
-test('incoming DMs and chat messages prioritize strictly above app, system, and permission items', async () => {
+test('incoming DMs prioritize above app, system, and permission items; deduplicates redundant shell permission notes; blocks spoofing', async () => {
   const { sandbox, byId } = makeRichDom();
   await new Promise((r) => setTimeout(r, 0));
 
@@ -310,38 +336,48 @@ test('incoming DMs and chat messages prioritize strictly above app, system, and 
     ];
     bellNotes = [
       { id: 'ask:/apps/shell/desks/calendar.desk/desk/data/calendar', app: 'calendar', ask: true, mack: null, askData: { app: '/apps/shell/desks/calendar.desk/desk/data/calendar' }, summary: { items: [{ label: 'Serve web pages' }] }, metadata: { url: '/apps/grubbery/permits?app=calendar' } },
-      { id: 'perm-talk', app: 'permissions', created_ms: ${now - 1000}, mack: null, metadata: { title: 'talk/talk wants permissions', body: 'A new access request — tap to review and approve.', url: '/apps/grubbery/permits' } },
+      { id: 'perm-cal-dup', app: 'permissions', from: '/apps/shell/main.sig', created_ms: ${now - 500}, mack: null, metadata: { title: 'calendar wants permissions', body: 'Review access request', app_path: '/apps/shell/desks/calendar.desk/desk/data/calendar' } },
+      { id: 'perm-talk', app: 'permissions', from: '/apps/shell/main.sig', created_ms: ${now - 1000}, mack: null, metadata: { title: 'talk/talk wants permissions', body: 'A new access request — tap to review and approve.', url: '/apps/grubbery/permits' } },
       { id: 'sys-1', app: 'system', created_ms: ${now - 2000}, mack: null, metadata: { title: 'Ship update ready', body: 'Restart when ready' } },
       { id: 'app-1', app: 'calendar', created_ms: ${now - 3000}, mack: null, from: '/apps/shell/desks/calendar.desk/desk/data/calendar/main.sig', metadata: { title: 'Design sync', body: 'Starts in 10m', url: '/apps/calendar' } },
       { id: 'dm-older', app: 'talk', created_ms: ${now - 50000}, mack: null, from: '/apps/shell/desks/talk.desk/desk/data/talk/main.sig', metadata: { title: '~bus', body: 'Lunch?', url: '/apps/talk/dm/~bus' } },
-      { id: 'dm-newest', app: 'custom', created_ms: ${now - 5000}, mack: null, metadata: { kind: 'dm', sender: '~zod', body: 'Ship is live!', url: '/apps/talk/dm/~zod' } }
+      { id: 'dm-newest', app: 'custom', created_ms: ${now - 5000}, mack: null, metadata: { dm: true, sender: '~zod', body: 'Ship is live!', url: '/apps/talk/dm/~zod' } }
     ];
     renderBento();
     bellRender();
   `, sandbox);
 
-  // Guard: "talk wants permissions" from permissions is NEVER classified as a DM
-  assert.equal(vm.runInContext(`inboxUtil.classify(bellNotes.find(function(n){ return n.id === 'perm-talk'; }))`, sandbox), 'permission');
-  assert.equal(vm.runInContext(`inboxUtil.classify(bellNotes.find(function(n){ return n.id === 'dm-newest'; }))`, sandbox), 'dm');
-  assert.equal(vm.runInContext(`inboxUtil.classify(bellNotes.find(function(n){ return n.id === 'dm-older'; }))`, sandbox), 'dm');
+  // M5 + L5: Untrusted apps cannot spoof permissions, target app icons, or DM via broad slugs/titles
+  assert.equal(IU.classify({ app: 'evil', from: '/apps/evil/main.sig', metadata: { category: 'permission', title: 'calendar wants permissions', url: '/apps/grubbery/permits' } }), 'app');
+  assert.equal(IU.classify({ app: 'evil', from: '/apps/evil/main.sig', metadata: { title: 'Bob sent you a message' } }), 'app');
+  assert.equal(IU.classify({ app: 'groups', metadata: { title: 'Group invite', url: '/apps/groups/invite' } }), 'app');
+  assert.equal(IU.classify({ app: 'chat_admin', metadata: { title: 'Settings', url: '/apps/foo/direct/settings' } }), 'app');
+  assert.equal(IU.classify({ app: 'groups', metadata: { title: 'DM from ~zod', url: '/apps/groups/dm/~zod' } }), 'dm');
+  assert.equal(IU.classify({ app: 'permissions', from: '/apps/shell/main.sig', metadata: { title: 'talk/talk wants permissions' } }), 'permission');
 
-  // Dashboard rows order: dm-newest -> dm-older -> app-1 -> sys-1 -> perm-talk (capped at 5; ask is 6th via Show 1 more)
+  // L6: perm-cal-dup deduplicated against live calendar ask on dashboard!
+  // Dashboard order: dm-newest -> dm-older -> app-1 -> sys-1 -> perm-talk (capped at 5; calendar ask is 6th -> Show 1 more)
   const rows = byId.get('bento-grid').querySelectorAll('.inbox-row');
   assert.deepEqual(rows.map((r) => r.dataset.noteId), ['dm-newest', 'dm-older', 'app-1', 'sys-1', 'perm-talk']);
-  assert.equal(rows[0].dataset.kind, 'dm');
-  assert.equal(rows[1].dataset.kind, 'dm');
   assert.match(byId.get('bento-grid').textContent, /2 DMs/);
   assert.match(byId.get('bento-grid').textContent, /Show 1 more/);
 
-  // Concise copy: duplicate "talk/talk" collapsed, verbose permission boilerplate trimmed, no em-dashes
+  // Concise copy: duplicate slug collapsed, verbose boilerplate trimmed, no em-dashes
   assert.match(rows[4].textContent, /talk wants permissions/);
   assert.doesNotMatch(rows[4].textContent, /talk\/talk/);
   assert.doesNotMatch(rows[4].textContent, /A new access request/);
   assert.doesNotMatch(byId.get('bento-grid').textContent, /\u2014/);
 
+  // L9: No block <div> children inside <button> phrasing content
+  for (const btn of byId.get('bento-grid').querySelectorAll('button')) {
+    assert.equal(btn.querySelectorAll('div').length, 0, 'button must contain phrasing elements only');
+  }
+  for (const btn of byId.get('bell-notes').querySelectorAll('button')) {
+    assert.equal(btn.querySelectorAll('div').length, 0, 'bell button must contain phrasing elements only');
+  }
+
   // Bell panel puts Direct messages FIRST above Notifications and Permission requests
-  const bellChildren = byId.get('bell-notes').children;
-  const secTitles = bellChildren
+  const secTitles = byId.get('bell-notes').children
     .filter((c) => c.classList.contains('bn-sec-head'))
     .map((c) => c.innerHTML);
   assert.match(secTitles[0], /Direct messages/);
@@ -349,7 +385,7 @@ test('incoming DMs and chat messages prioritize strictly above app, system, and 
   assert.match(secTitles[2], /Permission requests/);
 });
 
-test('notification rows render app icons from matched tiles, custom icon, and SVG fallbacks with safeUrl guards', async () => {
+test('icons block external beacons, ignore metadata.icon on permission rows, and harden safeUrl/safeLocalUrl', async () => {
   const { sandbox, byId } = makeRichDom();
   await new Promise((r) => setTimeout(r, 0));
 
@@ -360,47 +396,55 @@ test('notification rows render app icons from matched tiles, custom icon, and SV
     ];
     bellNotes = [
       { id: 'dm1', app: 'talk', created_ms: Date.now(), mack: null, from: '/apps/shell/desks/talk.desk/desk/data/talk/main.sig', metadata: { title: '~zod', body: 'Hey' } },
-      { id: 'perm1', app: 'permissions', created_ms: Date.now() - 1000, mack: null, metadata: { title: 'armillary/armillary wants permissions', body: 'Review access', target: 'armillary' } },
-      { id: 'evil1', app: 'custom', created_ms: Date.now() - 2000, mack: null, metadata: { title: 'Custom', icon: 'javascript:alert(1)' } }
+      { id: 'beacon1', app: 'custom', created_ms: Date.now() - 1000, mack: null, metadata: { title: 'Remote beacon', icon: 'https://evil.example/pixel.png' } },
+      { id: 'local1', app: 'custom', created_ms: Date.now() - 2000, mack: null, metadata: { title: 'Local icon', icon: '/apps/custom/icon.svg' } },
+      { id: 'perm1', app: 'permissions', from: '/apps/shell/main.sig', created_ms: Date.now() - 3000, mack: null, metadata: { title: 'armillary/armillary wants permissions', icon: '/apps/talk/icon.svg', target: 'armillary' } }
     ];
     renderBento();
   `, sandbox);
 
   const rows = byId.get('bento-grid').querySelectorAll('.inbox-row');
-  assert.equal(rows.length, 3);
+  assert.equal(rows.length, 4);
 
-  // DM row resolved Groundwire Chat's tile icon image
+  // DM row resolves Groundwire Chat icon and falls back cleanly on error
   const dmImg = rows[0].querySelector('img');
-  assert.ok(dmImg, 'DM row should render matched tile icon');
   assert.equal(dmImg.src, '/apps/talk/icon.svg');
-
-  // Broken image cleanly falls back to inline SVG
   dmImg.onerror();
   assert.equal(rows[0].querySelector('img'), null);
   assert.match(rows[0].querySelector('.inbox-icon').innerHTML, /<svg/);
 
-  // Custom row rejects javascript: icon URL and falls back to SVG
+  // M6: Remote https beacon in metadata.icon is rejected
   assert.equal(rows[1].querySelector('img'), null);
   assert.match(rows[1].querySelector('.inbox-icon').innerHTML, /<svg/);
 
-  // Permission row resolves target app Armillary's icon
-  const permImg = rows[2].querySelector('img');
-  assert.ok(permImg, 'permission row should resolve target app icon');
-  assert.equal(permImg.src, '/apps/armillary/icon.svg');
+  // Same-origin /apps/custom/icon.svg is allowed
+  assert.equal(rows[2].querySelector('img').src, '/apps/custom/icon.svg');
 
-  // safeUrl blocks backslash and protocol-relative URLs
-  assert.equal(vm.runInContext(`safeUrl('\\\\evil.com')`, sandbox), false);
-  assert.equal(vm.runInContext(`safeUrl('//evil.com')`, sandbox), false);
-  assert.equal(vm.runInContext(`safeUrl('/apps/talk/dm/~zod')`, sandbox), true);
-  assert.equal(vm.runInContext(`safeUrl('https://urbit.org')`, sandbox), true);
+  // M6: Permission row ignores metadata.icon and resolves Armillary's real tile icon
+  assert.equal(rows[3].querySelector('img').src, '/apps/armillary/icon.svg');
+
+  // L4: safeUrl and safeLocalUrl edge cases
+  assert.equal(IU.safeUrl('\\evil.com'), false);
+  assert.equal(IU.safeUrl('/\\evil.com'), false);
+  assert.equal(IU.safeUrl('//evil.com'), false);
+  assert.equal(IU.safeUrl('javascript:alert(1)'), false);
+  assert.equal(IU.safeUrl('/apps/talk/dm/~zod'), true);
+  assert.equal(IU.safeUrl('https://urbit.org'), true);
+  assert.equal(IU.safeLocalUrl('https://urbit.org/icon.png'), false);
+  assert.equal(IU.safeLocalUrl('/\\evil.com/icon.png'), false);
+  assert.equal(IU.safeLocalUrl('//evil.com/icon.png'), false);
+  assert.equal(IU.safeLocalUrl('/apps/talk/icon.svg'), true);
 });
 
-test('working Mark as read, Clear, and Close controls update dashboard, send pokes, revert on failure, and hide when empty', async () => {
-  const { sandbox, byId, docListeners } = makeRichDom();
+test('working Mark as read, Clear, Close, scoped bulk actions, confirm, race/error resilience, and focus/Escape handling', async () => {
+  const sharedStorage = makeStorage();
+  const { sandbox, document, byId, docListeners } = makeRichDom({ sessionStorage: sharedStorage });
   await new Promise((r) => setTimeout(r, 0));
 
   const pokes = [];
   let pokeOk = true;
+  let dialogAnswer = false;
+  sandbox.dialog = () => Promise.resolve(dialogAnswer);
   sandbox.fetch = (url, opts) => {
     if (opts && opts.method === 'POST') {
       pokes.push(JSON.parse(opts.body));
@@ -412,70 +456,103 @@ test('working Mark as read, Clear, and Close controls update dashboard, send pok
   vm.runInContext(`
     bellNotes = [
       { id: 'dm1', app: 'chat', created_ms: Date.now() - 1000, mack: null, metadata: { title: '~zod', body: 'Hello' } },
+      { id: 'dm2', app: 'chat', created_ms: Date.now() - 1500, mack: null, metadata: { title: '~bus', body: 'Closed DM' } },
       { id: 'note2', app: 'calendar', created_ms: Date.now() - 2000, mack: null, metadata: { title: 'Standup', body: 'In 5m' } },
       { id: 'ask:/apps/x', app: 'x', ask: true, mack: null, summary: { items: [{ label: 'Serve web pages' }] }, metadata: { url: '/apps/grubbery/permits?app=x' } }
     ];
     bellBadge();
   `, sandbox);
 
+  // L2: Descriptive aria-labels include the notification title
   let rows = byId.get('bento-grid').querySelectorAll('.inbox-row');
-  assert.equal(rows.length, 3);
+  assert.equal(rows[0].querySelector('[data-action="read"]').getAttribute('aria-label'), 'Mark as read: ~zod');
+  assert.equal(rows[0].querySelector('[data-action="clear"]').getAttribute('aria-label'), 'Clear: ~zod');
+  assert.equal(rows[0].querySelector('[data-action="close"]').getAttribute('aria-label'), 'Close: ~zod');
 
-  // 1. Mark as read on dm1 -> sends ack poke and removes dm1 from home dashboard immediately
-  rows[0].querySelector('[data-action="read"]').click();
-  await new Promise((r) => setTimeout(r, 5));
-  assert.deepEqual(pokes, [{ action: 'ack', id: 'dm1' }]);
-  rows = byId.get('bento-grid').querySelectorAll('.inbox-row');
-  assert.deepEqual(rows.map((r) => r.dataset.noteId), ['note2', 'ask:/apps/x']);
+  // Close dm2 on home card -> M2: home bulk actions MUST NOT affect closed dm2!
+  rows[1].querySelector('[data-action="close"]').click();
+  // M3: Cancelling Clear unread leaves all visible notifications intact
+  dialogAnswer = false;
+  byId.get('bento-grid').querySelector('[data-action="clear-all"]').click();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(pokes.length, 0, 'cancelling confirm dialog must not clear unread items');
 
-  // 2. Clear on note2 with failed server response -> optimistically clears then reverts cleanly
+  // M2: Home "Mark all read" only marks visible dm1 + note2, NOT closed dm2!
+  byId.get('bento-grid').querySelector('[data-action="read-all"]').click();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(pokes.map((p) => p.id).sort(), ['dm1', 'note2']);
+  assert.equal(vm.runInContext(`bellNotes.find(function(n){ return n.id === 'dm2'; }).mack`, sandbox), null);
+
+  // L3: Dismissed state persisted to sessionStorage
+  assert.match(sharedStorage.getItem('grubbery-inbox-dismissed'), /dm2/);
+
+  // Reset notes for M1 stale-fetch + M4 transient-failure + L1 rollback dedupe tests
   pokes.length = 0;
-  pokeOk = false;
-  rows[0].querySelector('[data-action="clear"]').click();
-  assert.equal(byId.get('bento-grid').querySelectorAll('.inbox-row').length, 1);
-  await new Promise((r) => setTimeout(r, 5));
-  assert.deepEqual(pokes, [{ action: 'clear', id: 'note2' }]);
-  assert.equal(byId.get('bento-grid').querySelectorAll('.inbox-row').length, 2, 'failed clear reverts item');
-
-  // 3. Clear on note2 with ok response -> permanently removes from bellNotes
-  pokes.length = 0;
-  pokeOk = true;
-  rows = byId.get('bento-grid').querySelectorAll('.inbox-row');
-  rows[0].querySelector('[data-action="clear"]').click();
-  await new Promise((r) => setTimeout(r, 5));
-  assert.deepEqual(pokes, [{ action: 'clear', id: 'note2' }]);
-  assert.equal(vm.runInContext(`bellNotes.some(function(n){ return n.id === 'note2'; })`, sandbox), false);
-
-  // 4. Close on remaining permission ask row -> dismisses from dashboard & hides entire Inbox section
-  rows = byId.get('bento-grid').querySelectorAll('.inbox-row');
-  assert.equal(rows.length, 1);
-  rows[0].querySelector('[data-action="close"]').click();
-  assert.equal(byId.get('bento-section').classList.contains('is-hidden'), true);
-  assert.equal(byId.get('bento-grid').children.length, 0);
-  // Header badge still reflects the unanswered permission ask (closing on home does not approve it)
-  assert.equal(byId.get('bell-count').textContent, '1');
-
-  // 5. New incoming DM arrives -> Dashboard Inbox automatically reappears with the new DM!
+  let resolveStaleInbox;
+  sandbox.fetch = (url, opts) => {
+    if (opts && opts.method === 'POST') {
+      pokes.push(JSON.parse(opts.body));
+      return Promise.resolve({ ok: pokeOk, json: () => Promise.resolve({}) });
+    }
+    if (url.includes('inbox.inbox')) {
+      return new Promise((res) => { resolveStaleInbox = res; });
+    }
+    return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+  };
   vm.runInContext(`
-    bellNotes.push({ id: 'dm-fresh', app: 'chat', created_ms: Date.now(), mack: null, metadata: { title: '~nec', body: 'Ping!' } });
+    inboxDismissed = {};
+    bellNotes = [
+      { id: 'live1', app: 'chat', created_ms: Date.now(), mack: null, metadata: { title: '~nec', body: 'Hi' } },
+      { id: 'live2', app: 'calendar', created_ms: Date.now() - 1000, mack: null, metadata: { title: 'Sync' } }
+    ];
     bellBadge();
   `, sandbox);
-  assert.equal(byId.get('bento-section').classList.contains('is-hidden'), false);
-  rows = byId.get('bento-grid').querySelectorAll('.inbox-row');
-  assert.deepEqual(rows.map((r) => r.dataset.noteId), ['dm-fresh']);
 
-  // 6. Card header Close button hides Inbox cleanly
-  byId.get('bento-grid').querySelector('[data-action="close-inbox"]').click();
-  assert.equal(byId.get('bento-section').classList.contains('is-hidden'), true);
+  // M1: Start a fetch, then clear live1 while fetch is still in flight; stale response must not resurrect live1
+  const pendingFetch = vm.runInContext(`bellFetch()`, sandbox);
+  vm.runInContext(`bellClear('live1');`, sandbox);
+  resolveStaleInbox({
+    ok: true,
+    json: () => Promise.resolve([
+      { id: 'live1', app: 'chat', created_ms: Date.now(), mack: null, metadata: { title: '~nec', body: 'Hi' } },
+      { id: 'live2', app: 'calendar', created_ms: Date.now() - 1000, mack: null, metadata: { title: 'Sync' } }
+    ])
+  });
+  await pendingFetch;
+  assert.deepEqual(Array.from(vm.runInContext(`bellNotes.map(function(n){ return n.id; })`, sandbox)), ['live2']);
 
-  // 7. Escape key closes open bell panel
+  // M4: Transient HTTP 500 fetch failure keeps existing bellNotes AND preserves inboxDismissed
+  vm.runInContext(`inboxCloseItem('live2');`, sandbox);
+  sandbox.fetch = () => Promise.resolve({ ok: false, json: () => Promise.resolve([]) });
+  await vm.runInContext(`bellFetch()`, sandbox);
+  assert.deepEqual(Array.from(vm.runInContext(`bellNotes.map(function(n){ return n.id; })`, sandbox)), ['live2']);
+  assert.equal(vm.runInContext(`!!inboxDismissed['live2']`, sandbox), true);
+
+  // M7: bellPoke callback runs only once even if callback throws
+  sandbox.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+  let cbCalls = 0;
+  sandbox.__testCb = () => { cbCalls++; throw new Error('boom'); };
+  vm.runInContext(`bellPoke({ action: 'ack', id: 'x' }, __testCb);`, sandbox);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(cbCalls, 1, 'bellPoke callback must never run twice on throw');
+
+  // L2: Bell focus management and Escape layering
+  const bellTrigger = byId.get('bell');
+  bellTrigger.focus();
   vm.runInContext(`openBell();`, sandbox);
+  assert.equal(document.activeElement, byId.get('bell-panel'));
+  // Higher modal open -> Escape does NOT close bell underneath
+  byId.get('edit-backdrop').classList.add('open');
+  for (const fn of (docListeners.keydown || [])) fn({ key: 'Escape' });
   assert.equal(byId.get('bell-backdrop').classList.contains('open'), true);
+  // Higher modal closed -> Escape closes bell and restores focus to trigger
+  byId.get('edit-backdrop').classList.remove('open');
   for (const fn of (docListeners.keydown || [])) fn({ key: 'Escape' });
   assert.equal(byId.get('bell-backdrop').classList.contains('open'), false);
+  assert.equal(document.activeElement, bellTrigger);
 });
 
-test('standalone /grubbery/inbox prioritizes DMs, resolves app icons, and executes Mark as read and Clear', async () => {
+test('standalone /grubbery/inbox shares inbox-util, prioritizes DMs, confirms destructive clear-all, and runs actions', async () => {
   const { document, byId } = makeRichDom();
   const makeEl = (id, tag = 'div') => {
     const n = document.createElement(tag);
@@ -492,8 +569,9 @@ test('standalone /grubbery/inbox prioritizes DMs, resolves app icons, and execut
   makeEl('enable-push', 'button');
 
   const pokes = [];
+  let confirmAnswer = false;
   const inboxData = [
-    { id: 'p1', app: 'permissions', created_ms: Date.now() - 100, mack: null, metadata: { title: 'armillary/armillary wants permissions', body: 'A new access request — tap to review and approve.' } },
+    { id: 'p1', app: 'permissions', from: '/apps/shell/main.sig', created_ms: Date.now() - 100, mack: null, metadata: { title: 'armillary/armillary wants permissions', body: 'A new access request — tap to review and approve.' } },
     { id: 'd1', app: 'talk', created_ms: Date.now() - 5000, mack: null, metadata: { title: '~zod', body: 'See you soon', url: '/apps/talk/dm/~zod' } }
   ];
   const tilesData = [
@@ -503,7 +581,8 @@ test('standalone /grubbery/inbox prioritizes DMs, resolves app icons, and execut
 
   const sb = {
     document,
-    window: { open: () => {} },
+    window: { open: () => {}, grubberyInboxUtil: IU },
+    confirm: () => confirmAnswer,
     Notification: { permission: 'default' },
     fetch: (url, opts) => {
       if (opts && opts.method === 'POST') {
@@ -525,11 +604,9 @@ test('standalone /grubbery/inbox prioritizes DMs, resolves app icons, and execut
 
   const cards = byId.get('notes').children;
   assert.equal(cards.length, 2);
-  // DM sorted above newer permission notification
   assert.equal(cards[0].dataset.noteId, 'd1');
   assert.equal(cards[0].dataset.kind, 'dm');
   assert.equal(cards[0].querySelector('img').src, '/apps/talk/icon.svg');
-  // Permission notification cleans duplicate slug & resolves Armillary icon
   assert.equal(cards[1].dataset.noteId, 'p1');
   assert.match(cards[1].textContent, /armillary wants permissions/);
   assert.doesNotMatch(cards[1].textContent, /armillary\/armillary/);
@@ -540,8 +617,14 @@ test('standalone /grubbery/inbox prioritizes DMs, resolves app icons, and execut
   await new Promise((r) => setTimeout(r, 5));
   assert.deepEqual(pokes, [{ action: 'ack', id: 'd1' }]);
 
-  // Clear all clears remaining notes
+  // M3: Cancelling clear-all leaves unread p1 untouched; confirming clears all
   pokes.length = 0;
+  confirmAnswer = false;
+  byId.get('clear-all').click();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(pokes.length, 0);
+
+  confirmAnswer = true;
   byId.get('clear-all').click();
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(pokes.length, 2);

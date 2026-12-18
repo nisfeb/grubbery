@@ -18,6 +18,7 @@
 /<  feather-icons  /lib/feather-icons.hoon
 /<  app-js         shell/ui/app.js
 /<  permit-summary-js  shell/ui/permit-summary.js
+/<  inbox-util-js      shell/ui/inbox-util.js
 /<  push-js        shell/ui/push.js
 /<  app-css        shell/ui/style.css
 /<  permits-html   shell/ui/permits.html
@@ -99,6 +100,7 @@
           [%fall %| /ui/requests empty-dir:loader]
           [%over %& [/ui %'app.js'] [[/ %mime] app-js]]
           [%over %& [/ui %'permit-summary.js'] [[/ %mime] permit-summary-js]]
+          [%over %& [/ui %'inbox-util.js'] [[/ %mime] inbox-util-js]]
           [%over %& [/ui %'push.js'] [[/ %mime] push-js]]
           [%over %& [/ui %'style.css'] [[/ %mime] app-css]]
           [%over %& [/ui %'permits.html'] [[/ %mime] permits-html]]
@@ -1014,6 +1016,7 @@
         ::  because a device's subscription is per origin, not per page
         ?:  ?|  ?=([%'app.js' ~] suffix)
                 ?=([%'permit-summary.js' ~] suffix)
+                ?=([%'inbox-util.js' ~] suffix)
                 ?=([%'push.js' ~] suffix)
                 ?=([%'style.css' ~] suffix)
             ==
@@ -3210,10 +3213,10 @@
   ::  /apps/shell/desks/<desk>/desk/data/<app> -> "<app>" or "<desk>/<app>".
   =/  nm=@t
     ?:  ?=([%apps %shell %desks @ %desk %data @ ~] pax)
-      =/  dk=@t  (app-slug i.t.t.t.pax)
-      =/  ap=@t  (app-slug i.t.t.t.t.t.t.pax)
-      ?:  =(dk ap)  ap
-      (rap 3 dk '/' ap ~)
+      =/  dk=@t        (app-slug i.t.t.t.pax)
+      =/  app-name=@t  (app-slug i.t.t.t.t.t.t.pax)
+      ?:  =(dk app-name)  app-name
+      (rap 3 dk '/' app-name ~)
     (app-slug (rear pax))
   =/  perm-url=@t
     (crip (weld "/apps/grubbery/permits?app=" (en-urlt:html (trip app))))

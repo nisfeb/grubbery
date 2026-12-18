@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHELL_UI = path.join(ROOT, 'desk/gub/nex/shell/ui');
+const IU = (await import(path.join(SHELL_UI, 'inbox-util.js'))).default;
 
 const homeHtml = fs.readFileSync(path.join(SHELL_UI, 'home.html'), 'utf8');
 const appJs = fs.readFileSync(path.join(SHELL_UI, 'app.js'), 'utf8');
@@ -188,7 +189,7 @@ function makeDom() {
 
   const sandbox = {
     document,
-    window: { requestIdleCallback: () => {} },
+    window: { requestIdleCallback: () => {}, grubberyInboxUtil: IU },
     console,
     fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve([]) }),
     setInterval: () => 0,

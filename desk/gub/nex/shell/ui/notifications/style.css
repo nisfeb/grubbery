@@ -13,6 +13,7 @@
   --accent-border: rgba(91, 70, 196, 0.24);
   --green: #176b46;
   --green-soft: rgba(23, 107, 70, 0.11);
+  --green-border: rgba(23, 107, 70, 0.24);
   --amber: #9a5506;
   --amber-soft: #fef7eb;
   --amber-border: rgba(204, 134, 38, 0.34);
@@ -37,6 +38,7 @@ html[data-theme="dark"] {
   --accent-border: rgba(149, 130, 255, 0.32);
   --green: #3cd08c;
   --green-soft: rgba(60, 208, 140, 0.13);
+  --green-border: rgba(60, 208, 140, 0.26);
   --amber: #f5b352;
   --amber-soft: rgba(245, 179, 82, 0.11);
   --amber-border: rgba(245, 179, 82, 0.3);
@@ -69,17 +71,17 @@ body { font-family: Inter, -apple-system, system-ui, sans-serif; background: var
 .note-icon.kind-permission { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
 .note-icon.kind-system { background: var(--surface-muted); color: var(--text-secondary); }
 .note-icon img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.note-main { min-width: 0; flex: 1; }
+.note-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .note-top { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; flex-wrap: wrap; }
 .note-app { font-size: 11px; font-weight: 650; color: var(--accent); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 1px 7px; font-family: ui-monospace, monospace; }
-.note-app.is-dm { color: var(--green); }
+.note-app.is-dm { color: var(--green); border-color: var(--green-border); }
 .note-badge { font-size: 10px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.03em; padding: 1px 6px; border-radius: 999px; background: var(--surface-muted); color: var(--text-secondary); border: 1px solid var(--border); }
 .note-badge.is-dm { background: var(--green); color: #ffffff; border-color: transparent; }
 html[data-theme="dark"] .note-badge.is-dm { color: #0f1116; }
 .note-badge.is-permission { background: var(--surface); color: var(--amber); border-color: var(--amber-border); }
 .note-time { font-size: 11px; color: var(--text-muted); margin-left: auto; }
-.note-title { font-size: 14px; font-weight: 650; color: var(--text); }
-.note-body { font-size: 13px; color: var(--text-secondary); margin-top: 2px; white-space: pre-wrap; line-height: 1.4; }
+.note-title { display: block; font-size: 14px; font-weight: 650; color: var(--text); }
+.note-body { display: block; font-size: 13px; color: var(--text-secondary); margin-top: 2px; white-space: pre-wrap; line-height: 1.4; }
 
 .note-actions { display: flex; gap: 6px; flex-shrink: 0; }
 .hdr-btn { font: inherit; font-size: 12px; font-weight: 550; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-secondary); cursor: pointer; text-decoration: none; white-space: nowrap; }

@@ -93,7 +93,7 @@
       </div>
     </div>
     <div id="bell-backdrop" onclick="closeBell(event)">
-      <div id="bell-panel" role="dialog" aria-modal="true" aria-labelledby="bell-title">
+      <div id="bell-panel" role="dialog" aria-modal="true" aria-labelledby="bell-title" tabindex="-1">
         <div id="bell-head">
           <span id="bell-title">Inbox</span>
           <div class="bell-head-acts">
@@ -297,6 +297,7 @@
     </main>
   </div>
   <script src="/apps/grubbery/permit-summary.js"></script>
+  <script src="/apps/grubbery/inbox-util.js"></script>
   <script src="/apps/grubbery/push.js"></script>
   <script src="/grubbery/tiles/app.js"></script>
 </body>
