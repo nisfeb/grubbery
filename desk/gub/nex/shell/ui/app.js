@@ -5683,54 +5683,261 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     document.getElementById('peer-lists').innerHTML =
       '<div class="peer-spin"><div class="spinner"></div></div>';
   }
-  // one panel for getting apps: three tabs (a ship's published desks,
-  // the recommended desks that ship with grubbery, what is installed) and
-  // a footer for the thing that is not an app at all, a pinned link
-  function openAdd(which) {
+  // one panel for getting apps: Recommended (default), From a ship, and
+  // Advanced (From your forge + From source), plus Installed and a footer
+  // for pinning a custom link
+  var stockLoadSeq = 0;
+  var STOCK_PENDING_TTL_MS = 60000;
+  var STOCK_POLL_MS = 3000;
+  var STOCK_POLL_BUDGET = 20;
+  var stockSyncPending = Object.create(null);
+  var stockPollTimer = null;
+  var stockPollLeft = 0;
+  var lastStockSig = '';
+  var forgeLoadedForOpen = false;
+  var CURATED_APP_META = {
+    lattice: {
+      title: 'Lattice',
+      info: 'Personal wiki, notes, documents, and decentralized publishing',
+      category: 'Knowledge',
+      color: '#4c51bf',
+      href: '/apps/lattice/rune',
+      icon: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>'
+    },
+    auspex: {
+      title: 'Auspex',
+      info: 'End-to-end signed email client for IMAP/SMTP and ship mail',
+      category: 'Email',
+      color: '#6b46c1',
+      href: '/apps/auspex',
+      icon: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>'
+    },
+    calendar: {
+      title: 'Calendar',
+      info: 'Events, schedules, external calendar sync, and Today card',
+      category: 'Productivity',
+      color: '#2b6cb0',
+      href: '/apps/calendar',
+      icon: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>'
+    },
+    armillary: {
+      title: 'Armillary',
+      info: 'AI inference gateway, model setup, and credit balance',
+      category: 'AI',
+      color: '#c05621',
+      href: '/apps/armillary',
+      icon: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><ellipse cx="12" cy="12" rx="9" ry="4"></ellipse><ellipse cx="12" cy="12" rx="4" ry="9"></ellipse></svg>'
+    },
+    orrery: {
+      title: 'Orrery',
+      info: 'Daily digest across your mail, calendar, messages, and feeds',
+      category: 'Digest',
+      color: '#2f855a',
+      href: '/apps/orrery',
+      icon: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><circle cx="12" cy="12" r="8"></circle><circle cx="19" cy="7" r="1.5" fill="currentColor" stroke="none"></circle></svg>'
+    },
+    'gw-suite': {
+      title: 'Groundwire Suite',
+      info: 'Bitcoin wallet, Nostr client, block explorer, and pastebin',
+      category: 'Bitcoin & Web',
+      color: '#1b1f23',
+      href: '/grubbery/desk/gw-suite',
+      icon: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></svg>'
+    }
+  };
+  var DEFAULT_STOCK_ICON = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>';
+
+  function safeHexColor(c, fallback) {
+    var s = String(c || '').trim();
+    return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(s) ? s : (fallback || '#4c51bf');
+  }
+  function safeShipPath(u) {
+    var s = String(u || '').trim();
+    if (!s || s.charAt(0) !== '/' || s.charAt(1) === '/' || s.charAt(1) === '\\') return '';
+    return safeUrl(s) ? s : '';
+  }
+  function liveDeskHref(name) {
+    if (!name || !Array.isArray(allTiles)) return '';
+    var prefix = '/apps/shell/desks/' + name + '.desk/';
+    var matches = allTiles.filter(function(t) {
+      return t && typeof t.root === 'string' && t.root.indexOf(prefix) === 0 && safeShipPath(t.href);
+    });
+    if (matches.length === 1) return safeShipPath(matches[0].href);
+    return '';
+  }
+  function enrichStockItem(it) {
+    var name = String((it && it.name) || '');
+    var meta = Object.prototype.hasOwnProperty.call(CURATED_APP_META, name) ? CURATED_APP_META[name] : null;
+    var title = (it && it.title) || (meta && meta.title) || name;
+    var info = (it && it.info) || (meta && meta.info) || (it && it.repo ? (it.repo + (it.ref ? ' · ' + it.ref : '')) : '');
+    var category = (it && it.category) || (meta && meta.category) || '';
+    var color = safeHexColor((it && it.color) || (meta && meta.color), '#4c51bf');
+    var rawHref = (it && it.synced ? liveDeskHref(name) : '') || (it && it.href) || (meta && meta.href) || '';
+    var href = safeShipPath(rawHref);
+    var icon = (meta && meta.icon) || DEFAULT_STOCK_ICON;
+    return {
+      name: name,
+      title: title,
+      info: info,
+      category: category,
+      color: color,
+      href: href,
+      icon: icon,
+      setup: (it && it.setup) || 'offer',
+      synced: !!(it && it.synced),
+      repo: (it && it.repo) || '',
+      ref: (it && it.ref) || ''
+    };
+  }
+  function pruneStockPending() {
+    var now = Date.now();
+    var removed = false;
+    var keys = Object.keys(stockSyncPending);
+    for (var i = 0; i < keys.length; i++) {
+      var ts = stockSyncPending[keys[i]];
+      if (!ts || (now - ts) >= STOCK_PENDING_TTL_MS) {
+        delete stockSyncPending[keys[i]];
+        removed = true;
+      }
+    }
+    return removed;
+  }
+  function isStockPending(name) {
+    if (!name || !stockSyncPending[name]) return false;
+    if ((Date.now() - stockSyncPending[name]) >= STOCK_PENDING_TTL_MS) {
+      delete stockSyncPending[name];
+      return false;
+    }
+    return true;
+  }
+  function hasStockPending() {
+    pruneStockPending();
+    return Object.keys(stockSyncPending).length > 0;
+  }
+  function isStockTabVisible() {
+    var bd = document.getElementById('get-backdrop');
+    if (!bd || !bd.classList.contains('open')) return false;
+    var sv = document.getElementById('ships-view');
+    if (sv && sv.style.display === 'none') return false;
+    var st = document.getElementById('sub-stock');
+    if (!st || st.style.display === 'none') return false;
+    return true;
+  }
+  function clearStockPoll() {
+    if (stockPollTimer) { clearTimeout(stockPollTimer); stockPollTimer = null; }
+    stockPollLeft = 0;
+  }
+  function scheduleStockPoll() {
+    if (stockPollTimer) { clearTimeout(stockPollTimer); stockPollTimer = null; }
+    if (!isStockTabVisible()) { clearStockPoll(); return; }
+    if (!hasStockPending()) { clearStockPoll(); return; }
+    if (stockPollLeft <= 0) {
+      // Poll budget exhausted: clear stuck pending flags and repaint so retry works
+      stockSyncPending = Object.create(null);
+      clearStockPoll();
+      loadStock({ quiet: true });
+      return;
+    }
+    stockPollLeft--;
+    stockPollTimer = setTimeout(function() {
+      stockPollTimer = null;
+      if (!isStockTabVisible()) { clearStockPoll(); return; }
+      loadStock({ quiet: true });
+      loadTiles();
+    }, STOCK_POLL_MS);
+  }
+  function openAdd(which, sub) {
     instBack();
     document.getElementById('get-backdrop').classList.add('open');
-    addTab(which || 'ships');
+    addTab(which || 'ships', sub);
   }
-  function addTab(which) {
+  function addTab(which, sub) {
     var tabs = document.querySelectorAll('#add-tabs .dtab');
     for (var i = 0; i < tabs.length; i++) {
-      tabs[i].classList.toggle('active', tabs[i].getAttribute('data-tab') === which);
+      var active = tabs[i].getAttribute('data-tab') === which;
+      tabs[i].classList.toggle('active', active);
+      tabs[i].setAttribute('aria-selected', active ? 'true' : 'false');
+      tabs[i].setAttribute('tabindex', active ? '0' : '-1');
     }
     var views = document.querySelectorAll('.add-view');
     for (var j = 0; j < views.length; j++) {
       views[j].style.display = views[j].id === which + '-view' ? '' : 'none';
     }
     if (which === 'ships') {
-      subTab('ship');
+      subTab(sub || 'stock');
     } else {
+      clearStockPoll();
       document.getElementById('pub-sheet').style.display = 'none';
       document.getElementById('desks-list').style.display = '';
       loadDesks();
     }
   }
-  // the Install tab's three ways in: a ship's published desks, the forge's
-  // repos, or a source typed by hand
+  // the Install tab's sections: Recommended (default), From a ship, and
+  // Advanced (collapsible From your forge and From source). Legacy callers
+  // passing 'forge' or 'source' route cleanly into Advanced.
   function subTab(which) {
+    var target = (which === 'forge' || which === 'source') ? 'advanced' : (which || 'stock');
     var tabs = document.querySelectorAll('#sub-tabs .stab');
     for (var i = 0; i < tabs.length; i++) {
-      tabs[i].classList.toggle('active', tabs[i].getAttribute('data-sub') === which);
+      var active = tabs[i].getAttribute('data-sub') === target;
+      tabs[i].classList.toggle('active', active);
+      tabs[i].setAttribute('aria-selected', active ? 'true' : 'false');
+      tabs[i].setAttribute('tabindex', active ? '0' : '-1');
     }
     var views = document.querySelectorAll('.sub-view');
     for (var j = 0; j < views.length; j++) {
-      views[j].style.display = views[j].id === 'sub-' + which ? '' : 'none';
+      views[j].style.display = views[j].id === 'sub-' + target ? '' : 'none';
     }
-    if (which === 'ship') {
+    if (target !== 'stock') clearStockPoll();
+    if (target !== 'advanced') forgeLoadedForOpen = false;
+    if (target === 'ship') {
       peerSpin();
       loadContacts();
       loadPeers();
-      document.getElementById('peer-ship').focus();
-    } else if (which === 'forge') {
-      loadForgeRepos();
-    } else if (which === 'stock') {
+      var peerEl = document.getElementById('peer-ship');
+      if (peerEl && peerEl.focus) peerEl.focus();
+    } else if (target === 'stock') {
+      if (hasStockPending() && stockPollLeft <= 0) stockPollLeft = STOCK_POLL_BUDGET;
       loadStock();
-    } else {
-      document.getElementById('src-name').focus();
+    } else if (target === 'advanced') {
+      var advForge = document.getElementById('adv-forge');
+      var advSource = document.getElementById('adv-source');
+      if (which === 'forge' && advForge) advForge.open = true;
+      if (which === 'source' && advSource) advSource.open = true;
+      if (advForge && advForge.open && !forgeLoadedForOpen) {
+        forgeLoadedForOpen = true;
+        loadForgeRepos();
+      }
+      if (which === 'source') {
+        var srcEl = document.getElementById('src-name');
+        if (srcEl && srcEl.focus) srcEl.focus();
+      }
     }
+  }
+  // Manual-activation tablist keyboard navigation: arrow keys move focus
+  // and roving tabindex without firing network fetches; native button
+  // Enter/Space click activates the focused tab without double-firing.
+  function wireTablistKeys(containerId, selector) {
+    var list = document.getElementById(containerId);
+    if (!list || !list.addEventListener) return;
+    list.addEventListener('keydown', function(e) {
+      var k = e.key;
+      if (k !== 'ArrowRight' && k !== 'ArrowLeft' && k !== 'Home' && k !== 'End') return;
+      var btns = Array.prototype.slice.call(list.querySelectorAll(selector));
+      if (!btns.length) return;
+      var idx = btns.indexOf(document.activeElement);
+      if (idx < 0) return;
+      e.preventDefault();
+      var next = idx;
+      if (k === 'ArrowRight') next = (idx + 1) % btns.length;
+      else if (k === 'ArrowLeft') next = (idx - 1 + btns.length) % btns.length;
+      else if (k === 'Home') next = 0;
+      else if (k === 'End') next = btns.length - 1;
+      for (var i = 0; i < btns.length; i++) {
+        btns[i].setAttribute('tabindex', i === next ? '0' : '-1');
+      }
+      if (btns[next].focus) btns[next].focus();
+    });
   }
   // a button the user just clicked can vanish under a re-render (Get,
   // remove, publishing); the browser then scrolls the overflow-hidden
@@ -5744,41 +5951,168 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (e.target === document.getElementById('get-backdrop')) closeGetNow();
   }
   function closeGetNow() {
+    clearStockPoll();
+    forgeLoadedForOpen = false;
     document.getElementById('get-backdrop').classList.remove('open');
   }
-  function loadStock() {
+  function renderStockRow(it) {
+    var pending = !it.synced && isStockPending(it.name);
+    var row = document.createElement('div');
+    row.className = 'papp stock-card' + (it.synced ? ' is-installed' : '');
+    var badges = '';
+    if (it.category) badges += '<span class="stock-cat">' + escP(it.category) + '</span>';
+    if (it.setup === 'boot' && it.synced) badges += '<span class="stock-badge ok">pre-installed</span>';
+    var action = '';
+    if (it.synced) {
+      action = it.href
+        ? '<a class="papp-get stock-open" data-name="' + escP(it.name) + '" href="' + escP(it.href) + '">Open</a>'
+        : '<button class="papp-get" type="button" data-name="' + escP(it.name) + '" disabled>Installed</button>';
+    } else if (pending) {
+      action = '<button class="papp-get" type="button" data-name="' + escP(it.name) + '" aria-busy="true" disabled>Installing…</button>';
+    } else {
+      action = '<button class="papp-get stock-install" type="button" data-name="' + escP(it.name) + '" onclick="syncOne(this)">Install</button>';
+    }
+    row.innerHTML =
+      '<div class="stock-icon" style="background:' + escP(it.color) + '">' + it.icon + '</div>' +
+      '<div class="papp-body">' +
+        '<div class="papp-title">' + escP(it.title) + badges + '</div>' +
+        '<div class="papp-sub stock-desc" title="' + escP(it.info) + '">' + escP(it.info) + '</div>' +
+      '</div>' +
+      action;
+    return row;
+  }
+  function stockRenderSig(items) {
+    return items.map(function(it) {
+      return [it.name, it.title, it.info, it.category, it.color, it.href, it.setup, it.synced ? 1 : 0, isStockPending(it.name) ? 1 : 0].join('\x1f');
+    }).join('\x1e');
+  }
+  function loadStock(opts) {
+    var quiet = !!(opts && opts.quiet);
     var box = document.getElementById('stock-list');
-    box.innerHTML = '<div class="peer-spin"><div class="spinner"></div></div>';
+    var intro = document.getElementById('stock-intro');
+    if (!box) return;
+    var seq = ++stockLoadSeq;
+    if (!quiet) {
+      lastStockSig = '';
+      box.innerHTML = '<div class="peer-spin"><div class="spinner"></div></div>';
+    }
     fetch('/grubbery/tiles/desks/stock')
-      .then(function(r) { return r.json(); })
-      .then(function(items) {
-        box.innerHTML = '';
-        settlePanel();
-        if (!items.length) { box.innerHTML = '<div class="papp-none">nothing recommended.</div>'; return; }
+      .then(function(r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function(raw) {
+        if (seq !== stockLoadSeq) return;
+        pruneStockPending();
+        var items = (Array.isArray(raw) ? raw : []).map(enrichStockItem);
+        var finished = [];
         items.forEach(function(it) {
-          var row = document.createElement('div');
-          row.className = 'papp';
-          row.innerHTML =
-            '<div class="papp-body">' +
-              '<div class="papp-title">' + escP(it.title || it.name) +
-                (it.setup === 'boot' ? '<span class="stock-badge ok">pre-installed</span>' : '') +
-              '</div>' +
-              '<div class="papp-sub">' + escP(it.repo) + ' · ' + escP(it.ref) + '</div>' +
-            '</div>' +
-            (it.synced
-              ? '<button class="papp-get" disabled>Installed</button>'
-              : '<button class="papp-get" data-name="' + escP(it.name) + '" onclick="syncOne(this)">Install</button>');
-          box.appendChild(row);
+          if (it.synced && stockSyncPending[it.name]) {
+            delete stockSyncPending[it.name];
+            finished.push(it.title || it.name);
+          }
         });
-        if (items.some(function(it) { return !it.synced; })) {
+        var sig = stockRenderSig(items);
+        var hasCards = !!box.querySelector('.stock-card');
+        if (quiet && sig === lastStockSig && hasCards && !finished.length) {
+          if (hasStockPending() && isStockTabVisible()) {
+            scheduleStockPoll();
+          } else {
+            clearStockPoll();
+          }
+          return;
+        }
+        // Preserve keyboard focus inside #stock-list across quiet refreshes
+        var focusName = null;
+        var focusBulk = false;
+        if (quiet && document.activeElement) {
+          var ae = document.activeElement;
+          var cur = ae;
+          var insideStock = false;
+          while (cur) {
+            if (cur === box) { insideStock = true; break; }
+            cur = cur.parentNode;
+          }
+          if (insideStock) {
+            focusName = ae.getAttribute ? ae.getAttribute('data-name') : null;
+            if (!focusName && ae.parentNode && ae.parentNode.classList && ae.parentNode.classList.contains('stock-foot')) {
+              focusBulk = true;
+            }
+          }
+        }
+        lastStockSig = sig;
+        box.innerHTML = '';
+        if (!quiet) settlePanel();
+        if (!items.length) {
+          if (intro) intro.textContent = 'Curated apps ready to install on your ship.';
+          box.innerHTML = '<div class="papp-none">No recommended apps available.</div>';
+          clearStockPoll();
+          return;
+        }
+        var avail = items.filter(function(it) { return !it.synced; });
+        var installed = items.filter(function(it) { return it.synced; });
+        if (intro) {
+          var prefix = finished.length ? (finished.join(', ') + ' installed · ') : '';
+          if (!avail.length) {
+            intro.textContent = prefix + 'All ' + items.length + ' recommended apps are installed on your ship.';
+          } else if (!installed.length) {
+            intro.textContent = prefix + avail.length + ' curated ' + (avail.length === 1 ? 'app' : 'apps') + ' ready to install.';
+          } else {
+            intro.textContent = prefix + avail.length + ' available to install · ' + installed.length + ' already installed.';
+          }
+        }
+        if (avail.length) {
+          if (installed.length) {
+            var ah = document.createElement('div');
+            ah.className = 'stock-group-label';
+            ah.textContent = 'Available to install';
+            box.appendChild(ah);
+          }
+          avail.forEach(function(it) { box.appendChild(renderStockRow(it)); });
+        }
+        if (avail.length > 1) {
           var foot = document.createElement('div');
           foot.className = 'stock-foot';
-          foot.innerHTML = '<button class="hdr-btn primary" onclick="syncDefaults(this)">Install all</button>';
+          var allPending = avail.every(function(it) { return isStockPending(it.name); });
+          foot.innerHTML = '<button class="hdr-btn primary" type="button" onclick="syncDefaults(this)"' +
+            (allPending ? ' aria-busy="true" disabled>Installing…</button>' : '>Install all</button>');
           box.appendChild(foot);
+        }
+        if (installed.length) {
+          var ih = document.createElement('div');
+          ih.className = 'stock-group-label';
+          ih.textContent = 'Installed';
+          box.appendChild(ih);
+          installed.forEach(function(it) { box.appendChild(renderStockRow(it)); });
+        }
+        if (focusName) {
+          var candidates = box.querySelectorAll('[data-name]');
+          var target = null;
+          for (var c = 0; c < candidates.length; c++) {
+            if (candidates[c].getAttribute('data-name') === focusName) { target = candidates[c]; break; }
+          }
+          if (target && !target.disabled && target.focus) target.focus();
+          else if (intro && intro.focus) intro.focus();
+        } else if (focusBulk) {
+          var bulk = box.querySelector('.stock-foot button');
+          if (bulk && !bulk.disabled && bulk.focus) bulk.focus();
+          else if (intro && intro.focus) intro.focus();
+        }
+        if (hasStockPending() && isStockTabVisible()) {
+          scheduleStockPoll();
+        } else {
+          clearStockPoll();
         }
       })
       .catch(function(e) {
-        box.innerHTML = '<div class="papp-none">failed to load stock: ' + escP(String((e && e.message) || e)) + '</div>';
+        if (seq !== stockLoadSeq) return;
+        var hasCards = !!box.querySelector('.stock-card');
+        if (quiet && hasCards) {
+          if (hasStockPending() && isStockTabVisible()) scheduleStockPoll();
+          return;
+        }
+        lastStockSig = '';
+        box.innerHTML = '<div class="papp-none">failed to load recommended apps: ' + escP(String((e && e.message) || e)) + '</div>';
       });
   }
   function loadDesks() {
@@ -5915,26 +6249,62 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
   function syncOne(btn) {
     var name = btn.getAttribute('data-name');
+    if (!name) return;
     var orig = btn.textContent;
-    btn.disabled = true; btn.textContent = 'Installing…';
+    stockSyncPending[name] = Date.now();
+    btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = 'Installing…';
     fetch('/grubbery/tiles/desks/sync', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ name: name })
     })
-      .then(function() { loadStock(); })
+      .then(function(r) {
+        if (!r.ok) {
+          return r.text().then(function(t) {
+            throw new Error((t && t.trim()) || ('HTTP ' + r.status));
+          });
+        }
+        stockPollLeft = STOCK_POLL_BUDGET;
+        loadStock({ quiet: true });
+        loadTiles();
+      })
       .catch(function(e) {
-        dialog('sync failed: ' + String((e && e.message) || e), { notice: true });
-        btn.disabled = false; btn.textContent = orig;
+        delete stockSyncPending[name];
+        dialog('install failed: ' + String((e && e.message) || e), { notice: true });
+        btn.disabled = false; btn.removeAttribute('aria-busy'); btn.textContent = orig;
       });
   }
   function syncDefaults(btn) {
-    if (btn) { btn.disabled = true; btn.textContent = 'Installing…'; }
+    if (btn) { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = 'Installing…'; }
+    var added = [];
+    var now = Date.now();
+    var rows = document.querySelectorAll('#stock-list button.stock-install[data-name]');
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].disabled) continue;
+      var n = rows[i].getAttribute('data-name');
+      if (n && !isStockPending(n)) {
+        stockSyncPending[n] = now;
+        added.push(n);
+      }
+    }
     fetch('/grubbery/tiles/desks/sync-defaults', {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}'
     })
-      .then(function() { loadStock(); })
-      .catch(function(e) { dialog('install failed: ' + String((e && e.message) || e), { notice: true }); })
-      .then(function() { if (btn) { btn.disabled = false; btn.textContent = 'Install all'; } });
+      .then(function(r) {
+        if (!r.ok) {
+          return r.text().then(function(t) {
+            throw new Error((t && t.trim()) || ('HTTP ' + r.status));
+          });
+        }
+        stockPollLeft = STOCK_POLL_BUDGET;
+        loadStock({ quiet: true });
+        loadTiles();
+      })
+      .catch(function(e) {
+        for (var j = 0; j < added.length; j++) delete stockSyncPending[added[j]];
+        dialog('install failed: ' + String((e && e.message) || e), { notice: true });
+        if (btn) { btn.disabled = false; btn.removeAttribute('aria-busy'); btn.textContent = 'Install all'; }
+        loadStock({ quiet: true });
+      });
   }
   // the typed source: any spelling the desk nexus takes. The name and
   // permissions screen is the same one a picked app gets.
@@ -5950,16 +6320,32 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     openInstall({ name: name, code: code, title: name, source: code }, null);
   }
   // the forge's repos: each one a source a desk can follow
+  var forgeLoadSeq = 0;
   function loadForgeRepos() {
     var box = document.getElementById('forge-list');
+    if (!box) return;
+    var seq = ++forgeLoadSeq;
     box.innerHTML = '<div class="peer-spin"><div class="spinner"></div></div>';
     fetch('/grubbery/tiles/desks/forge-repos')
-      .then(function(r) { return r.json(); })
+      .then(function(r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
       .then(function(repos) {
+        if (seq !== forgeLoadSeq) return;
         box.innerHTML = '';
-        settlePanel();
-        if (!repos.length) { box.innerHTML = '<div class="papp-none">no repos in your forge yet.</div>'; return; }
-        repos.forEach(function(rp) {
+        // Preserve focus if the user is typing in the sibling From source form
+        var active = document.activeElement;
+        var inSrc = active && (active.id === 'src-name' || active.id === 'src-code');
+        if (inSrc) {
+          var p = document.getElementById('get-panel');
+          if (p) p.scrollLeft = 0;
+        } else {
+          settlePanel();
+        }
+        var list = Array.isArray(repos) ? repos : [];
+        if (!list.length) { box.innerHTML = '<div class="papp-none">no repos in your forge yet.</div>'; return; }
+        list.forEach(function(rp) {
           var row = document.createElement('div');
           row.className = 'papp';
           row.innerHTML =
@@ -5967,7 +6353,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
               '<div class="papp-title">' + escP(rp.name) + '</div>' +
               '<div class="papp-sub">' + escP(rp.code) + '</div>' +
             '</div>' +
-            '<button class="papp-get">Get</button>';
+            '<button class="papp-get" type="button">Get</button>';
           var b = row.querySelector('button');
           b.onclick = function() {
             openInstall({ name: rp.name, code: rp.code, title: rp.name, source: 'your forge' }, b);
@@ -5976,6 +6362,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         });
       })
       .catch(function(e) {
+        if (seq !== forgeLoadSeq) return;
         box.innerHTML = '<div class="papp-none">failed to load forge repos: ' + escP(String((e && e.message) || e)) + '</div>';
       });
   }
@@ -6236,10 +6623,35 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     box.classList.add('open');
   }
   var peerInp = document.getElementById('peer-ship');
-  peerInp.addEventListener('keydown', function(e) {
-    if (e.key === 'Enter') { hideSuggest(); peerAdd(); }
-    if (e.key === 'Escape') hideSuggest();
+  if (peerInp && peerInp.addEventListener) {
+    peerInp.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter' && !e.isComposing) { hideSuggest(); peerAdd(); }
+      if (e.key === 'Escape') hideSuggest();
+    });
+    peerInp.addEventListener('input', renderSuggest);
+    peerInp.addEventListener('focus', renderSuggest);
+    peerInp.addEventListener('blur', function() { setTimeout(hideSuggest, 150); });
+  }
+  ['src-name', 'src-code'].forEach(function(id) {
+    var el = document.getElementById(id);
+    if (el && el.addEventListener) {
+      el.addEventListener('keydown', function(e) {
+        if (e.key === 'Enter' && !e.isComposing) installFromForm();
+      });
+    }
   });
-  peerInp.addEventListener('input', renderSuggest);
-  peerInp.addEventListener('focus', renderSuggest);
-  peerInp.addEventListener('blur', function() { setTimeout(hideSuggest, 150); });
+  var advForgeEl = document.getElementById('adv-forge');
+  if (advForgeEl && advForgeEl.addEventListener) {
+    advForgeEl.addEventListener('toggle', function() {
+      if (advForgeEl.open) {
+        if (!forgeLoadedForOpen) {
+          forgeLoadedForOpen = true;
+          loadForgeRepos();
+        }
+      } else {
+        forgeLoadedForOpen = false;
+      }
+    });
+  }
+  wireTablistKeys('add-tabs', '.dtab');
+  wireTablistKeys('sub-tabs', '.stab');
