@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 const appJs = fs.readFileSync(path.join(repoRoot, 'desk/gub/nex/shell/ui/app.js'), 'utf8');
+const homeHtml = fs.readFileSync(path.join(repoRoot, 'desk/gub/nex/shell/ui/home.html'), 'utf8');
 const inboxUtilJs = fs.readFileSync(path.join(repoRoot, 'desk/gub/nex/shell/ui/inbox-util.js'), 'utf8');
 const permitSummaryJs = fs.readFileSync(path.join(repoRoot, 'desk/gub/nex/shell/ui/permit-summary.js'), 'utf8');
 
@@ -95,6 +96,11 @@ function createCmdHarness(opts = {}) {
   reg('cmd-ask', 'button', cmdBar);
   const cmdResults = reg('cmd-results', 'div', cmdBar);
   cmdResults.style.display = 'none';
+  const cmdLive = reg('cmd-live', 'div', cmdBar);
+  cmdLive.classList.add('sr-only');
+  cmdLive.setAttribute('role', 'status');
+  cmdLive.setAttribute('aria-live', 'polite');
+  cmdLive.setAttribute('aria-atomic', 'true');
   reg('tiles');
   reg('pinned-empty');
   reg('today-section');
@@ -238,16 +244,26 @@ function createCmdHarness(opts = {}) {
           })
         });
       }
-      if (url === '/apps/grubbery/permits/asks.json') {
+      if (url === '/apps/grubbery/asks.json') {
         return Promise.resolve({
           ok: true,
           status: 200,
           json: () => Promise.resolve([
-            { app: '/apps/vault', roads: [{ path: '/sys/eyre', perms: ['poke', 'make'] }] }
+            {
+              app: '/apps/vault',
+              poke: [
+                { road: '/sys/eyre/main.server-state', why: 'Serve the vault web UI' },
+                { road: '/sys/iris/main.iris-state', why: 'Sync remote backups' }
+              ],
+              peek: [],
+              make: [{ road: '/sys/eyre/requests', why: 'Handle browser requests' }],
+              groups: ['/friends'],
+              names: []
+            }
           ])
         });
       }
-      if (url === '/apps/grubbery/permits/approved.json') {
+      if (url === '/apps/grubbery/approved.json') {
         return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
       }
       if (typeof url === 'string' && url.startsWith('/apps/calendar/window.json')) {
@@ -289,6 +305,7 @@ function createCmdHarness(opts = {}) {
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(permitSummaryJs, sandbox, { filename: 'permit-summary.js' });
+  sandbox.window.grubberyPermitSummary = sandbox.grubberyPermitSummary;
   vm.runInContext(inboxUtilJs, sandbox, { filename: 'inbox-util.js' });
   vm.runInContext(appJs, sandbox, { filename: 'app.js' });
   return { sandbox, byId, cmdInput, cmdResults, docEl, openedUrls, clipboardWrites, fetchCounts, abortedSignals, trinityPanels };
@@ -316,10 +333,11 @@ test('cmdUtil.evalMath handles arithmetic, precision, precedence, currency, and 
   assert.equal(evalMath('24 / 7').display, '3.42857142857143', 'spaced division evaluates');
   assert.equal(evalMath('9 - 5').value, 4, 'spaced subtraction evaluates');
 
-  // Non-math, dates, phones, ranges/ratios, and hostile inputs must return null
+  // Non-math, dates, phones (including +international), ranges/ratios, and hostile inputs must return null
   for (const bad of [
     '42', '-5', '24/7', '9-5', '555-1234', '2024-25', '0x10+1',
-    '2026-12-19', '555-123-4567', '1-800-555-1234', '12/25/2026', '10/10/24', '2026/12/19', '3-2-1', '4-6-8',
+    '2026-12-19', '555-123-4567', '1-800-555-1234', '+1-800-555-1234', '+44-20-7946-0958',
+    '12/25/2026', '10/10/24', '2026/12/19', '3-2-1', '4-6-8',
     '127.0.0.1', 'sampel-palnet', '10 / 0', '10 % 0', '2 ^ 10000',
     '('.repeat(25) + '1+1' + ')'.repeat(25), 'process.exit(1)', '1 + alert(1)'
   ]) {
@@ -346,10 +364,11 @@ test('cmdUtil.parseDirectJump accepts safe paths/URLs and blocks XSS or protocol
 });
 
 test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, real PS Inbox, Catalog, People, and Lattice', async () => {
+  assert.match(homeHtml, /id="cmd-live"[^>]*aria-live="polite"/, 'home.html ships static #cmd-live region');
   const h = createCmdHarness();
   await wait(15);
-  // Build real pending ask through real pendingAsksResult + permit-summary.js (T4)
-  await vm.runInContext(`
+  // Build real pending ask through real pendingAsksResult + permit-summary.js (V1, T4)
+  const askCount = await vm.runInContext(`
     (async () => {
       applyHelperStatus({ ready: false, configured: false, funded: false, free: false, balance_micro: 0, balance_text: '' });
       renderTiles([
@@ -372,8 +391,10 @@ test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, rea
         { id: 'note-1', app: 'chat', mack: null, metadata: { title: 'Dinner plans tonight', body: 'Meet at the zebra cafe', url: '/apps/chat/dm' } },
         { id: 'note-read', app: 'chat', mack: 1700000000000, metadata: { title: 'Already Read Message', body: 'ignore' } }
       ]);
+      return askRes.items.length;
     })();
   `, h.sandbox);
+  assert.equal(askCount, 1, 'real pendingAsksResult + permit-summary.js produced 1 pending ask');
 
   assert.match(h.cmdInput.placeholder, /Search apps, people, commands, or math/);
 
@@ -429,7 +450,7 @@ test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, rea
   assert.equal(h.byId.get('get-backdrop').classList.contains('open'), true, '> install opens real Install modal');
   h.byId.get('get-backdrop').classList.remove('open');
 
-  // N16: Opening Settings blurs #cmd-input and ignores palette typing/Enter behind the open modal
+  // N16 & V4: Opening Settings blurs #cmd-input (without focusing #pref-assistant-name) and ignores palette typing/Enter behind modal
   h.cmdInput.focus();
   h.cmdInput.value = '> settings';
   h.cmdInput.dispatch('input');
@@ -437,6 +458,7 @@ test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, rea
   h.cmdInput.dispatch('keydown', { key: 'Enter', preventDefault() {} });
   assert.equal(h.byId.get('profile-backdrop').classList.contains('open'), true, '> settings opens real Settings modal');
   assert.equal(h.cmdInput._focused, false, '#cmd-input is blurred when Settings modal opens');
+  assert.notEqual(h.byId.get('pref-assistant-name')._focused, true, 'openSettings does not auto-focus text input (V4)');
   const themeBefore = h.docEl.getAttribute('data-theme');
   h.cmdInput.value = 'theme';
   h.cmdInput.dispatch('input');
@@ -471,8 +493,8 @@ test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, rea
   assert.equal(h.sandbox.cmdResultItems[0].kind, 'today');
   assert.equal(h.sandbox.cmdResultItems[0].title, 'Design Standup');
 
-  // 5. Real PS-built Inbox data shapes (B2, N4, N10): body search, mack filter, dedupe, no boilerplate match, ack on open
-  vm.runInContext('var __ackedIds = []; var __origAck = bellAck; bellAck = function(id){ __ackedIds.push(id); };', h.sandbox);
+  // 5. Real PS-built Inbox data shapes (B2, N4, N10, V1, R16): body search, mack filter, dedupe, no boilerplate match, ack on Enter & click
+  vm.runInContext('var __ackedIds = []; bellAck = function(id){ __ackedIds.push(id); };', h.sandbox);
   h.cmdInput.value = 'zebra cafe';
   h.cmdInput.dispatch('input');
   const bodyHit = h.sandbox.cmdResultItems.find((x) => x.kind === 'inbox');
@@ -480,14 +502,24 @@ test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, rea
   assert.equal(bodyHit.title, 'Dinner plans tonight');
   assert.equal(bodyHit.subtitle, 'Meet at the zebra cafe', 'real copy.subtitle shown');
   assert.equal(bodyHit.href, '/apps/chat/dm');
+  // Click path on inbox anchor also acks (kills R16)
+  const inboxAnchor = h.cmdResults.querySelectorAll('[data-cmd-idx]')[0];
+  assert.equal(inboxAnchor.tagName, 'a');
+  inboxAnchor.click();
+  await wait(5);
+  assert.deepEqual(Array.from(vm.runInContext('__ackedIds.slice()', h.sandbox)), ['note-1'], 'clicking unread inbox row acks it (kills R16)');
+  vm.runInContext('__ackedIds.length = 0;', h.sandbox);
+  // Enter path on inbox row also acks (kills R15)
+  h.cmdInput.value = 'zebra cafe';
+  h.cmdInput.dispatch('input');
   h.cmdInput.dispatch('keydown', { key: 'Enter', preventDefault() {} });
-  assert.deepEqual(Array.from(vm.runInContext('__ackedIds.slice()', h.sandbox)), ['note-1'], 'opening unread inbox row acks it');
+  assert.deepEqual(Array.from(vm.runInContext('__ackedIds.slice()', h.sandbox)), ['note-1'], 'opening unread inbox row via Enter acks it');
 
   h.cmdInput.value = 'already read';
   h.cmdInput.dispatch('input');
   assert.equal(h.sandbox.cmdResultItems.filter((x) => x.kind === 'inbox').length, 0, 'note with mack timestamp is excluded');
 
-  // N4: boilerplate words "things" / "these" from pendingAsksResult must NOT match pending asks
+  // N4 & V1: boilerplate words "things" / "these" from real pendingAsksResult must NOT match pending asks (kills R5)
   h.cmdInput.value = 'things';
   h.cmdInput.dispatch('input');
   assert.equal(h.sandbox.cmdResultItems.filter((x) => x.kind === 'inbox').length, 0, 'boilerplate "things" does not match asks');
@@ -495,13 +527,23 @@ test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, rea
   h.cmdInput.dispatch('input');
   assert.equal(h.sandbox.cmdResultItems.filter((x) => x.kind === 'inbox').length, 0, 'boilerplate "these" does not match asks');
 
-  // N4: permission note + real pending ask for Vault deduplicate to ONE row
+  // N4 & V1: permission note + real pending ask for Vault deduplicate to ONE ask row with real PS summary (kills R6, R29)
   h.cmdInput.value = 'vault';
   h.cmdInput.dispatch('input');
   const vaultInboxHits = h.sandbox.cmdResultItems.filter((x) => x.kind === 'inbox');
   assert.equal(vaultInboxHits.length, 1, 'duplicate shell permission note and pending ask deduplicate to one row');
   assert.equal(vaultInboxHits[0].badge, 'Permission');
+  assert.equal(vaultInboxHits[0].noteId, '', 'surviving deduplicated row is the real ask, not the shell note');
+  assert.equal(vaultInboxHits[0].href, '/apps/grubbery/permits?app=%2Fapps%2Fvault');
   assert.match(vaultInboxHits[0].title, /vault wants permissions/i);
+  assert.match(vaultInboxHits[0].subtitle, /Serve web pages and handle HTTP requests \+2 more/, 'real PS summary shown on ask row');
+
+  // Secondary capability label hidden behind "+2 more" is also searchable on the real ask
+  h.cmdInput.value = 'usergroup';
+  h.cmdInput.dispatch('input');
+  const secAskHit = h.sandbox.cmdResultItems.find((x) => x.kind === 'inbox');
+  assert.ok(secAskHit, 'secondary PS capability label hidden behind +2 more is searchable');
+  assert.equal(secAskHit.href, '/apps/grubbery/permits?app=%2Fapps%2Fvault');
 
   // 6. Recommended catalog (M14): synced-only stock app (NOT in allTiles!) is excluded by `it.synced`, uninstalled Orrery included
   h.cmdInput.value = 'synced tracker';
@@ -687,27 +729,40 @@ test('Cmd+K retries after transient 500s, preserves contacts on failed TTL refre
   h.cmdInput.dispatch('input');
   assert.equal(h.sandbox.cmdResultItems.filter((x) => x.kind === 'person').length, 1, 'contacts recover after initial 500 (kills M7)');
 
-  // N2: Failed TTL refresh (all 5 endpoints return 500) must NOT wipe good contacts from palette or dialerContacts
+  // N2: Failed TTL refresh (all 5 endpoints return 500) must NOT wipe good contacts from palette or dialerContacts,
+  // and V5: persistent outage backs off for 15s instead of refetching 5 endpoints on every keystroke
   vm.runInContext('cmdContactsFastAt = Date.now() - 120000;', h.sandbox);
   failTransient = true;
   h.cmdInput.dispatch('blur');
   h.cmdInput.dispatch('focus');
   await wait(25);
-  h.cmdInput.value = 'andrea';
-  h.cmdInput.dispatch('input');
+  const overlaysAfterOutageFocus = h.fetchCounts['/grubbery/contacts/api/overlays'];
+  for (const s of ['a', 'an', 'and', 'andr', 'andre', 'andrea']) {
+    h.cmdInput.value = s;
+    h.cmdInput.dispatch('input');
+    await wait(5);
+  }
+  assert.equal(h.fetchCounts['/grubbery/contacts/api/overlays'], overlaysAfterOutageFocus, 'persistent contacts outage backs off during typing (V5)');
   assert.equal(h.sandbox.cmdResultItems.filter((x) => x.kind === 'person').length, 1, 'failed TTL refresh keeps good contacts in palette');
   assert.ok(vm.runInContext('dialerContacts.length', h.sandbox) > 0, 'failed TTL refresh keeps good dialerContacts');
 
-  // N2 partial failure: if v1/book.json fails while overlays succeeds, Andrea from v1/book.json is still preserved
+  // N2 & V2 partial failure: wait for any pending load to settle first, then run a real partial refresh
+  // where v1/book.json returns 500 while overlays returns 200 -> assert overlays updated AND tlonBook kept ~lodpel-bonhut (kills R4)
+  await wait(25);
   failTransient = false;
   failPartialBook = true;
-  vm.runInContext('cmdContactsFastAt = Date.now() - 120000;', h.sandbox);
+  vm.runInContext('cmdContactsFastAt = Date.now() - 120000; cmdContactsFastFailAt = 0;', h.sandbox);
+  const overlaysBeforePartial = h.fetchCounts['/grubbery/contacts/api/overlays'];
+  const bookBeforePartial = h.fetchCounts['/~/scry/contacts/v1/book.json'];
   h.cmdInput.dispatch('blur');
   h.cmdInput.dispatch('focus');
-  await wait(25);
+  await wait(30);
+  assert.equal(h.fetchCounts['/grubbery/contacts/api/overlays'], overlaysBeforePartial + 1, 'partial refresh ran overlays fetch');
+  assert.equal(h.fetchCounts['/~/scry/contacts/v1/book.json'], bookBeforePartial + 1, 'partial refresh ran failing v1/book.json fetch');
+  assert.ok(vm.runInContext(`!!(cmdContactsFastCache && cmdContactsFastCache.tlonBook && cmdContactsFastCache.tlonBook['~lodpel-bonhut'])`, h.sandbox), 'partial refresh failure preserves tlonBook entry (kills R4)');
   h.cmdInput.value = 'andrea';
   h.cmdInput.dispatch('input');
-  assert.equal(h.sandbox.cmdResultItems.filter((x) => x.kind === 'person').length, 1, 'partial refresh failure preserves last good source');
+  assert.equal(h.sandbox.cmdResultItems.filter((x) => x.kind === 'person').length, 1, 'Andrea remains searchable after partial v1/book.json 500');
   failPartialBook = false;
 
   // I2 & N8: Transient 502 on content-search is NOT cached; after TTL expiry, new memory is picked up
@@ -786,6 +841,12 @@ test('Cmd+K retries after transient 500s, preserves contacts on failed TTL refre
     await wait(10);
   }
   assert.equal(h500.fetchCounts['/~/scry/contacts/all.json'], 1, '500 all.json backs off instead of refetching on every keystroke (N9)');
+  // Once 15s backoff expires, next call-mode query retries all.json
+  vm.runInContext('dialerTlonAllFailAt = Date.now() - 20000;', h500.sandbox);
+  h500.cmdInput.value = 'call retry';
+  h500.cmdInput.dispatch('input');
+  await wait(15);
+  assert.equal(h500.fetchCounts['/~/scry/contacts/all.json'], 2, 'all.json retries after 15s 5xx backoff expires');
 });
 
 test('Cmd+K ranks strong tiles ahead of fuzzy people/pages in prefix modes (N3, N14) and keeps Ask AI / Shift+Enter', async () => {
@@ -809,6 +870,8 @@ test('Cmd+K ranks strong tiles ahead of fuzzy people/pages in prefix modes (N3, 
       { name: 'notes-app', title: 'Notes App', info: 'Scratch pad', kind: 'app', href: '/apps/notes-app' },
       { name: 'local-notes', title: 'Local Notes', info: 'Quick local notes', kind: 'app', href: '/apps/local-notes' },
       { name: 'call-log', title: 'Call Log', info: 'Recent calls', kind: 'app', href: '/apps/call-log' },
+      { name: 'hidden-call-log', title: 'Call History', info: 'Hidden call app', kind: 'app', hidden: true, href: '/apps/call-history' },
+      { name: 'weak-andrea-info', title: 'Workspace', info: 'Call Andrea notes', kind: 'app', href: '/apps/workspace' },
       { name: 'mem-stats', title: 'Mem Stats', info: 'Memory usage', kind: 'app', href: '/apps/mem-stats' }
     ]);
     var __calls = [];
@@ -828,6 +891,26 @@ test('Cmd+K ranks strong tiles ahead of fuzzy people/pages in prefix modes (N3, 
   assert.deepEqual(Array.from(vm.runInContext('__calls.slice()', h.sandbox)), [], 'call log + Enter never dials Lionel Gold');
   assert.equal(h.openedUrls[h.openedUrls.length - 1], '/apps/call-log');
 
+  // V3: Even when a Call tile is hidden, exact title `call history` beats any contact and places ZERO calls (kills R21)
+  vm.runInContext(`
+    allTiles.forEach(function(t){ if (t.name === 'call-log') t.hidden = true; });
+  `, h.sandbox);
+  h.cmdInput.value = 'call log';
+  h.cmdInput.dispatch('input');
+  assert.equal(h.sandbox.cmdResultItems[0].kind, 'tile', 'hidden exact "Call Log" tile still beats Lionel Gold in call mode (V3)');
+  assert.equal(h.sandbox.cmdResultItems[0].tile.name, 'call-log');
+  h.cmdInput.dispatch('keydown', { key: 'Enter', preventDefault() {} });
+  assert.deepEqual(Array.from(vm.runInContext('__calls.slice()', h.sandbox)), [], 'hidden Call Log + Enter never dials Lionel Gold');
+  vm.runInContext(`
+    allTiles.forEach(function(t){ if (t.name === 'call-log') t.hidden = false; });
+  `, h.sandbox);
+
+  // R28: Weak description-only tile ("Call Andrea notes" in info) MUST NOT beat strong person "Call Andrea"
+  h.cmdInput.value = 'call andrea';
+  h.cmdInput.dispatch('input');
+  assert.equal(h.sandbox.cmdResultItems[0].kind, 'person', 'strong person match beats weak info-only tile (kills R28)');
+  assert.equal(h.sandbox.cmdResultItems[0].contact.ship, '~lodpel-bonhut');
+
   // N14: `notes app` + Enter MUST open Notes App tile ahead of Lattice page `dev/app-ideas`
   h.cmdInput.value = 'notes app';
   h.cmdInput.dispatch('input');
@@ -844,8 +927,8 @@ test('Cmd+K ranks strong tiles ahead of fuzzy people/pages in prefix modes (N3, 
     assert.ok(h.sandbox.cmdResultItems.some((x) => x.kind === 'helper'), `${q} keeps Ask AI row`);
   }
 
-  // I4 & N5: natural AI prompts and dates/phones keep Ask row and Enter asks AI
-  for (const q of ['memory usage of my ship', 'call my mom please', '> what is grubbery', '24/7', '9-5', '12/25/2026', '1-800-555-1234']) {
+  // I4, N5 & V6: natural AI prompts and dates/phones (including +international) keep Ask row and Enter asks AI
+  for (const q of ['memory usage of my ship', 'call my mom please', '> what is grubbery', '24/7', '9-5', '12/25/2026', '1-800-555-1234', '+1-800-555-1234']) {
     h.cmdInput.value = q;
     h.cmdInput.dispatch('input');
     assert.ok(h.sandbox.cmdResultItems.some((x) => x.kind === 'helper'), `${q} keeps Ask AI row`);

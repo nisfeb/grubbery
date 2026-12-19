@@ -558,7 +558,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     document.getElementById('profile-backdrop').classList.add('open');
     document.getElementById('prof-copied').textContent = '';
-    if (nameInp && typeof nameInp.focus === 'function') nameInp.focus();
     fetch('/apps/grubbery/profile.json')
       .then(function(r) { return r.json(); })
       .then(function(p) {
@@ -1509,7 +1508,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
   var CMD_RESULT_LIMIT = 50;
   var CMD_CACHE_TTL_MS = 60000;
-  var CMD_TLON_ERR_BACKOFF_MS = 15000;
+  var CMD_ERR_BACKOFF_MS = 15000;
   var cmdDropdownDismissed = false;
   var cmdResultItems = [];
   var cmdActiveIdx = 0;
@@ -1520,6 +1519,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var cmdStockPending = null;
   var cmdContactsFastCache = null;
   var cmdContactsFastAt = 0;
+  var cmdContactsFastFailAt = 0;
   var cmdContactsFastPending = null;
   var dialerTlonAllFailAt = 0;
   var cmdLatticePagesCache = null;
@@ -1535,25 +1535,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var cmdCopiedTimer = null;
   var cmdCopiedKey = '';
   var cmdTlonAllMergeAttached = false;
-  var cmdLiveEl = null;
+  var cmdTlonAllMerged = false;
 
   function announceCmdLive(msg) {
     if (typeof document === 'undefined') return;
-    if (!cmdLiveEl) {
-      cmdLiveEl = document.getElementById('cmd-live');
-      if (!cmdLiveEl) {
-        var host = document.getElementById('cmd-bar') || document.body;
-        if (!host) return;
-        cmdLiveEl = document.createElement('div');
-        cmdLiveEl.id = 'cmd-live';
-        cmdLiveEl.className = 'sr-only';
-        cmdLiveEl.setAttribute('aria-live', 'polite');
-        cmdLiveEl.setAttribute('aria-atomic', 'true');
-        host.appendChild(cmdLiveEl);
-      }
-    }
-    cmdLiveEl.textContent = '';
-    cmdLiveEl.textContent = String(msg || '');
+    var el = document.getElementById('cmd-live');
+    if (!el) return;
+    el.textContent = '';
+    el.textContent = String(msg || '');
   }
 
   var CMD_ICONS = {
@@ -1598,13 +1587,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var s = String(raw || '').trim();
       if (!s || s.length > 120) return null;
       // Reject dates, phone-like strings, IPv4 addresses, hex literals, bare unspaced
-      // number runs joined only by '-' or '/' (24/7, 9-5, 555-1234, 1-800-555-1234,
+      // number runs joined only by '-' or '/' (24/7, 9-5, 555-1234, +1-800-555-1234,
       // 12/25/2026, 2024-25), and Urbit @p/paths. Spaced expressions like "24 / 7" evaluate.
       if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(s)) return null;
       if (/^\+?\d{1,3}[\s.-]\d{3}[\s.-]\d{4}$/.test(s)) return null;
       if (/^\d+\.\d+\.\d+/.test(s)) return null;
       if (/\b0[xX][0-9a-fA-F]/.test(s)) return null;
-      if (/^\d+(?:\.\d+)?(?:[-\/]\d+(?:\.\d+)?)+$/.test(s)) return null;
+      if (/^\+?\d+(?:\.\d+)?(?:[-\/]\d+(?:\.\d+)?)+$/.test(s)) return null;
       if (s.indexOf('~') >= 0 || s.indexOf('://') >= 0 || s.charAt(0) === '/') return null;
 
       // Normalize unicode multiply/divide and standalone 'x' between numbers/parens
@@ -2159,6 +2148,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (!forceRefresh && cmdContactsFastCache && (now - cmdContactsFastAt) < CMD_CACHE_TTL_MS) {
       return Promise.resolve(cmdContactsFastCache);
     }
+    if (!forceRefresh && cmdContactsFastFailAt && (now - cmdContactsFastFailAt) < CMD_ERR_BACKOFF_MS) {
+      return Promise.resolve(cmdContactsFastCache || { overlays: {}, profiles: {}, book: {}, tlonBook: {}, pals: {} });
+    }
     if (cmdContactsFastPending) return cmdContactsFastPending;
     cmdContactsFastPending = Promise.all([
       fetchJsonStatus('/grubbery/contacts/api/overlays'),
@@ -2171,8 +2163,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var anyOk = res.some(function(r) { return r && r.ok; });
       var prev = cmdContactsFastCache;
       if (!anyOk) {
+        cmdContactsFastFailAt = Date.now();
         return prev || { overlays: {}, profiles: {}, book: {}, tlonBook: {}, pals: {} };
       }
+      cmdContactsFastFailAt = 0;
       // Preserve last good value for any individual source that failed transiently
       var merged = {
         overlays: (res[0] && res[0].ok && res[0].data) || (prev && prev.overlays) || {},
@@ -2186,6 +2180,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       return merged;
     }).catch(function() {
       cmdContactsFastPending = null;
+      cmdContactsFastFailAt = Date.now();
       return cmdContactsFastCache || { overlays: {}, profiles: {}, book: {}, tlonBook: {}, pals: {} };
     });
     return cmdContactsFastPending;
@@ -2194,7 +2189,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function loadTlonAllCached() {
     if (dialerTlonAllCache !== null) return Promise.resolve(dialerTlonAllCache);
     if (dialerTlonAllPending) return dialerTlonAllPending;
-    if (dialerTlonAllFailAt && (Date.now() - dialerTlonAllFailAt) < CMD_TLON_ERR_BACKOFF_MS) {
+    if (dialerTlonAllFailAt && (Date.now() - dialerTlonAllFailAt) < CMD_ERR_BACKOFF_MS) {
       return Promise.resolve({});
     }
     dialerTlonAllPending = fetchJsonStatus('/~/scry/contacts/all.json').then(function(res) {
@@ -2219,10 +2214,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return dialerTlonAllPending;
   }
 
-  function ensureCmdSources(needAllTlon) {
+  function ensureCmdSources(needAllTlon, fromFocus) {
     var now = Date.now();
-    if ((!cmdContactsFastCache || (now - cmdContactsFastAt) >= CMD_CACHE_TTL_MS) && !cmdContactsFastPending) {
-      loadFastContactsShared(false).then(function(fast) {
+    var contactsBackedOff = !fromFocus && cmdContactsFastFailAt && (now - cmdContactsFastFailAt) < CMD_ERR_BACKOFF_MS;
+    if ((!cmdContactsFastCache || (now - cmdContactsFastAt) >= CMD_CACHE_TTL_MS) && !cmdContactsFastPending && !contactsBackedOff) {
+      loadFastContactsShared(!!fromFocus).then(function(fast) {
         if (!cmdContactsFastCache) return;
         dialerContacts = dialerUtil.mergeContacts({
           overlays: fast.overlays,
@@ -2232,27 +2228,46 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           pals: fast.pals,
           tlon: dialerTlonAllCache || {}
         });
+        if (dialerTlonAllCache !== null) cmdTlonAllMerged = true;
         dialerContactsLoaded = true;
         if (cmdQuery) renderCmdResults();
       });
     }
-    if (needAllTlon && dialerTlonAllCache === null && !cmdTlonAllMergeAttached) {
-      cmdTlonAllMergeAttached = true;
-      loadTlonAllCached().then(function(allData) {
-        cmdTlonAllMergeAttached = false;
-        if (allData && typeof allData === 'object' && Object.keys(allData).length && cmdContactsFastCache) {
+    if (needAllTlon && !cmdTlonAllMerged) {
+      if (dialerTlonAllCache !== null) {
+        var baseNow = cmdContactsFastCache || {};
+        if (Object.keys(dialerTlonAllCache).length) {
           dialerContacts = dialerUtil.mergeContacts({
-            overlays: cmdContactsFastCache.overlays,
-            profiles: cmdContactsFastCache.profiles,
-            book: cmdContactsFastCache.book,
-            tlonBook: cmdContactsFastCache.tlonBook,
-            pals: cmdContactsFastCache.pals,
-            tlon: allData
+            overlays: baseNow.overlays,
+            profiles: baseNow.profiles,
+            book: baseNow.book,
+            tlonBook: baseNow.tlonBook,
+            pals: baseNow.pals,
+            tlon: dialerTlonAllCache
           });
           dialerContactsLoaded = true;
-          if (cmdQuery) renderCmdResults();
         }
-      });
+        cmdTlonAllMerged = true;
+      } else if (!cmdTlonAllMergeAttached) {
+        cmdTlonAllMergeAttached = true;
+        loadTlonAllCached().then(function(allData) {
+          cmdTlonAllMergeAttached = false;
+          if (dialerTlonAllCache !== null) cmdTlonAllMerged = true;
+          if (allData && typeof allData === 'object' && Object.keys(allData).length) {
+            var base = cmdContactsFastCache || {};
+            dialerContacts = dialerUtil.mergeContacts({
+              overlays: base.overlays,
+              profiles: base.profiles,
+              book: base.book,
+              tlonBook: base.tlonBook,
+              pals: base.pals,
+              tlon: allData
+            });
+            dialerContactsLoaded = true;
+            if (cmdQuery) renderCmdResults();
+          }
+        });
+      }
     }
     if ((!cmdStockCache || (now - cmdStockCacheAt) >= CMD_CACHE_TTL_MS) && !cmdStockPending) {
       cmdStockPending = fetchJsonStatus('/grubbery/tiles/desks/stock').then(function(res) {
@@ -2555,6 +2570,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     if (item.kind === 'jump' || item.kind === 'today' || item.kind === 'inbox' || item.kind === 'lattice') {
       if (!item.href || !safeUrl(item.href)) return false;
+      // Ack regular unread notifications on open; leave permission alerts (!warn=false) for Permissions review
       if (item.kind === 'inbox' && !item.warn && item.noteId && typeof bellAck === 'function') {
         bellAck(item.noteId);
       }
@@ -2639,6 +2655,20 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var isDark = document.documentElement && document.documentElement.getAttribute('data-theme') === 'dark';
     var items = [];
 
+    var partitionPrefixTiles = function(queryStr, minScore, allowHidden) {
+      var ql = queryStr.toLowerCase();
+      var matches = getCmdMatches(queryStr).slice(0, 4);
+      var strong = [];
+      var weak = [];
+      matches.forEach(function(t) {
+        var href = (t.href && safeUrl(t.href)) ? t.href : '';
+        var entry = { kind: 'tile', tile: t, href: href };
+        if ((allowHidden || !t.hidden) && rankCmdMatch(t, ql) >= minScore) strong.push(entry);
+        else weak.push(entry);
+      });
+      return { strong: strong, weak: weak };
+    };
+
     if (explicit && canPrompt) {
       items.push({ kind: 'helper', mode: ready ? 'ask' : 'topup', query: qText });
     } else if (parsed.mode === 'command') {
@@ -2647,18 +2677,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         items.push({ kind: 'helper', mode: ready ? 'ask' : 'topup', query: qText });
       }
     } else if (parsed.mode === 'call') {
-      var qlCall = q.toLowerCase();
-      var callTiles = getCmdMatches(q).slice(0, 4);
-      var strongCallTiles = [];
-      var weakCallTiles = [];
-      callTiles.forEach(function(t) {
-        var href = (t.href && safeUrl(t.href)) ? t.href : '';
-        var entry = { kind: 'tile', tile: t, href: href };
-        if (!t.hidden && rankCmdMatch(t, qlCall) >= 600) strongCallTiles.push(entry);
-        else weakCallTiles.push(entry);
-      });
-      // Put strong exact/prefix tile matches (e.g. "Call Log") ahead of person rows so Enter never dials by mistake
-      strongCallTiles.forEach(function(x) { items.push(x); });
+      // Allow even hidden exact/prefix tiles (e.g. hidden "Call Log") ahead of fuzzy contacts so Enter never dials by mistake
+      var callParts = partitionPrefixTiles(q, 600, true);
+      callParts.strong.forEach(function(x) { items.push(x); });
       var callRecents = readCallRecents();
       var callSugs = dialerUtil.buildDialSuggestions(callRecents, dialerContacts, parsed.query, isValidShipPatp).slice(0, 8);
       callSugs.forEach(function(c) {
@@ -2675,23 +2696,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           canEnterCall: canEnter
         });
       });
-      weakCallTiles.forEach(function(x) { items.push(x); });
+      callParts.weak.forEach(function(x) { items.push(x); });
       if (canPrompt) {
         items.push({ kind: 'helper', mode: ready ? 'ask' : 'topup', query: qText });
       }
     } else if (parsed.mode === 'lattice') {
-      var qlLat = q.toLowerCase();
-      var latTiles = getCmdMatches(q).slice(0, 4);
-      var strongLatTiles = [];
-      var weakLatTiles = [];
-      latTiles.forEach(function(t) {
-        var href = (t.href && safeUrl(t.href)) ? t.href : '';
-        var entry = { kind: 'tile', tile: t, href: href };
-        if (!t.hidden && rankCmdMatch(t, qlLat) >= 600) strongLatTiles.push(entry);
-        else weakLatTiles.push(entry);
-      });
-      // Put strong exact/prefix tile matches (e.g. "Notes App", "Local Notes") ahead of Lattice hits
-      strongLatTiles.forEach(function(x) { items.push(x); });
+      // Put strong visible tile matches (e.g. "Notes App", "Local Notes") ahead of Lattice hits
+      var latParts = partitionPrefixTiles(q, 600, false);
+      latParts.strong.forEach(function(x) { items.push(x); });
       var lq = parsed.query;
       var lSeen = Object.create(null);
       if (hasLatticeApp()) {
@@ -2713,7 +2725,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           items.push(hit);
         });
       }
-      weakLatTiles.forEach(function(x) { items.push(x); });
+      latParts.weak.forEach(function(x) { items.push(x); });
       if (canPrompt) {
         items.push({ kind: 'helper', mode: ready ? 'ask' : 'topup', query: qText });
       }
@@ -8340,7 +8352,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       renderCmdResults();
     });
     inp.addEventListener('focus', function() {
-      ensureCmdSources(false);
+      ensureCmdSources(false, true);
       var vw = (typeof window !== 'undefined' && window.innerWidth) || 0;
       if (vw && vw <= 640) {
         var hero = document.getElementById('home-hero');
