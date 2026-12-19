@@ -396,7 +396,6 @@ function renderedStructure(doc) {
   return doc.getElementById('tiles').children
     .filter((c) => c.id !== 'loading-tile')
     .map((c) => {
-      if (c.classList.contains('tiles-sep')) return `SEP:${c.dataset.section}:${c.textContent}`;
       if (c.classList.contains('tile')) return `TILE:${c.dataset.tile}:${c.classList.contains('is-pinned') ? 'pinned' : 'unpinned'}`;
       return `OTHER:${c.className}`;
     });

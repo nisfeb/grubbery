@@ -376,7 +376,7 @@ test('trinity-bar.js compiles cleanly and shell.hoon serves trinity-bar.{js,css}
   assert.match(shellHoon, /\?:\s+=\('Jake' raw-nm\)\s+'Assistant'/);
   assert.match(shellHoon, /POST \/launcher[\s\S]*?peek-as:io \(nex-road:io rail \[%& \/ %'launcher\.json'\]\) ,json/);
   assert.match(shellHoon, /=\('Jake' \(gs:helper \[%o base\] 'assistant-name'\)\)/);
-  assert.match(shellHoon, /~\|=\(raw-nm=@t|\?:\s+\|\(=\('' raw-nm\) =\('Assistant' cln-nm\)\)/);
+  assert.match(shellHoon, /\?:\s+\|\(=\('' raw-nm\) =\('Jake' raw-nm\) =\('Assistant' cln-nm\)\)/);
 
   // Prose/comment convention: no em-dashes in new Trinity files or docs
   assert.doesNotMatch(trinityJs, /\u2014/);
@@ -385,7 +385,7 @@ test('trinity-bar.js compiles cleanly and shell.hoon serves trinity-bar.{js,css}
   assert.doesNotMatch(helperPrompt, /\u2014/);
 });
 
-test('Trinity pure helpers partition the 3x3 App Matrix, match active apps, sanitize URLs/markdown, and resolve daily actions', () => {
+test('Trinity pure helpers partition the 3x3 App Matrix, match active apps, sanitize URLs/markdown, and format assistant titles', () => {
   const { sandbox } = makeWebComponentEnv();
   const T = sandbox.grubberyTrinity;
   assert.ok(T, 'window.grubberyTrinity exported');
@@ -450,30 +450,11 @@ test('Trinity pure helpers partition the 3x3 App Matrix, match active apps, sani
   assert.equal(T.parseDollarsToMicro('99999'), null);
   assert.equal(T.parseDollarsToMicro('-5'), null);
 
-  // Daily Actions resolution: detects installed Chat + Dialer tiles and falls back cleanly
-  const actsInstalled = T.resolveDailyActions([
-    { name: 'talk', title: 'Groundwire Chat', info: 'Messaging', kind: 'app', href: '/apps/talk', color: '#118844' },
-    { name: 'dialer', title: 'Ship Dialer', info: 'Voice calls', kind: 'app', href: '/apps/dialer', color: '#2255cc' }
-  ], { ready: true, configured: true, funded: true, free: false, balance_micro: 5000000, balance_text: '$5.00', model: 'claude-sonnet' });
-  assert.equal(actsInstalled.ai.label, 'Ask AI');
-  assert.equal(actsInstalled.ai.badge, '$5.00');
-  assert.equal(actsInstalled.chat.installed, true);
-  assert.equal(actsInstalled.chat.href, '/apps/talk');
-  assert.equal(actsInstalled.dialer.installed, true);
-  assert.equal(actsInstalled.dialer.href, '/apps/dialer');
-
   // Custom assistant name renders "Ask <Name>" while default "Assistant" renders "Ask AI"
   assert.equal(T.assistantTitle(''), 'Ask AI');
   assert.equal(T.assistantTitle('Assistant'), 'Ask AI');
   assert.equal(T.assistantTitle('Nova'), 'Ask Nova');
-
-  const actsFallback = T.resolveDailyActions([], { ready: false, configured: true, funded: false, free: false, balance_micro: 0, balance_text: '$0.00' });
-  assert.equal(actsFallback.ai.badge, 'Top up');
-  assert.equal(actsFallback.ai.needsTopup, true);
-  assert.equal(actsFallback.chat.installed, false);
-  assert.equal(actsFallback.chat.href, '/grubbery/contacts');
-  assert.equal(actsFallback.dialer.installed, false);
-  assert.equal(actsFallback.dialer.href, '');
+  assert.equal(T.resolveDailyActions, undefined, 'dead resolveDailyActions helper removed');
 });
 
 test('<grubbery-topbar> renders App Drawer + Profile controls (no AI icon), pinning, hidden management, theme sync, and Billing quick top-up modal', async () => {
@@ -712,7 +693,7 @@ test('<grubbery-topbar> renders App Drawer + Profile controls (no AI icon), pinn
   assert.equal(fetchCalls.length, callsBeforeGuardedPin, '_toggleMatrixPin refuses to overwrite missing prefs.pinned');
   unguardedBar.disconnectedCallback();
 
-  // Failed pin or unhide POST rolls back optimistic UI state
+  // Failed pin or unhide POST rolls back optimistic UI state, restores focus on toggle, and omits pin buttons on hidden search rows
   const rbBar = env.document.createElement('grubbery-topbar');
   rbBar.setAttribute('no-auto-fetch', '');
   rbBar.connectedCallback();
@@ -726,8 +707,18 @@ test('<grubbery-topbar> renders App Drawer + Profile controls (no AI icon), pinn
   const savedFetch = env.sandbox.fetch;
   env.sandbox.fetch = () => Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) });
   rbBar.$('gtb-matrix-btn').click();
+  // Searching a hidden tile in App Drawer does NOT show a misleading pin button
+  rbBar.$('gtb-matrix-filter').value = 'secret';
+  rbBar.$('gtb-matrix-filter').dispatchEvent(new env.FakeEvent('input'));
+  assert.equal(rbBar.$('gtb-matrix-body').querySelectorAll('.gtb-m-pin').length, 0,
+    'hidden tiles in search results do not show pin buttons');
+  rbBar.$('gtb-matrix-filter').value = '';
+  rbBar.$('gtb-matrix-filter').dispatchEvent(new env.FakeEvent('input'));
+
   rbBar.$('gtb-matrix-body').querySelectorAll('.gtb-m-pin')[0].click();
   assert.deepEqual(Array.from(rbBar._state.prefs.pinned), ['calendar'], 'optimistically pinned');
+  const refocusedPin = rbBar.$('gtb-matrix-body').querySelectorAll('.gtb-m-pin')[0];
+  assert.equal(refocusedPin._focused, true, 'focus restored to pin button after matrix re-render');
   await new Promise((r) => setTimeout(r, 15));
   assert.deepEqual(Array.from(rbBar._state.prefs.pinned), [], 'failed pin POST rolls back prefs.pinned');
 
@@ -813,8 +804,8 @@ test('Home surface renders Pinned Apps above Today, wires App Drawer pin/unhide 
     'helper-followup', 'helper-send',
     'dialer-backdrop', 'dialer-panel', 'dialer-picker', 'dialer-input', 'dialer-status', 'dialer-recents', 'dialer-contacts',
     'call-stage', 'call-peer-av', 'call-peer-name', 'call-peer-ship', 'call-state', 'call-timer',
-    'call-notice', 'call-io', 'call-mic-select', 'call-spk-select', 'call-spk-wrap',
-    'call-mute-btn', 'call-mute-lbl', 'call-hangup-btn', 'call-copy-btn', 'call-retry-btn', 'call-back-btn',
+    'call-notice', 'call-io', 'call-mic-select', 'call-spk-select', 'call-spk-row',
+    'call-mute-btn', 'call-mute-lbl', 'call-hangup-btn', 'call-retry-btn', 'call-back-btn',
     'call-remote-audio',
     'edit-backdrop', 'edit-title', 'edit-json', 'edit-status', 'edit-close', 'edit-save',
     'edit-raw', 'edit-edit', 'edit-uninstall', 'edit-hide', 'edit-preview', 'edit-preview-title',
@@ -996,13 +987,68 @@ test('Home surface renders Pinned Apps above Today, wires App Drawer pin/unhide 
   assert.equal(matchLiteral.ship, '~ben', 'leading ~ dials literal valid @p');
   const matchRank = vm.runInContext(
     `dialerUtil.pickBestDialMatch(
-      [{ ship: '~zod', petName: 'Alpha Beta', nick: '' }],
-      [{ ship: '~bus', petName: 'ab', nick: '' }],
-      'ab', isValidShipPatp
+      [{ ship: '~dannyb-ritfel', petName: '', nick: '', ts: 1000 }],
+      [{ ship: '~sampel-palnet', petName: 'Anna', nick: '' }],
+      'an', isValidShipPatp
     )`,
     sandbox
   );
-  assert.equal(matchRank.ship, '~bus', 'exact contact match outranks loose subsequence recent');
+  assert.equal(matchRank.ship, '~sampel-palnet', 'exact prefix contact match outranks looser recent match');
+
+  // Rendered filtered Matches list puts the exact same top row first as Enter calls
+  vm.runInContext(`
+    recordCallRecent({ ship: '~dannyb-ritfel', petName: '', nick: '' });
+    dialerContacts.push({ ship: '~sampel-palnet', petName: 'Anna', nick: '' });
+    renderDialerContacts('an');
+  `, sandbox);
+  const matchRows = byId.get('dialer-contacts').children.filter((c) => c.classList.contains('dialer-row'));
+  assert.ok(matchRows.length >= 2, 'unified Matches renders both Anna and recent ~dannyb-ritfel');
+  assert.match(matchRows[0].textContent, /Anna/, 'top displayed row matches Enter target');
+  assert.equal(byId.get('dialer-recents').children.length, 0, 'Recents container yields to unified Matches while filtering');
+  vm.runInContext(`clearCallRecents();`, sandbox);
+
+  // Home rollback: failed pin POST reverts prefs.pinned, #tiles, and #trinity-bar; failed unhide POST re-syncs #trinity-bar
+  const origFetch = sandbox.fetch;
+  let syncsBeforeFail = syncedPayloads.length;
+  sandbox.fetch = (url, init) => {
+    if (url === '/grubbery/tiles/launcher' && init && init.method === 'POST') {
+      return Promise.resolve({ ok: false, status: 500, text: () => Promise.resolve('nope') });
+    }
+    if (url === '/grubbery/tiles/visibility' && init && init.method === 'POST') {
+      return Promise.resolve({ ok: false, status: 500, text: () => Promise.resolve('nope') });
+    }
+    return origFetch(url, init);
+  };
+  vm.runInContext(`prefs.pinned = ['calendar']; paintTiles();`, sandbox);
+  trinityEl.dispatch('trinity-pin-toggle', {
+    detail: { name: 'orrery', pinned: true, pinnedList: ['calendar', 'orrery'] },
+    preventDefault: () => {}
+  });
+  assert.deepEqual(byId.get('tiles').children.map((c) => c.dataset.tile), ['calendar', 'orrery']);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(byId.get('tiles').children.map((c) => c.dataset.tile), ['calendar'], 'failed Home pin POST rolls back #tiles');
+  assert.deepEqual(Array.from(syncedPayloads[syncedPayloads.length - 1].prefs.pinned), ['calendar'], 'failed Home pin POST re-syncs #trinity-bar');
+
+  syncsBeforeFail = syncedPayloads.length;
+  vm.runInContext(`tileData['secret-h'] = { name: 'secret-h', title: 'Secret', hidden: true };`, sandbox);
+  trinityEl.dispatch('trinity-unhide', { detail: { name: 'secret-h' }, preventDefault: () => {} });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.ok(syncedPayloads.length > syncsBeforeFail, 'failed Home unhide POST re-syncs #trinity-bar');
+  sandbox.fetch = origFetch;
+  // Clean up notice dialog from failed unhide test
+  const dlg = root.children.find((c) => c.classList.contains('dlg-back'));
+  if (dlg) dlg.remove();
+
+  // tilesState === 'error' does not falsely show "No pinned apps yet"
+  vm.runInContext(`var _savedTiles = allTiles.slice(); allTiles = []; tilesState = 'error'; paintTiles();`, sandbox);
+  assert.equal(byId.get('pinned-empty').style.display, 'none', 'error state hides empty pinned prompt');
+  vm.runInContext(`allTiles = _savedTiles; tilesState = 'ready'; paintTiles();`, sandbox);
+
+  // Opening tile menu from <grubbery-trinity> does not set aria-expanded on the custom element host
+  vm.runInContext(`tileData['calendar'] = { name: 'calendar', title: 'Calendar', kind: 'app', href: '/apps/calendar' };`, sandbox);
+  trinityEl.dispatch('trinity-tile-manage', { detail: { tile: { name: 'calendar' } }, preventDefault: () => {} });
+  assert.equal(trinityEl.getAttribute('aria-expanded'), null, 'custom element host does not get aria-expanded');
+  vm.runInContext(`closeTileMenu(false);`, sandbox);
 
   // Invalid @p with no fuzzy matches is rejected without starting a call
   byId.get('dialer-input').value = 'zzzznotamatch';
@@ -1456,8 +1502,8 @@ test('Voice call dialer initiates %trunk WebRTC call with DTLS verification, dev
     'edit-fields', 'edit-form', 'f-title', 'f-href', 'f-info', 'f-color', 'f-color-pick', 'f-image', 'f-kind',
     'dialer-backdrop', 'dialer-panel', 'dialer-picker', 'dialer-input', 'dialer-status', 'dialer-recents', 'dialer-contacts',
     'call-stage', 'call-peer-av', 'call-peer-name', 'call-peer-ship', 'call-state', 'call-timer',
-    'call-notice', 'call-io', 'call-mic-select', 'call-spk-select', 'call-spk-wrap',
-    'call-mute-btn', 'call-mute-lbl', 'call-hangup-btn', 'call-copy-btn', 'call-retry-btn', 'call-back-btn'
+    'call-notice', 'call-io', 'call-mic-select', 'call-spk-select', 'call-spk-row',
+    'call-mute-btn', 'call-mute-lbl', 'call-hangup-btn', 'call-retry-btn', 'call-back-btn'
   ]) {
     reg(id);
   }
@@ -1476,6 +1522,9 @@ test('Voice call dialer initiates %trunk WebRTC call with DTLS verification, dev
   const pcInstances = [];
   const gumCalls = [];
   const replacedTracks = [];
+  const winListeners = {};
+  let failNextReplaceTrack = false;
+  let iceMode = 'ok';
   let iceResponse = {
     ok: true,
     status: 200,
@@ -1486,24 +1535,31 @@ test('Voice call dialer initiates %trunk WebRTC call with DTLS verification, dev
   };
 
   class FakeTrack {
-    constructor(id) { this.id = id; this.kind = 'audio'; this.enabled = true; this.stopped = false; }
+    constructor(id, devId) { this.id = id; this.devId = devId || ''; this.kind = 'audio'; this.enabled = true; this.stopped = false; }
     stop() { this.stopped = true; }
+    getSettings() { return { deviceId: this.devId }; }
   }
   class FakeStream {
     constructor(track) { this.track = track; }
     getTracks() { return [this.track]; }
     getAudioTracks() { return [this.track]; }
   }
+  let sseEventSeq = 100;
   class FakeEventSource {
     constructor(url) { this.url = url; this.closed = false; esInstances.push(this); }
     close() { this.closed = true; }
-    emit(obj) { if (this.onmessage) this.onmessage({ data: JSON.stringify(obj) }); }
+    emit(obj, lastEventId) {
+      const idStr = lastEventId != null ? String(lastEventId) : String(++sseEventSeq);
+      if (this.onmessage) this.onmessage({ data: JSON.stringify(obj), lastEventId: idStr });
+    }
   }
   class FakeRTCPeerConnection {
     constructor(cfg) {
       this.cfg = cfg;
       this.iceGatheringState = 'complete';
+      this.signalingState = 'stable';
       this.connectionState = 'new';
+      this.iceConnectionState = 'new';
       this.localDescription = null;
       this.remoteDescription = null;
       this.closed = false;
@@ -1514,6 +1570,10 @@ test('Voice call dialer initiates %trunk WebRTC call with DTLS verification, dev
       const sender = {
         track,
         replaceTrack: (next) => {
+          if (failNextReplaceTrack) {
+            failNextReplaceTrack = false;
+            return Promise.reject(new Error('device busy'));
+          }
           replacedTracks.push({ from: sender.track.id, to: next.id });
           sender.track = next;
           return Promise.resolve();
@@ -1524,8 +1584,19 @@ test('Voice call dialer initiates %trunk WebRTC call with DTLS verification, dev
     }
     getSenders() { return this.senders; }
     createOffer() { return Promise.resolve({ type: 'offer', sdp: OFFER_SDP }); }
-    setLocalDescription(desc) { this.localDescription = desc; return Promise.resolve(); }
-    setRemoteDescription(desc) { this.remoteDescription = desc; return Promise.resolve(); }
+    setLocalDescription(desc) {
+      this.localDescription = desc;
+      if (desc && desc.type === 'offer') this.signalingState = 'have-local-offer';
+      return Promise.resolve();
+    }
+    setRemoteDescription(desc) {
+      if (this.signalingState !== 'have-local-offer') {
+        return Promise.reject(new Error('InvalidStateError: already stable'));
+      }
+      this.remoteDescription = desc;
+      this.signalingState = 'stable';
+      return Promise.resolve();
+    }
     close() { this.closed = true; }
   }
 
@@ -1557,30 +1628,37 @@ test('Voice call dialer initiates %trunk WebRTC call with DTLS verification, dev
       mediaDevices: {
         getUserMedia: (constraints) => {
           gumCalls.push(constraints);
-          return Promise.resolve(new FakeStream(new FakeTrack('mic-track-' + (++trackSeq))));
+          const devId = constraints && constraints.audio && constraints.audio.deviceId && constraints.audio.deviceId.exact;
+          return Promise.resolve(new FakeStream(new FakeTrack('mic-track-' + (++trackSeq), devId || 'mic-1')));
         },
         enumerateDevices: () => Promise.resolve([
           { kind: 'audioinput', deviceId: 'mic-1', label: 'USB Mic' },
           { kind: 'audioinput', deviceId: 'mic-2', label: 'Headset Mic' },
           { kind: 'audiooutput', deviceId: 'spk-1', label: 'Desk Speakers' },
           { kind: 'audiooutput', deviceId: 'spk-2', label: 'Headphones' }
-        ])
+        ]),
+        addEventListener: () => {},
+        removeEventListener: () => {}
       },
       clipboard: { writeText: () => Promise.resolve() }
     },
-    window: { requestIdleCallback: () => {}, grubberyTrinity: trEnv.sandbox.grubberyTrinity, addEventListener: () => {} },
+    window: {
+      requestIdleCallback: () => {},
+      grubberyTrinity: trEnv.sandbox.grubberyTrinity,
+      addEventListener: (ev, fn) => { (winListeners[ev] = winListeners[ev] || []).push(fn); }
+    },
     console,
     fetch: (url, init) => {
       if (url === '/apps/grubbery/profile.json') {
         return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ship: '~bus' }) });
       }
       if (url === '/~/scry/trunk/ice.json') {
+        if (iceMode === 'network-err') return Promise.reject(new Error('offline'));
         return Promise.resolve(iceResponse);
       }
       if (String(url).startsWith('/~/channel/')) {
         const body = JSON.parse(init.body);
         channelPuts.push({ url, body, keepalive: !!init.keepalive });
-        // Auto-ack trunk pokes on the active EventSource
         const es = esInstances[esInstances.length - 1];
         for (const act of body) {
           if (act.action === 'poke' && es) {
@@ -1602,15 +1680,15 @@ test('Voice call dialer initiates %trunk WebRTC call with DTLS verification, dev
   vm.runInContext(appJs, sandbox, { filename: 'app.js' });
   await new Promise((r) => setTimeout(r, 15));
 
-  // Verify pure dialer helpers for SDP fingerprint, ICE normalization, and call timer
+  // Verify pure dialer helpers: SDP fingerprint, empty ICE never leaks Google STUN, timer format
   assert.equal(vm.runInContext(`dialerUtil.sdpFingerprint(${JSON.stringify(OFFER_SDP)})`, sandbox), OFFER_FPR);
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext(`dialerUtil.normalizeIceServers([])`, sandbox))), []);
   assert.equal(vm.runInContext(`dialerUtil.formatCallDuration(65000)`, sandbox), '01:05');
 
   // 1. Place call to ~zod
   vm.runInContext(`startVoiceCall('~zod', 'Bestie');`, sandbox);
   await new Promise((r) => setTimeout(r, 40));
 
-  // Verify subscribe -> ring -> offer sequence and normalized ICE servers
   const actions = channelPuts.flatMap((p) => p.body);
   const subAct = actions.find((a) => a.action === 'subscribe');
   assert.ok(subAct, 'subscribed to Eyre channel');
@@ -1621,7 +1699,6 @@ test('Voice call dialer initiates %trunk WebRTC call with DTLS verification, dev
   const pokes = actions.filter((a) => a.action === 'poke' && a.mark === 'trunk-action');
   assert.equal(pokes.length, 2, 'sent ring and offer pokes');
   assert.equal(pokes[0].json.send.ship, '~zod');
-  assert.ok(pokes[0].json.send.sig.ring.id);
   const callId = pokes[0].json.send.sig.ring.id;
   assert.equal(pokes[1].json.send.sig.offer.id, callId);
   assert.equal(pokes[1].json.send.sig.offer.sdp, OFFER_SDP);
@@ -1633,20 +1710,54 @@ test('Voice call dialer initiates %trunk WebRTC call with DTLS verification, dev
     { urls: 'turn:turn.example.org:3478', username: 'u1', credential: 'p1' }
   ]);
   assert.equal(byId.get('call-state').textContent, 'Ringing\u2026');
-
-  // Device lists populated (2 mics + 2 speakers)
   assert.equal(byId.get('call-mic-select').children.length, 2);
   assert.equal(byId.get('call-spk-select').children.length, 2);
 
-  // 2. Peer accepts with matching DTLS fingerprint
+  // 2. Spoofed accept from wrong ship is ignored; real peer accept moves to Connecting..., then PC connected moves to Connected
   esInstances[0].emit({
-    id: 10,
+    id: 1,
+    response: 'diff',
+    json: { recv: { from: '~evil-ship', sig: { accept: { id: callId, sdp: ANSWER_SDP, fpr: ANSWER_FPR } } } }
+  }, 550);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(pcInstances[0].remoteDescription, null, 'accept from non-peer ship is ignored');
+
+  esInstances[0].emit({
+    id: 1,
     response: 'diff',
     json: { recv: { from: '~zod', sig: { accept: { id: callId, sdp: ANSWER_SDP, fpr: ANSWER_FPR } } } }
-  });
+  }, 551);
   await new Promise((r) => setTimeout(r, 20));
+  // Verify Eyre ack used SSE ev.lastEventId (551), NOT JSON msg.id (1)
+  const acks = channelPuts.flatMap((p) => p.body).filter((a) => a.action === 'ack');
+  assert.ok(acks.some((a) => a['event-id'] === 551), 'Eyre ack uses SSE ev.lastEventId');
+  assert.ok(!acks.some((a) => a['event-id'] === 1), 'Eyre ack must not use JSON request id');
+
   assert.equal(pcInstances[0].remoteDescription.type, 'answer');
+  assert.equal(byId.get('call-state').textContent, 'Connecting\u2026');
+
+  // PeerConnection reaches connected -> Connected; second duplicate accept from another callee device is safely ignored
+  pcInstances[0].connectionState = 'connected';
+  pcInstances[0].onconnectionstatechange();
   assert.equal(byId.get('call-state').textContent, 'Connected');
+
+  esInstances[0].emit({
+    id: 1,
+    response: 'diff',
+    json: { recv: { from: '~zod', sig: { accept: { id: callId, sdp: ANSWER_SDP, fpr: ANSWER_FPR } } } }
+  }, 552);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(pcInstances[0].closed, false, 'duplicate accept does not drop live call');
+  assert.equal(byId.get('call-state').textContent, 'Connected');
+
+  // Transient disconnected state shows reconnecting notice without hanging up
+  pcInstances[0].connectionState = 'disconnected';
+  pcInstances[0].onconnectionstatechange();
+  assert.match(byId.get('call-notice').textContent, /reconnecting/i);
+  assert.equal(pcInstances[0].closed, false);
+  pcInstances[0].connectionState = 'connected';
+  pcInstances[0].onconnectionstatechange();
+  assert.equal(byId.get('call-notice').style.display, 'none');
 
   // 3. Mute toggles live audio track and button state
   vm.runInContext(`toggleCallMute();`, sandbox);
@@ -1654,20 +1765,29 @@ test('Voice call dialer initiates %trunk WebRTC call with DTLS verification, dev
   assert.equal(byId.get('call-mute-btn').getAttribute('aria-pressed'), 'true');
   assert.equal(byId.get('call-mute-lbl').textContent, 'Unmute');
 
-  // 4. Switching microphone uses getUserMedia exact deviceId + RTCRtpSender.replaceTrack and keeps mute state
+  // 4. Failed replaceTrack keeps original track active so mute still controls the actual sender track
+  failNextReplaceTrack = true;
+  vm.runInContext(`switchCallMic('mic-2');`, sandbox);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(pcInstances[0].senders[0].track.id, 'mic-track-1');
+  assert.equal(pcInstances[0].senders[0].track.stopped, false, 'original track stays live when replaceTrack fails');
+  assert.equal(vm.runInContext(`callState.localStream.getAudioTracks()[0].id`, sandbox), 'mic-track-1');
+  assert.match(byId.get('call-notice').textContent, /Could not switch microphone/);
+
+  // 5. Successful mic switch uses getUserMedia exact deviceId + replaceTrack and keeps mute state
   vm.runInContext(`switchCallMic('mic-2');`, sandbox);
   await new Promise((r) => setTimeout(r, 20));
   assert.deepEqual(JSON.parse(JSON.stringify(gumCalls[gumCalls.length - 1])), { audio: { deviceId: { exact: 'mic-2' } } });
   assert.equal(replacedTracks.length, 1);
   assert.equal(replacedTracks[0].from, 'mic-track-1');
-  assert.equal(replacedTracks[0].to, 'mic-track-2');
+  assert.equal(replacedTracks[0].to, 'mic-track-3');
   assert.equal(pcInstances[0].senders[0].track.enabled, false, 'mute state preserved across mic switch');
 
-  // 5. Switching speaker applies setSinkId on remote audio element
+  // 6. Switching speaker applies setSinkId on remote audio element
   vm.runInContext(`applyCallSpeaker('spk-2');`, sandbox);
   assert.deepEqual(sinkHistory, ['spk-2']);
 
-  // 6. Hangup sends hangup poke, closes PC + EventSource, stops tracks, deletes Eyre channel
+  // 7. Hangup sends hangup poke, closes PC + EventSource, stops tracks, deletes Eyre channel
   vm.runInContext(`hangupVoiceCall();`, sandbox);
   const allActionsAfter = channelPuts.flatMap((p) => p.body);
   assert.ok(allActionsAfter.some((a) => a.action === 'poke' && a.json && a.json.send && a.json.send.sig.hangup && a.json.send.sig.hangup.id === callId));
@@ -1676,20 +1796,73 @@ test('Voice call dialer initiates %trunk WebRTC call with DTLS verification, dev
   assert.equal(esInstances[0].closed, true);
   assert.equal(pcInstances[0].senders[0].track.stopped, true);
 
-  // 7. DTLS fingerprint mismatch on accept aborts call with security notice
+  // 8. Legacy Trunk reject with id === 'unknown' ends call immediately instead of timing out
+  vm.runInContext(`startVoiceCall('~zod', 'Bestie');`, sandbox);
+  await new Promise((r) => setTimeout(r, 40));
+  esInstances[esInstances.length - 1].emit({
+    id: 1,
+    response: 'diff',
+    json: { recv: { from: '~zod', sig: { reject: { id: 'unknown', reason: 'unreachable' } } } }
+  }, 560);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.match(byId.get('call-notice').textContent, /unreachable/i);
+  assert.equal(vm.runInContext(`callState.active`, sandbox), false);
+
+  // 9. Handled on another device + channel quit + peer hangup + pagehide bfcache reset
+  vm.runInContext(`startVoiceCall('~zod', 'Bestie');`, sandbox);
+  await new Promise((r) => setTimeout(r, 40));
+  const callIdHandled = vm.runInContext(`callState.callId`, sandbox);
+  esInstances[esInstances.length - 1].emit({ id: 1, response: 'diff', json: { handled: callIdHandled } }, 561);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.match(byId.get('call-notice').textContent, /Handled on another device/);
+
+  vm.runInContext(`startVoiceCall('~zod', 'Bestie');`, sandbox);
+  await new Promise((r) => setTimeout(r, 40));
+  esInstances[esInstances.length - 1].emit({ id: 1, response: 'quit' }, 562);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.match(byId.get('call-notice').textContent, /signaling channel was closed/i);
+
+  vm.runInContext(`startVoiceCall('~zod', 'Bestie');`, sandbox);
+  await new Promise((r) => setTimeout(r, 40));
+  const callIdPeerHang = vm.runInContext(`callState.callId`, sandbox);
+  esInstances[esInstances.length - 1].emit({
+    id: 1,
+    response: 'diff',
+    json: { recv: { from: '~zod', sig: { hangup: { id: callIdPeerHang } } } }
+  }, 563);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.match(byId.get('call-notice').textContent, /Call ended by Bestie/);
+
+  vm.runInContext(`startVoiceCall('~zod', 'Bestie');`, sandbox);
+  await new Promise((r) => setTimeout(r, 40));
+  const putsBeforePagehide = channelPuts.length;
+  for (const fn of winListeners.pagehide || []) fn();
+  assert.equal(vm.runInContext(`callState.active`, sandbox), false, 'pagehide clears active state for bfcache');
+  assert.equal(vm.runInContext(`callState.phase`, sandbox), 'ended');
+  assert.equal(channelPuts[putsBeforePagehide].keepalive, true, 'pagehide hangup uses keepalive');
+
+  // 10. DTLS fingerprint mismatch on accept aborts call with security notice
   vm.runInContext(`startVoiceCall('~zod', 'Bestie');`, sandbox);
   await new Promise((r) => setTimeout(r, 40));
   const callId2 = vm.runInContext(`callState.callId`, sandbox);
   esInstances[esInstances.length - 1].emit({
-    id: 20,
+    id: 1,
     response: 'diff',
     json: { recv: { from: '~zod', sig: { accept: { id: callId2, sdp: ANSWER_SDP, fpr: 'sha-256 00:00:00' } } } }
-  });
+  }, 570);
   await new Promise((r) => setTimeout(r, 15));
   assert.match(byId.get('call-notice').textContent, /DTLS fingerprint mismatch/);
   assert.equal(pcInstances[pcInstances.length - 1].closed, true);
 
-  // 8. Missing Trunk (404 on /~/scry/trunk/ice.json) surfaces install guidance cleanly
+  // 11. Network error on ICE scry reports connection problem (not "Trunk is not installed")
+  iceMode = 'network-err';
+  vm.runInContext(`startVoiceCall('~zod', 'Bestie');`, sandbox);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.match(byId.get('call-notice').textContent, /Could not reach your ship/);
+  assert.doesNotMatch(byId.get('call-notice').textContent, /Trunk is not installed/);
+
+  // 12. Missing Trunk (404 on /~/scry/trunk/ice.json) surfaces install guidance cleanly
+  iceMode = 'ok';
   iceResponse = { ok: false, status: 404, json: () => Promise.resolve(null) };
   vm.runInContext(`startVoiceCall('~zod', 'Bestie');`, sandbox);
   await new Promise((r) => setTimeout(r, 25));

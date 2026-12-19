@@ -1328,7 +1328,6 @@
   }
   .tile.is-pinned .tile-pin-btn:hover { background: var(--accent-border); }
   .tile.is-pinned .tile-pin-btn svg path { fill: currentColor; }
-  #tiles.hidden-view .tile-pin-btn { display: none; }
   #tiles.drag-active .tile .tile-edit,
   #tiles.drag-active .tile:not(.is-pinned) .tile-pin-btn { opacity: 0; }
   #tiles.drag-active .tile-link { cursor: grabbing; }
@@ -2793,7 +2792,6 @@
       max-height: 400px;
       max-height: max(160px, min(400px, calc(100dvh - 120px)));
     }
-    .act-label { display: none; }
     #bell, #add-btn { width: 36px; padding: 0; }
     #bell-count {
       position: absolute;

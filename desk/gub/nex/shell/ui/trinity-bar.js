@@ -492,128 +492,6 @@
     return ah.indexOf(th + '/') === 0 || th.indexOf(ah + '/') === 0;
   }
 
-  function bareSlugOf(name) {
-    var raw = String(name || '');
-    var slash = raw.lastIndexOf('/');
-    var last = slash >= 0 ? raw.slice(slash + 1) : raw;
-    var dot = last.indexOf('.');
-    return (dot >= 0 ? last.slice(0, dot) : last).toLowerCase();
-  }
-
-  function findBestTile(tiles, priorities) {
-    var list = Array.isArray(tiles) ? tiles : [];
-    var best = null;
-    var bestScore = Infinity;
-    for (var i = 0; i < list.length; i++) {
-      var t = list[i];
-      if (!t || t.hidden || t.suspended || !t.href || !safeUrl(t.href)) continue;
-      var slug = bareSlugOf(t.name);
-      var title = String(t.title || '').toLowerCase();
-      var href = String(t.href || '').toLowerCase();
-      for (var p = 0; p < priorities.length; p++) {
-        var pat = priorities[p];
-        if (pat.test(slug) || pat.test(title) || pat.test(href)) {
-          var penalty = isUtilityTile(t) ? 50 : 0;
-          var score = p + penalty;
-          if (score < bestScore) {
-            bestScore = score;
-            best = t;
-          }
-          break;
-        }
-      }
-    }
-    return best;
-  }
-
-  // Resolve quick actions (kept as helper for callers):
-  // 1. AI assistant
-  // 2. Groundwire / Chat
-  // 3. Quick Call (Dialer)
-  function resolveDailyActions(tiles, helperStatus, prefs) {
-    var hs = helperStatus || {};
-    var fromPrefs = prefs && typeof prefs['assistant-name'] === 'string' && prefs['assistant-name'].trim();
-    var fromStatus = typeof hs.assistant_name === 'string' && hs.assistant_name.trim();
-    var aName = cleanAssistantName(fromPrefs || fromStatus || 'Assistant');
-    var aTitle = assistantTitle(aName);
-    var aiBadge = '';
-    var aiTone = 'accent';
-    var aiSub = 'Ask about your ship, friends, or apps';
-    if (hs.ready) {
-      aiBadge = hs.free ? 'Free' : (hs.balance_text || 'Ready');
-      aiTone = hs.free ? 'accent' : (balanceTone(hs) === 'low' ? 'amber' : 'green');
-      aiSub = hs.model ? ('Full-page AI chat · ' + hs.model) : 'Full-page AI chat powered by Armillary';
-    } else if (hs.configured && !hs.funded && !hs.free) {
-      aiBadge = 'Top up';
-      aiTone = 'amber';
-      aiSub = 'Add Armillary credit to chat with ' + aName;
-    } else {
-      aiBadge = 'AI';
-      aiTone = 'muted';
-      aiSub = 'Connect Armillary to start chatting';
-    }
-
-    var chatTile = findBestTile(tiles, [
-      /^(talk|urchat|chat)$/,
-      /\bgroundwire\b.*\bchat\b|\bchat\b/,
-      /^(groups|talon|groundwire|gw-chat|messages)$/,
-      /\/apps\/(talk|groups|chat|talon|urchat|groundwire)(\/|$)/,
-      /^trunk$/
-    ]);
-
-    var dialerTile = findBestTile(tiles, [
-      /^(dialer|phone|call|calls|voice)$/,
-      /\bdialer\b|\bquick[- ]?call\b|\bvoice\b/,
-      /\/apps\/(dialer|call|phone|voice)(\/|$)/
-    ]);
-
-    return {
-      ai: {
-        id: 'ask-ai',
-        label: aTitle,
-        subtitle: aiSub,
-        badge: aiBadge,
-        tone: aiTone,
-        ready: !!hs.ready,
-        needsTopup: !!(hs.configured && !hs.funded && !hs.free)
-      },
-      chat: chatTile ? {
-        id: 'chat',
-        label: chatTile.title || 'Groundwire Chat',
-        subtitle: chatTile.info || 'Messages & ship chat',
-        href: chatTile.href,
-        image: chatTile.image || '',
-        color: chatTile.color || '#176b46',
-        installed: true
-      } : {
-        id: 'chat',
-        label: 'Groundwire Chat',
-        subtitle: 'Contacts & direct messages',
-        href: '/grubbery/contacts',
-        image: '',
-        color: '#176b46',
-        installed: false
-      },
-      dialer: dialerTile ? {
-        id: 'dialer',
-        label: dialerTile.title || 'Quick Call',
-        subtitle: dialerTile.info || 'Start a voice or video call',
-        href: dialerTile.href,
-        image: dialerTile.image || '',
-        color: dialerTile.color || '#2563eb',
-        installed: true
-      } : {
-        id: 'dialer',
-        label: 'Quick Call',
-        subtitle: 'Look up or copy a @p',
-        href: '',
-        image: '',
-        color: '#2563eb',
-        installed: false
-      }
-    };
-  }
-
   function getStoredTheme() {
     var doc = global.document;
     if (doc && doc.documentElement) {
@@ -2079,9 +1957,15 @@
         if (patch.profile && typeof patch.profile === 'object') {
           this._state.profile = Object.assign({}, this._state.profile, patch.profile);
         }
-        if (Array.isArray(patch.tiles)) this._state.tiles = patch.tiles;
+        if (Array.isArray(patch.tiles)) {
+          this._state.tiles = patch.tiles;
+          this._unhideOpSeq = (this._unhideOpSeq || 0) + 1;
+        }
         if (patch.prefs && typeof patch.prefs === 'object') {
           this._state.prefs = patch.prefs;
+          if (Array.isArray(patch.prefs.pinned)) {
+            this._pinOpSeq = (this._pinOpSeq || 0) + 1;
+          }
           if (!this.getAttribute('theme') && (patch.prefs.theme === 'dark' || patch.prefs.theme === 'light')) {
             this._applyShadowTheme(patch.prefs.theme);
           }
@@ -2477,9 +2361,10 @@
       }
 
       _toggleMatrixPin(tile) {
-        if (!tile || !tile.name) return;
+        if (!tile || !tile.name || tile.hidden) return;
         // Guard against wiping pins if launcher.json has not loaded yet
         if (!this._state.prefs || !Array.isArray(this._state.prefs.pinned)) return;
+        var opSeq = (this._pinOpSeq = (this._pinOpSeq || 0) + 1);
         var prevPinned = this._state.prefs.pinned.slice();
         var cur = cleanNames(prevPinned);
         var idx = cur.indexOf(tile.name);
@@ -2491,6 +2376,7 @@
         this._state.prefs = Object.assign({}, prevPrefs, { pinned: nextList });
         this._matrixSig = '';
         this._renderMatrix();
+        this._focusMatrixPin(tile.name);
         var allowed = this._emit('trinity-pin-toggle', {
           name: tile.name,
           pinned: nextPinned,
@@ -2506,16 +2392,37 @@
           }).then(function(r) {
             if (!r || !r.ok) throw new Error('pin failed');
           }).catch(function() {
-            // Roll back optimistic pin state on failed POST
-            self._state.prefs = Object.assign({}, self._state.prefs || {}, { pinned: prevPinned });
+            // Roll back optimistic pin state on failed POST without clobbering newer operations
+            if (self._pinOpSeq === opSeq) {
+              self._state.prefs = Object.assign({}, self._state.prefs || {}, { pinned: prevPinned });
+            } else if (self._state.prefs && Array.isArray(self._state.prefs.pinned)) {
+              var latest = cleanNames(self._state.prefs.pinned);
+              var reverted = nextPinned
+                ? latest.filter(function(n) { return n !== tile.name; })
+                : (latest.indexOf(tile.name) >= 0 ? latest : latest.concat([tile.name]));
+              self._state.prefs = Object.assign({}, self._state.prefs, { pinned: reverted });
+            }
             self._matrixSig = '';
             self._renderMatrix();
           });
         }
       }
 
+      _focusMatrixPin(name) {
+        var body = this.$('gtb-matrix-body');
+        if (!body || !body.querySelectorAll) return;
+        var btns = body.querySelectorAll('.gtb-m-pin');
+        for (var i = 0; i < btns.length; i++) {
+          if (btns[i].dataset && btns[i].dataset.pinTile === name) {
+            if (btns[i].focus) btns[i].focus();
+            return;
+          }
+        }
+      }
+
       _unhideMatrixTile(tile) {
         if (!tile || !tile.name) return;
+        var opSeq = (this._unhideOpSeq = (this._unhideOpSeq || 0) + 1);
         var prevTiles = Array.isArray(this._state.tiles) ? this._state.tiles.slice() : [];
         var prevShowHidden = this._matrixShowHidden;
         this._state.tiles = prevTiles.map(function(t) {
@@ -2526,6 +2433,13 @@
         if (!stillHidden) this._matrixShowHidden = false;
         this._matrixSig = '';
         this._renderMatrix();
+        var body = this.$('gtb-matrix-body');
+        var nextUnhide = body && body.querySelector ? body.querySelector('.gtb-m-unhide') : null;
+        if (nextUnhide && nextUnhide.focus) nextUnhide.focus();
+        else {
+          var filterInp = this.$('gtb-matrix-filter');
+          if (filterInp && filterInp.focus) filterInp.focus();
+        }
         var allowed = this._emit('trinity-unhide', { name: tile.name, tile: tile }, true);
         if (allowed && typeof global.fetch === 'function') {
           var self = this;
@@ -2536,9 +2450,16 @@
           }).then(function(r) {
             if (!r || !r.ok) throw new Error('unhide failed');
           }).catch(function() {
-            // Roll back optimistic unhide on failed POST
-            self._state.tiles = prevTiles;
-            self._matrixShowHidden = prevShowHidden;
+            // Roll back optimistic unhide on failed POST without clobbering newer operations
+            if (self._unhideOpSeq === opSeq) {
+              self._state.tiles = prevTiles;
+              self._matrixShowHidden = prevShowHidden;
+            } else if (Array.isArray(self._state.tiles)) {
+              self._state.tiles = self._state.tiles.map(function(t) {
+                if (t && t.name === tile.name) return Object.assign({}, t, { hidden: true });
+                return t;
+              });
+            }
             self._matrixSig = '';
             self._renderMatrix();
           });
@@ -2825,7 +2746,7 @@
             item.appendChild(cell);
 
             if (t.name) {
-              if (canPin) {
+              if (canPin && !t.hidden) {
                 var isPin = !!pinnedSet[t.name];
                 var pinBtn = global.document.createElement('button');
                 pinBtn.type = 'button';
@@ -3393,7 +3314,6 @@
     partitionMatrixTiles: partitionMatrixTiles,
     normalizePath: normalizePath,
     isActiveTile: isActiveTile,
-    resolveDailyActions: resolveDailyActions,
     getStoredTheme: getStoredTheme,
     applyDocumentTheme: applyDocumentTheme,
     parseCssColor: parseCssColor,

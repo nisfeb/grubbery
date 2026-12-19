@@ -845,7 +845,7 @@
           =?  merged  (~(has by merged) 'assistant-name')
             =/  raw-nm=@t  (gs:helper [%o merged] 'assistant-name')
             =/  cln-nm=@t  (clean-assistant-name:helper raw-nm)
-            ?:  |(=('' raw-nm) =('Assistant' cln-nm))
+            ?:  |(=('' raw-nm) =('Jake' raw-nm) =('Assistant' cln-nm))
               (~(del by merged) 'assistant-name')
             (~(put by merged) 'assistant-name' s+cln-nm)
           ;<  ~  bind:m
@@ -5119,12 +5119,11 @@
   =/  dflt=(map @t json)
     %-  malt
     ^-  (list [@t json])
-    :~  ['hide-solo-suites' b+&]
-        ['pinned' a+~]
+    :~  ['pinned' a+~]
         ['order' a+~]
-        ::  bento-collapsed: Today is shut, and the tile grid -- the one
-        ::  thing that scrolls -- has its height. Off: a ship you have
-        ::  not told otherwise opens showing what is waiting.
+        ::  bento-collapsed: Today is shut, and the pinned row keeps its
+        ::  height. Off: a ship you have not told otherwise opens showing
+        ::  what is waiting.
         ['bento-collapsed' b+|]
         ::  assistant-name: configurable name for the built-in AI assistant
         ['assistant-name' s+'Assistant']
@@ -5145,13 +5144,7 @@
   [%o merged]
 ::  +read-launcher: the launcher's preferences, defaults filled in.
 ::
-::    hide-solo-suites: a desk that installs exactly ONE app is not a
-::    suite worth a card — its app is already in the grid, and listing it
-::    twice makes the Suites tab a copy of Apps. Default on; empty desks
-::    (no visible apps) are always hidden from Suites and remain visible
-::    under Installed Apps.
-::
-::    pinned: ordered list of tile names kept at the top of the grid.
+::    pinned: ordered list of tile names shown in the Home pinned row.
 ::
 ::    order: ordered list of tile names recording user arrangement; any
 ::    tile absent from it falls back to alphabetical order.
