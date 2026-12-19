@@ -453,10 +453,12 @@
     ::  sanitize-upstream-error and clean-field normalize CR/LF/TAB, drop NUL/DEL, and strip markdown chars even with invalid UTF-8
     (expect-eq:test !>('a b c d') !>((sanitize-upstream-error:helper (crip "a\0ab\0dc\09d"))))
     (expect-eq:test !>('ab') !>((sanitize-upstream-error:helper (rap 3 'a' `@t`1 `@t`127 'b' ~))))
+    (expect-eq:test !>((rap 3 'a ' `@t`0xff 'b' ~)) !>((sanitize-upstream-error:helper (rap 3 'a' `@t`10 `@t`0xff 'b' ~))))
     (expect-eq:test !>(long240) !>((sanitize-upstream-error:helper long240)))
     (expect-eq:test !>(long240) !>((sanitize-upstream-error:helper long241)))
     (expect-eq:test !>('a b c dx') !>((clean-field:helper (crip "a\0ab\0dc\09d(`x`)") 20)))
     (expect-eq:test !>('ax') !>((clean-field:helper (rap 3 'a' `@t`1 `@t`127 '[x]' ~) 20)))
+    (expect-eq:test !>((rap 3 'a ' `@t`0xff ~)) !>((clean-field:helper (rap 3 'a' `@t`10 '[' `@t`0xff ~) 20)))
     (expect-eq:test !>('abcd') !>((clean-field:helper 'abcd' 4)))
     (expect-eq:test !>(`@ud`4) !>((met 3 (trim-utf8:helper (rap 3 ~['abc' `@t`0xff 'defgh']) 4))))
   ==

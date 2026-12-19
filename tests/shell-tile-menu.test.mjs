@@ -687,6 +687,8 @@ test('installed desk app tile menu includes Hide app and Uninstall app', async (
   // Clicking the trigger button a second time toggles the menu closed
   btn.click();
   assert.equal(h.doc.getElementById('tile-menu'), null);
+  assert.equal(tile.classList.contains('menu-open'), false);
+  assert.equal(btn.getAttribute('aria-expanded'), 'false');
 
   // Clicking "Unpin from Home" invokes togglePinTile and persists updated pinned list
   btn.click();
@@ -702,8 +704,6 @@ test('installed desk app tile menu includes Hide app and Uninstall app', async (
   // Hidden tiles omit the Pin/Unpin action in tileMenuItems
   const hiddenActions = h.sandbox.tileMenuItems({ name: 'secret', title: 'Secret', kind: 'app', hidden: true, href: '/apps/secret' }).map((it) => it.action);
   assert.ok(!hiddenActions.includes('pin'), 'hidden tiles must not offer Pin/Unpin action');
-  assert.equal(tile.classList.contains('menu-open'), false);
-  assert.equal(btn.getAttribute('aria-expanded'), 'false');
 });
 
 test('right-clicking an app tile opens its context menu at pointer coordinates', async () => {

@@ -35,8 +35,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var inboxUtil = window.grubberyInboxUtil || {
     SVGS: { inbox: '', check: '', clear: '', close: '', app: '', dm: '', permission: '', system: '' },
     safeUrl: function(u) {
-      var s = String(u || '').replace(/[\u0000-\u0020]/g, '');
-      if (!s || s.slice(0, 2) === '//' || s.indexOf('\\') >= 0) return false;
+      var s = String(u || '').trim();
+      if (!s || /[\u0000-\u0020\u007f"<>\\]/.test(s) || s.slice(0, 2) === '//') return false;
       return !/^[a-z][a-z0-9+.\-]*:/i.test(s) || /^(https?|mailto):/i.test(s);
     },
     safeLocalUrl: function(u) {
@@ -5433,7 +5433,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       return diffs <= 1;
     }
 
-    function fuzzyScore(rawQuery, rawText, allowTypo) {
+    function fuzzyScore(rawQuery, rawText, allowTypo, allowSubseq) {
       var q = String(rawQuery || '').trim().toLowerCase();
       var t = String(rawText || '').trim().toLowerCase();
       if (!q || !t) return -1;
@@ -5444,27 +5444,29 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         if (isSep(t.charAt(subIdx - 1))) return Math.max(520, 680 - subIdx * 2);
         return Math.max(360, 520 - subIdx * 2);
       }
-      var qi = 0;
-      var score = 0;
-      var streak = 0;
-      var prevIdx = -2;
-      for (var ti = 0; ti < t.length && qi < q.length; ti++) {
-        if (t.charAt(ti) === q.charAt(qi)) {
-          if (ti === 0 || isSep(t.charAt(ti - 1))) score += 26;
-          if (ti === prevIdx + 1) {
-            streak++;
-            score += 18 + Math.min(streak * 4, 24);
-          } else {
-            streak = 0;
-            score += 8;
-            if (prevIdx >= 0) score -= Math.min(ti - prevIdx - 1, 8);
+      if (allowSubseq !== false) {
+        var qi = 0;
+        var score = 0;
+        var streak = 0;
+        var prevIdx = -2;
+        for (var ti = 0; ti < t.length && qi < q.length; ti++) {
+          if (t.charAt(ti) === q.charAt(qi)) {
+            if (ti === 0 || isSep(t.charAt(ti - 1))) score += 26;
+            if (ti === prevIdx + 1) {
+              streak++;
+              score += 18 + Math.min(streak * 4, 24);
+            } else {
+              streak = 0;
+              score += 8;
+              if (prevIdx >= 0) score -= Math.min(ti - prevIdx - 1, 8);
+            }
+            prevIdx = ti;
+            qi++;
           }
-          prevIdx = ti;
-          qi++;
         }
-      }
-      if (qi === q.length) {
-        return Math.max(10, Math.min(450, 120 + score - Math.min(t.length, 40)));
+        if (qi === q.length) {
+          return Math.max(10, Math.min(450, 120 + score - Math.min(t.length, 40)));
+        }
       }
       if (allowTypo && q.length >= 4) {
         var words = t.split(/[\s\-_~./]+/);
@@ -5477,13 +5479,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       return -1;
     }
 
-    function scoreSingleQuery(contact, q, allowTypo) {
+    function scoreSingleQuery(contact, q, allowTypo, allowSubseq) {
       var qNoTilde = q.replace(/^~+/, '');
       var qBare = q.replace(/[~_\-\s]+/g, '');
       var best = -1;
       var check = function(query, val, boost) {
         if (!query || !val) return;
-        var s = fuzzyScore(query, val, allowTypo);
+        var s = fuzzyScore(query, val, allowTypo, allowSubseq);
         if (s >= 0 && s + boost > best) best = s + boost;
       };
       check(q, contact.petName, 25);
@@ -5516,15 +5518,15 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     function scoreContact(contact, rawQuery) {
       var q = String(rawQuery || '').trim().toLowerCase();
       if (!q) return 0;
-      var allowTypo = contact.saved !== false;
-      var best = scoreSingleQuery(contact, q, allowTypo);
+      var isSaved = contact.saved !== false;
+      var best = scoreSingleQuery(contact, q, isSaved, isSaved);
       if (q.indexOf(' ') >= 0) {
         var parts = q.split(/\s+/).filter(Boolean);
         if (parts.length > 1) {
           var sum = 0;
           var allOk = true;
           for (var i = 0; i < parts.length; i++) {
-            var ps = scoreSingleQuery(contact, parts[i], allowTypo);
+            var ps = scoreSingleQuery(contact, parts[i], isSaved, isSaved);
             if (ps < 0) {
               allOk = false;
               break;
@@ -5634,7 +5636,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         c.color = c.color || contactField(ov, ['color']) || contactField(prof, ['color']);
       });
 
-      // %pals (/~/scry/pals/json.json): outgoing + incoming pals are known contacts
+      // %pals (/~/scry/pals/json.json): outgoing pals are user-chosen saved contacts;
+      // incoming pal requests are stranger-initiated so they stay saved=false.
       var pals = sources.pals && typeof sources.pals === 'object' ? sources.pals : {};
       if (pals.outgoing && typeof pals.outgoing === 'object') {
         Object.keys(pals.outgoing).forEach(function(k) {
@@ -5648,7 +5651,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
       if (pals.incoming && typeof pals.incoming === 'object') {
         Object.keys(pals.incoming).forEach(function(k) {
-          ensure(k, true);
+          ensure(k, false);
         });
       }
 
@@ -5684,12 +5687,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         var c = list[i];
         var sc = scoreContact(c, q);
         if (sc >= 0) {
-          // Saved contacts (Grubbery, Tlon book, pals) rank above Tlon directory entries
-          var rankScore = sc + (c.saved !== false ? 150 : 0);
-          scored.push({ contact: c, score: rankScore });
+          scored.push({ contact: c, score: sc, saved: c.saved !== false });
         }
       }
       scored.sort(function(a, b) {
+        if (a.saved !== b.saved) return a.saved ? -1 : 1;
         if (b.score !== a.score) return b.score - a.score;
         var la = a.contact.petName || a.contact.nick || a.contact.ship;
         var lb = b.contact.petName || b.contact.nick || b.contact.ship;
@@ -5733,16 +5735,16 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       filterRecents(recents, contacts, q).forEach(function(r) {
         var sc = scoreContact(r, q);
         if (sc < 0) return;
-        byShip[r.ship] = { item: r, score: sc + 160, isRecent: true, ts: Number(r.ts) || 0 };
+        byShip[r.ship] = { item: r, score: sc, saved: true, isRecent: true, ts: Number(r.ts) || 0 };
       });
       (Array.isArray(contacts) ? contacts : []).forEach(function(c) {
         if (!c || !c.ship || byShip[c.ship]) return;
         var sc = scoreContact(c, q);
         if (sc < 0) return;
-        var rankScore = sc + (c.saved !== false ? 150 : 0);
-        byShip[c.ship] = { item: c, score: rankScore, isRecent: false, ts: 0 };
+        byShip[c.ship] = { item: c, score: sc, saved: c.saved !== false, isRecent: false, ts: 0 };
       });
       return Object.keys(byShip).map(function(k) { return byShip[k]; }).sort(function(a, b) {
+        if (a.saved !== b.saved) return a.saved ? -1 : 1;
         if (b.score !== a.score) return b.score - a.score;
         if (a.isRecent !== b.isRecent) return a.isRecent ? -1 : 1;
         if (b.ts !== a.ts) return b.ts - a.ts;
@@ -5771,20 +5773,20 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         }
         if (hasTilde) {
           var known = exactIdx >= 0
-            ? ranked[exactIdx]
-            : ((Array.isArray(contacts) ? contacts : []).filter(function(c) { return c && c.ship === candidatePatp; })[0] ||
+            ? Object.assign({}, ranked[exactIdx], { direct: true })
+            : ((Array.isArray(contacts) ? contacts : []).filter(function(c) { return c && c.ship === candidatePatp; }).map(function(c) { return Object.assign({}, c, { direct: true }); })[0] ||
                { ship: candidatePatp, petName: '', nick: '', avatar: '', color: '', direct: true });
           var rest = ranked.filter(function(item) { return item.ship !== candidatePatp; });
           return [known].concat(rest);
         }
-        if (exactIdx === -1) {
+        if (low.indexOf('-') >= 0) {
+          if (exactIdx >= 0) {
+            var exactItem = Object.assign({}, ranked[exactIdx], { direct: true });
+            var others = ranked.filter(function(item) { return item.ship !== candidatePatp; });
+            return [exactItem].concat(others);
+          }
           var directItem = { ship: candidatePatp, petName: '', nick: '', avatar: '', color: '', direct: true };
-          if (low.indexOf('-') >= 0) {
-            return [directItem].concat(ranked);
-          }
-          if (!ranked.length) {
-            return [directItem];
-          }
+          return [directItem].concat(ranked);
         }
       }
       return ranked;
@@ -5792,7 +5794,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
     function pickBestDialMatch(recents, contacts, rawInput, isValidPatp) {
       var suggestions = buildDialSuggestions(recents, contacts, rawInput, isValidPatp);
-      return suggestions.length ? suggestions[0] : null;
+      if (!suggestions.length) return null;
+      var top = suggestions[0];
+      // Enter only dials saved/recent contacts or explicit/planet direct @p entries;
+      // unsaved Tlon directory entries must be clicked deliberately.
+      if (top.direct || top.ts || top.saved !== false) return top;
+      return null;
     }
 
     function sdpFingerprint(sdp) {
@@ -5863,6 +5870,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var dialerContactsLoaded = false;
   var dialerOpener = null;
   var dialerFetchSeq = 0;
+  var dialerTlonAllCache = null;
+  var dialerTlonAllPending = null;
 
   var callState = {
     active: false,
@@ -6900,7 +6909,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         .catch(function() { return {}; });
     };
     var fastSources = null;
-    var tlonAll = null;
+    var tlonAll = dialerTlonAllCache;
     var applyDialerMerge = function() {
       if (seq !== dialerFetchSeq) return;
       var base = fastSources || {};
@@ -6936,11 +6945,25 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       fastSources = {};
       applyDialerMerge();
     });
-    fJson('/~/scry/contacts/all.json').then(function(allData) {
-      if (seq !== dialerFetchSeq) return;
-      tlonAll = allData;
-      if (fastSources) applyDialerMerge();
-    }).catch(function() {});
+    if (!dialerTlonAllCache) {
+      if (!dialerTlonAllPending) {
+        dialerTlonAllPending = fJson('/~/scry/contacts/all.json').then(function(allData) {
+          if (allData && typeof allData === 'object' && Object.keys(allData).length) {
+            dialerTlonAllCache = allData;
+          }
+          dialerTlonAllPending = null;
+          return allData || {};
+        }).catch(function() {
+          dialerTlonAllPending = null;
+          return {};
+        });
+      }
+      dialerTlonAllPending.then(function(allData) {
+        if (seq !== dialerFetchSeq) return;
+        tlonAll = allData;
+        if (fastSources) applyDialerMerge();
+      });
+    }
   }
   function closeDialer(e) {
     if (callState.active) return;
