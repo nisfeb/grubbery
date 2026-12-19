@@ -55,6 +55,7 @@ Use `<grubbery-topbar>` when the app wants Grubbery to render the entire top chr
 - `sticky`: Sticks the full bar to the top of the viewport.
 - `theme`: Optional `"light"` or `"dark"` override. By default, the bar follows `html[data-theme]`, `localStorage['grubbery-theme']`, and `/apps/grubbery/launcher.json`.
 - `no-document-theme`: Boolean. Prevents the component from toggling `data-theme` on the host document's `<html>` element (useful for light-only or custom-themed host pages).
+- `no-host-theme`: Boolean. Opts `<grubbery-topbar>` out of automatic host CSS theme adoption. By default in bar mode, `<grubbery-topbar>` derives matching background, surface, text, border, accent, and font tokens from standard host CSS variables (`--bg`, `--text`, `--muted`, `--border`, `--border-soft`, `--accent`/`--green`, `--font`) whenever the host palette matches the active light/dark polarity. Explicit `--gtb-*` (or `--gtb-light-*` / `--gtb-dark-*`) custom properties always take priority over auto-adopted tokens.
 - `trinity-theme-change`: Fired on theme toggle with `detail: { theme }`. Host apps can listen to update app-specific styles immediately.
 - `trinity-ai-open`, `trinity-settings`, `trinity-profile`, `trinity-inbox`, `trinity-install`: Cancelable events fired before fallback navigation or standalone modal opening so host apps can wire custom handlers.
 

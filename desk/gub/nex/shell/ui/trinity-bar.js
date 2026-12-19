@@ -23,6 +23,7 @@
  *     sticky             Boolean; sticks the bar to top of viewport
  *     theme              Optional "light" or "dark" override
  *     no-document-theme  Boolean; do not write data-theme on host documentElement
+ *     no-host-theme      Boolean; do not auto-adopt host CSS theme variables (--bg, --text, --accent, --font)
  *     no-auto-fetch      Boolean; skip automatic same-origin fetches (useful for tests/injection)
  *
  *   Slots (in mode="bar"):
@@ -639,6 +640,178 @@
     return next;
   }
 
+  function parseCssColor(raw) {
+    if (typeof raw !== 'string') return null;
+    var s = raw.trim();
+    if (!s) return null;
+    var hm = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(s);
+    if (hm) {
+      var h = hm[1];
+      if (h.length === 3 || h.length === 4) {
+        return {
+          r: parseInt(h[0] + h[0], 16),
+          g: parseInt(h[1] + h[1], 16),
+          b: parseInt(h[2] + h[2], 16),
+          a: h.length === 4 ? parseInt(h[3] + h[3], 16) / 255 : 1
+        };
+      }
+      return {
+        r: parseInt(h.slice(0, 2), 16),
+        g: parseInt(h.slice(2, 4), 16),
+        b: parseInt(h.slice(4, 6), 16),
+        a: h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1
+      };
+    }
+    var rm = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i.exec(s);
+    if (rm) {
+      var a = 1;
+      if (rm[4] !== undefined) {
+        a = rm[4].slice(-1) === '%' ? parseFloat(rm[4]) / 100 : parseFloat(rm[4]);
+      }
+      var r = Math.min(255, Math.max(0, Math.round(parseFloat(rm[1]))));
+      var g = Math.min(255, Math.max(0, Math.round(parseFloat(rm[2]))));
+      var b = Math.min(255, Math.max(0, Math.round(parseFloat(rm[3]))));
+      if (!isFinite(a)) a = 1;
+      return { r: r, g: g, b: b, a: Math.min(1, Math.max(0, a)) };
+    }
+    return null;
+  }
+
+  function rgbLuminance(c) {
+    if (!c) return 0;
+    var lin = function(v) {
+      var n = v / 255;
+      return n <= 0.04045 ? n / 12.92 : Math.pow((n + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+  }
+
+  function rgbToHex(c) {
+    var hex2 = function(n) {
+      var s = Math.min(255, Math.max(0, Math.round(n))).toString(16);
+      return s.length < 2 ? '0' + s : s;
+    };
+    return '#' + hex2(c.r) + hex2(c.g) + hex2(c.b);
+  }
+
+  function mixRgb(a, b, t) {
+    return {
+      r: Math.round(a.r + (b.r - a.r) * t),
+      g: Math.round(a.g + (b.g - a.g) * t),
+      b: Math.round(a.b + (b.b - a.b) * t),
+      a: 1
+    };
+  }
+
+  function rgbaStr(c, alpha) {
+    var a = Math.round(Math.min(1, Math.max(0, alpha)) * 1000) / 1000;
+    return 'rgba(' + Math.round(c.r) + ', ' + Math.round(c.g) + ', ' + Math.round(c.b) + ', ' + a + ')';
+  }
+
+  var HOST_THEME_KEYS = [
+    '--_host-bg',
+    '--_host-surface',
+    '--_host-surface-hover',
+    '--_host-surface-muted',
+    '--_host-border',
+    '--_host-border-strong',
+    '--_host-text',
+    '--_host-text-secondary',
+    '--_host-text-muted',
+    '--_host-accent',
+    '--_host-accent-hover',
+    '--_host-on-accent',
+    '--_host-accent-soft',
+    '--_host-accent-border',
+    '--_host-red',
+    '--_host-red-soft',
+    '--_host-red-border',
+    '--_host-font'
+  ];
+
+  // Derive Shadow DOM fallback tokens from a host app's CSS palette (such as
+  // Lattice or custom Talon themes) when the host's polarity matches `dark`.
+  function deriveHostThemeTokens(palette, dark) {
+    if (!palette || typeof palette !== 'object') return null;
+    var bg = parseCssColor(palette.bg);
+    if (!bg || bg.a < 0.5) return null;
+    var bgLum = rgbLuminance(bg);
+    var hostDark = bgLum < 0.45;
+    if (hostDark !== !!dark) return null;
+
+    var defaultText = dark ? { r: 230, g: 230, b: 230, a: 1 } : { r: 20, g: 22, b: 28, a: 1 };
+    var text = parseCssColor(palette.text);
+    if (!text || text.a < 0.5 || (rgbLuminance(text) < 0.45) === hostDark) {
+      text = defaultText;
+    }
+
+    var white = { r: 255, g: 255, b: 255, a: 1 };
+    var black = { r: 0, g: 0, b: 0, a: 1 };
+    var surface = dark
+      ? mixRgb(bg, text, 0.055)
+      : (bgLum > 0.92 ? white : mixRgb(bg, white, 0.55));
+    var surfaceHover = mixRgb(bg, text, dark ? 0.095 : 0.045);
+    var surfaceMuted = mixRgb(bg, text, dark ? 0.12 : 0.07);
+
+    var mutedC = parseCssColor(palette.muted);
+    var muted = (mutedC && mutedC.a >= 0.4) ? mutedC : mixRgb(text, bg, 0.42);
+    var secondary = mixRgb(text, muted, 0.52);
+
+    var borderSoftC = parseCssColor(palette.borderSoft);
+    var borderC = parseCssColor(palette.border);
+    var border = borderSoftC
+      ? (borderSoftC.a < 0.99 ? rgbaStr(borderSoftC, borderSoftC.a) : rgbToHex(borderSoftC))
+      : rgbaStr(text, dark ? 0.12 : 0.11);
+    var borderStrong = borderC
+      ? (borderC.a < 0.99 ? rgbaStr(borderC, borderC.a) : rgbToHex(borderC))
+      : rgbaStr(text, dark ? 0.22 : 0.20);
+
+    var out = {
+      '--_host-bg': rgbToHex(bg),
+      '--_host-surface': rgbToHex(surface),
+      '--_host-surface-hover': rgbToHex(surfaceHover),
+      '--_host-surface-muted': rgbToHex(surfaceMuted),
+      '--_host-border': border,
+      '--_host-border-strong': borderStrong,
+      '--_host-text': rgbToHex(text),
+      '--_host-text-secondary': rgbToHex(secondary),
+      '--_host-text-muted': rgbToHex(muted)
+    };
+
+    var rawAccent = parseCssColor(palette.accent) || parseCssColor(palette.green);
+    if (rawAccent && rawAccent.a >= 0.5) {
+      var accent = rawAccent;
+      var aLum = rgbLuminance(accent);
+      if (dark && aLum < 0.22) accent = mixRgb(accent, white, 0.28);
+      else if (!dark && aLum > 0.48) accent = mixRgb(accent, black, 0.24);
+      var hoverC = parseCssColor(palette.accentHover);
+      var hover = (hoverC && hoverC.a >= 0.5 && accent === rawAccent)
+        ? hoverC
+        : mixRgb(accent, dark ? white : black, 0.14);
+      var onAccC = parseCssColor(palette.onAccent);
+      var onAcc = (onAccC && onAccC.a >= 0.5 && accent === rawAccent)
+        ? rgbToHex(onAccC)
+        : (rgbLuminance(accent) > 0.45 ? '#14161c' : '#ffffff');
+      out['--_host-accent'] = rgbToHex(accent);
+      out['--_host-accent-hover'] = rgbToHex(hover);
+      out['--_host-on-accent'] = onAcc;
+      out['--_host-accent-soft'] = rgbaStr(accent, dark ? 0.16 : 0.10);
+      out['--_host-accent-border'] = rgbaStr(accent, dark ? 0.34 : 0.26);
+    }
+
+    var errC = parseCssColor(palette.err);
+    if (errC && errC.a >= 0.5) {
+      out['--_host-red'] = rgbToHex(errC);
+      out['--_host-red-soft'] = rgbaStr(errC, dark ? 0.14 : 0.09);
+      out['--_host-red-border'] = rgbaStr(errC, dark ? 0.34 : 0.28);
+    }
+
+    var font = typeof palette.font === 'string' ? palette.font.trim() : '';
+    if (font) out['--_host-font'] = font;
+
+    return out;
+  }
+
   // SVG Icons
   var ICO_SPARKLE = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/></svg>';
   var ICO_MATRIX = '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="5" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="12" cy="19" r="2"/><circle cx="19" cy="19" r="2"/></svg>';
@@ -655,31 +828,31 @@
 
   var SHADOW_CSS = [
     ':host {',
-    '  --_bg: var(--gtb-bg, #f5f4f0);',
-    '  --_surface: var(--gtb-surface, #ffffff);',
-    '  --_surface-hover: var(--gtb-surface-hover, #faf9f6);',
-    '  --_surface-muted: var(--gtb-surface-muted, #f2f1ec);',
-    '  --_border: var(--gtb-border, rgba(20, 22, 28, 0.09));',
-    '  --_border-strong: var(--gtb-border-strong, rgba(20, 22, 28, 0.16));',
-    '  --_text: var(--gtb-text, #14161c);',
-    '  --_text-secondary: var(--gtb-text-secondary, #5c6370);',
-    '  --_text-muted: var(--gtb-text-muted, #5f6673);',
-    '  --_accent: var(--gtb-accent, #5b46c4);',
-    '  --_accent-hover: var(--gtb-accent-hover, #4c38b0);',
-    '  --_on-accent: var(--gtb-on-accent, #ffffff);',
-    '  --_accent-soft: var(--gtb-accent-soft, rgba(91, 70, 196, 0.09));',
-    '  --_accent-border: var(--gtb-accent-border, rgba(91, 70, 196, 0.24));',
+    '  --_bg: var(--gtb-bg, var(--_host-bg, #f5f4f0));',
+    '  --_surface: var(--gtb-surface, var(--_host-surface, #ffffff));',
+    '  --_surface-hover: var(--gtb-surface-hover, var(--_host-surface-hover, #faf9f6));',
+    '  --_surface-muted: var(--gtb-surface-muted, var(--_host-surface-muted, #f2f1ec));',
+    '  --_border: var(--gtb-border, var(--_host-border, rgba(20, 22, 28, 0.09)));',
+    '  --_border-strong: var(--gtb-border-strong, var(--_host-border-strong, rgba(20, 22, 28, 0.16)));',
+    '  --_text: var(--gtb-text, var(--_host-text, #14161c));',
+    '  --_text-secondary: var(--gtb-text-secondary, var(--_host-text-secondary, #5c6370));',
+    '  --_text-muted: var(--gtb-text-muted, var(--_host-text-muted, #5f6673));',
+    '  --_accent: var(--gtb-accent, var(--_host-accent, #5b46c4));',
+    '  --_accent-hover: var(--gtb-accent-hover, var(--_host-accent-hover, #4c38b0));',
+    '  --_on-accent: var(--gtb-on-accent, var(--_host-on-accent, #ffffff));',
+    '  --_accent-soft: var(--gtb-accent-soft, var(--_host-accent-soft, rgba(91, 70, 196, 0.09)));',
+    '  --_accent-border: var(--gtb-accent-border, var(--_host-accent-border, rgba(91, 70, 196, 0.24)));',
     '  --_green: var(--gtb-green, #176b46);',
     '  --_green-soft: var(--gtb-green-soft, rgba(23, 107, 70, 0.11));',
     '  --_amber: var(--gtb-amber, #9a5506);',
     '  --_on-amber: var(--gtb-on-amber, #ffffff);',
     '  --_amber-soft: var(--gtb-amber-soft, #fef7eb);',
     '  --_amber-border: var(--gtb-amber-border, rgba(204, 134, 38, 0.34));',
-    '  --_red: var(--gtb-red, #c23b2b);',
-    '  --_red-soft: var(--gtb-red-soft, #fef2f2);',
-    '  --_red-border: var(--gtb-red-border, rgba(194, 59, 43, 0.28));',
+    '  --_red: var(--gtb-red, var(--_host-red, #c23b2b));',
+    '  --_red-soft: var(--gtb-red-soft, var(--_host-red-soft, #fef2f2));',
+    '  --_red-border: var(--gtb-red-border, var(--_host-red-border, rgba(194, 59, 43, 0.28)));',
     '  --_shadow: var(--gtb-shadow, 0 14px 36px rgba(20, 22, 28, 0.14), 0 2px 6px rgba(20, 22, 28, 0.06));',
-    '  --_font: var(--gtb-font-sans, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);',
+    '  --_font: var(--gtb-font-sans, var(--_host-font, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif));',
     '  --_mono: var(--gtb-font-mono, ui-monospace, "SFMono-Regular", Menlo, Monaco, monospace);',
     '  display: block;',
     '  font-family: var(--_font);',
@@ -689,71 +862,74 @@
     '}',
     ':host([data-gtb-theme="light"]) {',
     '  color-scheme: light;',
-    '  --_bg: var(--gtb-light-bg, var(--gtb-bg, #f5f4f0));',
-    '  --_surface: var(--gtb-light-surface, var(--gtb-surface, #ffffff));',
-    '  --_surface-hover: var(--gtb-light-surface-hover, var(--gtb-surface-hover, #faf9f6));',
-    '  --_surface-muted: var(--gtb-light-surface-muted, var(--gtb-surface-muted, #f2f1ec));',
-    '  --_border: var(--gtb-light-border, var(--gtb-border, rgba(20, 22, 28, 0.09)));',
-    '  --_border-strong: var(--gtb-light-border-strong, var(--gtb-border-strong, rgba(20, 22, 28, 0.16)));',
-    '  --_text: var(--gtb-light-text, var(--gtb-text, #14161c));',
-    '  --_text-secondary: var(--gtb-light-text-secondary, var(--gtb-text-secondary, #5c6370));',
-    '  --_text-muted: var(--gtb-light-text-muted, var(--gtb-text-muted, #5f6673));',
-    '  --_accent: var(--gtb-light-accent, var(--gtb-accent, #5b46c4));',
-    '  --_accent-hover: var(--gtb-light-accent-hover, var(--gtb-accent-hover, #4c38b0));',
-    '  --_on-accent: var(--gtb-light-on-accent, var(--gtb-on-accent, #ffffff));',
-    '  --_accent-soft: var(--gtb-light-accent-soft, var(--gtb-accent-soft, rgba(91, 70, 196, 0.09)));',
-    '  --_accent-border: var(--gtb-light-accent-border, var(--gtb-accent-border, rgba(91, 70, 196, 0.24)));',
+    '  --_bg: var(--gtb-light-bg, var(--gtb-bg, var(--_host-bg, #f5f4f0)));',
+    '  --_surface: var(--gtb-light-surface, var(--gtb-surface, var(--_host-surface, #ffffff)));',
+    '  --_surface-hover: var(--gtb-light-surface-hover, var(--gtb-surface-hover, var(--_host-surface-hover, #faf9f6)));',
+    '  --_surface-muted: var(--gtb-light-surface-muted, var(--gtb-surface-muted, var(--_host-surface-muted, #f2f1ec)));',
+    '  --_border: var(--gtb-light-border, var(--gtb-border, var(--_host-border, rgba(20, 22, 28, 0.09))));',
+    '  --_border-strong: var(--gtb-light-border-strong, var(--gtb-border-strong, var(--_host-border-strong, rgba(20, 22, 28, 0.16))));',
+    '  --_text: var(--gtb-light-text, var(--gtb-text, var(--_host-text, #14161c)));',
+    '  --_text-secondary: var(--gtb-light-text-secondary, var(--gtb-text-secondary, var(--_host-text-secondary, #5c6370)));',
+    '  --_text-muted: var(--gtb-light-text-muted, var(--gtb-text-muted, var(--_host-text-muted, #5f6673)));',
+    '  --_accent: var(--gtb-light-accent, var(--gtb-accent, var(--_host-accent, #5b46c4)));',
+    '  --_accent-hover: var(--gtb-light-accent-hover, var(--gtb-accent-hover, var(--_host-accent-hover, #4c38b0)));',
+    '  --_on-accent: var(--gtb-light-on-accent, var(--gtb-on-accent, var(--_host-on-accent, #ffffff)));',
+    '  --_accent-soft: var(--gtb-light-accent-soft, var(--gtb-accent-soft, var(--_host-accent-soft, rgba(91, 70, 196, 0.09))));',
+    '  --_accent-border: var(--gtb-light-accent-border, var(--gtb-accent-border, var(--_host-accent-border, rgba(91, 70, 196, 0.24))));',
     '  --_green: var(--gtb-light-green, var(--gtb-green, #176b46));',
     '  --_green-soft: var(--gtb-light-green-soft, var(--gtb-green-soft, rgba(23, 107, 70, 0.11)));',
     '  --_amber: var(--gtb-light-amber, var(--gtb-amber, #9a5506));',
     '  --_on-amber: var(--gtb-light-on-amber, var(--gtb-on-amber, #ffffff));',
     '  --_amber-soft: var(--gtb-light-amber-soft, var(--gtb-amber-soft, #fef7eb));',
     '  --_amber-border: var(--gtb-light-amber-border, var(--gtb-amber-border, rgba(204, 134, 38, 0.34)));',
-    '  --_red: var(--gtb-light-red, var(--gtb-red, #c23b2b));',
-    '  --_red-soft: var(--gtb-light-red-soft, var(--gtb-red-soft, #fef2f2));',
-    '  --_red-border: var(--gtb-light-red-border, var(--gtb-red-border, rgba(194, 59, 43, 0.28)));',
+    '  --_red: var(--gtb-light-red, var(--gtb-red, var(--_host-red, #c23b2b)));',
+    '  --_red-soft: var(--gtb-light-red-soft, var(--gtb-red-soft, var(--_host-red-soft, #fef2f2)));',
+    '  --_red-border: var(--gtb-light-red-border, var(--gtb-red-border, var(--_host-red-border, rgba(194, 59, 43, 0.28))));',
     '  --_shadow: var(--gtb-light-shadow, var(--gtb-shadow, 0 14px 36px rgba(20, 22, 28, 0.14), 0 2px 6px rgba(20, 22, 28, 0.06)));',
     '}',
     ':host([data-gtb-theme="dark"]) {',
     '  color-scheme: dark;',
-    '  --_bg: var(--gtb-dark-bg, var(--gtb-bg, #0f1116));',
-    '  --_surface: var(--gtb-dark-surface, var(--gtb-surface, #161922));',
-    '  --_surface-hover: var(--gtb-dark-surface-hover, var(--gtb-surface-hover, #1c202b));',
-    '  --_surface-muted: var(--gtb-dark-surface-muted, var(--gtb-surface-muted, #1e222e));',
-    '  --_border: var(--gtb-dark-border, var(--gtb-border, rgba(255, 255, 255, 0.09)));',
-    '  --_border-strong: var(--gtb-dark-border-strong, var(--gtb-border-strong, rgba(255, 255, 255, 0.16)));',
-    '  --_text: var(--gtb-dark-text, var(--gtb-text, #f0f2f7));',
-    '  --_text-secondary: var(--gtb-dark-text-secondary, var(--gtb-text-secondary, #a1a8b8));',
-    '  --_text-muted: var(--gtb-dark-text-muted, var(--gtb-text-muted, #929aab));',
-    '  --_accent: var(--gtb-dark-accent, var(--gtb-accent, #9582ff));',
-    '  --_accent-hover: var(--gtb-dark-accent-hover, var(--gtb-accent-hover, #a99aff));',
-    '  --_on-accent: var(--gtb-dark-on-accent, var(--gtb-on-accent, #0f1116));',
-    '  --_accent-soft: var(--gtb-dark-accent-soft, var(--gtb-accent-soft, rgba(149, 130, 255, 0.15)));',
-    '  --_accent-border: var(--gtb-dark-accent-border, var(--gtb-accent-border, rgba(149, 130, 255, 0.32)));',
+    '  --_bg: var(--gtb-dark-bg, var(--gtb-bg, var(--_host-bg, #0f1116)));',
+    '  --_surface: var(--gtb-dark-surface, var(--gtb-surface, var(--_host-surface, #161922)));',
+    '  --_surface-hover: var(--gtb-dark-surface-hover, var(--gtb-surface-hover, var(--_host-surface-hover, #1c202b)));',
+    '  --_surface-muted: var(--gtb-dark-surface-muted, var(--gtb-surface-muted, var(--_host-surface-muted, #1e222e)));',
+    '  --_border: var(--gtb-dark-border, var(--gtb-border, var(--_host-border, rgba(255, 255, 255, 0.09))));',
+    '  --_border-strong: var(--gtb-dark-border-strong, var(--gtb-border-strong, var(--_host-border-strong, rgba(255, 255, 255, 0.16))));',
+    '  --_text: var(--gtb-dark-text, var(--gtb-text, var(--_host-text, #f0f2f7)));',
+    '  --_text-secondary: var(--gtb-dark-text-secondary, var(--gtb-text-secondary, var(--_host-text-secondary, #a1a8b8)));',
+    '  --_text-muted: var(--gtb-dark-text-muted, var(--gtb-text-muted, var(--_host-text-muted, #929aab)));',
+    '  --_accent: var(--gtb-dark-accent, var(--gtb-accent, var(--_host-accent, #9582ff)));',
+    '  --_accent-hover: var(--gtb-dark-accent-hover, var(--gtb-accent-hover, var(--_host-accent-hover, #a99aff)));',
+    '  --_on-accent: var(--gtb-dark-on-accent, var(--gtb-on-accent, var(--_host-on-accent, #0f1116)));',
+    '  --_accent-soft: var(--gtb-dark-accent-soft, var(--gtb-accent-soft, var(--_host-accent-soft, rgba(149, 130, 255, 0.15))));',
+    '  --_accent-border: var(--gtb-dark-accent-border, var(--gtb-accent-border, var(--_host-accent-border, rgba(149, 130, 255, 0.32))));',
     '  --_green: var(--gtb-dark-green, var(--gtb-green, #3cd08c));',
     '  --_green-soft: var(--gtb-dark-green-soft, var(--gtb-green-soft, rgba(60, 208, 140, 0.13)));',
     '  --_amber: var(--gtb-dark-amber, var(--gtb-amber, #f5b352));',
     '  --_on-amber: var(--gtb-dark-on-amber, var(--gtb-on-amber, #14161c));',
     '  --_amber-soft: var(--gtb-dark-amber-soft, var(--gtb-amber-soft, rgba(245, 179, 82, 0.12)));',
     '  --_amber-border: var(--gtb-dark-amber-border, var(--gtb-amber-border, rgba(245, 179, 82, 0.32)));',
-    '  --_red: var(--gtb-dark-red, var(--gtb-red, #f87171));',
-    '  --_red-soft: var(--gtb-dark-red-soft, var(--gtb-red-soft, rgba(248, 113, 113, 0.14)));',
-    '  --_red-border: var(--gtb-dark-red-border, var(--gtb-red-border, rgba(248, 113, 113, 0.34)));',
+    '  --_red: var(--gtb-dark-red, var(--gtb-red, var(--_host-red, #f87171)));',
+    '  --_red-soft: var(--gtb-dark-red-soft, var(--gtb-red-soft, var(--_host-red-soft, rgba(248, 113, 113, 0.14))));',
+    '  --_red-border: var(--gtb-dark-red-border, var(--gtb-red-border, var(--_host-red-border, rgba(248, 113, 113, 0.34))));',
     '  --_shadow: var(--gtb-dark-shadow, var(--gtb-shadow, 0 18px 44px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35)));',
     '}',
     ':host([mode="controls"]) { display: inline-flex; width: auto; }',
     '*, *::before, *::after { box-sizing: border-box; }',
 
-    /* Bar shell */
+    /* Bar shell: sleek slim strip that blends cleanly above in-ship app chrome */
     '.gtb-bar {',
     '  display: grid;',
-    '  grid-template-columns: minmax(0, 1fr) minmax(0, 440px) auto;',
+    '  grid-template-columns: minmax(0, 1fr) auto;',
     '  align-items: center;',
-    '  gap: 14px;',
-    '  min-height: var(--gtb-height, 58px);',
-    '  padding: 10px 20px;',
+    '  gap: 10px;',
+    '  min-height: var(--gtb-height, 40px);',
+    '  padding: 4px 12px;',
     '  background: var(--_bg);',
     '  border-bottom: 1px solid var(--_border);',
+    '}',
+    '.gtb-bar.has-center {',
+    '  grid-template-columns: minmax(0, 1fr) minmax(0, 440px) auto;',
     '}',
     ':host([mode="controls"]) .gtb-bar {',
     '  display: inline-flex;',
@@ -766,26 +942,27 @@
     '}',
     ':host([mode="controls"]) .gtb-left,',
     ':host([mode="controls"]) .gtb-center { display: none; }',
-    '.gtb-left { display: flex; align-items: center; gap: 10px; min-width: 0; }',
-    '.gtb-center { display: flex; align-items: center; min-width: 0; width: 100%; }',
-    '.gtb-right { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-shrink: 0; }',
+    '.gtb-left { display: flex; align-items: center; gap: 8px; min-width: 0; }',
+    '.gtb-center { display: none; align-items: center; min-width: 0; width: 100%; }',
+    '.gtb-bar.has-center .gtb-center { display: flex; }',
+    '.gtb-right { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-shrink: 0; }',
 
     /* Default left brand for external apps (Lattice, Calendar, etc.) */
     '.gtb-brand {',
-    '  display: inline-flex; align-items: center; gap: 9px;',
+    '  display: inline-flex; align-items: center; gap: 7px;',
     '  text-decoration: none; color: var(--_text); min-width: 0;',
-    '  padding: 3px 6px 3px 3px; border-radius: 10px;',
+    '  padding: 2px 6px 2px 2px; border-radius: 7px;',
     '  transition: background 0.12s ease;',
     '}',
-    '.gtb-brand:hover { background: var(--_surface-muted); }',
+    '.gtb-brand:hover { background: var(--_surface-hover); }',
     '.gtb-brand-ico {',
-    '  width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0;',
-    '  background: var(--_surface); border: 1px solid var(--_border);',
+    '  width: 22px; height: 22px; border-radius: 6px; flex-shrink: 0;',
+    '  background: transparent;',
     '  display: inline-flex; align-items: center; justify-content: center; overflow: hidden;',
     '}',
-    '.gtb-brand-ico img { width: 20px; height: 20px; display: block; object-fit: contain; }',
-    '.gtb-brand-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }',
-    '.gtb-app-name { font-size: 14px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+    '.gtb-brand-ico img { width: 100%; height: 100%; display: block; object-fit: cover; }',
+    '.gtb-brand-text { display: flex; align-items: baseline; gap: 7px; min-width: 0; line-height: 1.2; }',
+    '.gtb-app-name { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
     '.gtb-ship-sub { font-family: var(--_mono); font-size: 11px; color: var(--_text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
 
     /* Trinity cluster: persistent 3-part upper-right controls */
@@ -830,6 +1007,21 @@
     '}',
     '.gtb-pip.show { display: block; }',
     '.gtb-pip.warn { background: var(--_amber); }',
+
+    /* Bar mode compact controls (unobtrusive flat chrome in Lattice & other apps) */
+    ':host(:not([mode="controls"])) .gtb-trinity { gap: 4px; }',
+    ':host(:not([mode="controls"])) .gtb-btn { height: 28px; font-size: 12px; gap: 5px; }',
+    ':host(:not([mode="controls"])) .gtb-btn svg { width: 14px; height: 14px; }',
+    ':host(:not([mode="controls"])) .gtb-ai-btn { padding: 0 10px 0 8px; }',
+    ':host(:not([mode="controls"])) .gtb-matrix-btn {',
+    '  width: 28px; height: 28px; border-radius: 7px;',
+    '  background: transparent; border-color: transparent;',
+    '}',
+    ':host(:not([mode="controls"])) .gtb-matrix-btn svg { width: 16px; height: 16px; }',
+    ':host(:not([mode="controls"])) .gtb-matrix-btn:hover { background: var(--_surface-hover); border-color: var(--_border); }',
+    ':host(:not([mode="controls"])) .gtb-profile-btn { width: 28px; height: 28px; border-width: 1px; }',
+    ':host(:not([mode="controls"])) .gtb-avatar-wrap { font-size: 11.5px; }',
+    ':host(:not([mode="controls"])) .gtb-pip { width: 8px; height: 8px; top: -1px; right: -1px; }',
 
     /* Floating Popovers (fixed to avoid host overflow clipping) */
     '.gtb-pop {',
@@ -1083,28 +1275,45 @@
     '.gtb-ai-meta a { color: var(--_accent); text-decoration: none; font-weight: 600; }',
 
     '@media (max-width: 900px) {',
-    '  .gtb-bar { grid-template-columns: minmax(0, 1fr) auto; gap: 10px 12px; padding: 10px 14px; }',
-    '  .gtb-center { grid-column: 1 / -1; order: 3; }',
+    '  :host(:not([mode="controls"])) .gtb-bar { padding: 4px 10px; }',
+    '  :host(:not([mode="controls"])) .gtb-bar.has-center { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 10px; }',
+    '  :host(:not([mode="controls"])) .gtb-bar.has-center .gtb-center { grid-column: 1 / -1; order: 3; }',
     '}',
     '@media (pointer: coarse) {',
-    '  .gtb-btn, .gtb-matrix-btn, .gtb-profile-btn { min-height: 40px; }',
-    '  .gtb-matrix-btn, .gtb-profile-btn { width: 40px; height: 40px; }',
+    '  :host([mode="controls"]) .gtb-btn, :host([mode="controls"]) .gtb-matrix-btn, :host([mode="controls"]) .gtb-profile-btn { min-height: 40px; }',
+    '  :host([mode="controls"]) .gtb-matrix-btn, :host([mode="controls"]) .gtb-profile-btn { width: 40px; height: 40px; }',
+    '  :host(:not([mode="controls"])) .gtb-btn { min-height: 32px; }',
+    '  :host(:not([mode="controls"])) .gtb-matrix-btn { width: 32px; height: 32px; }',
+    '  :host(:not([mode="controls"])) .gtb-profile-btn { width: 30px; height: 30px; min-height: 30px; }',
     '  .gtb-p-chip, .gtb-m-foot-btn, .gtb-theme-opt { min-height: 36px; }',
     '}',
     '@media (max-width: 640px) {',
+    '  :host(:not([mode="controls"])) .gtb-bar {',
+    '    min-height: var(--gtb-height-mobile, 38px);',
+    '    padding: 3px max(8px, env(safe-area-inset-right)) 3px max(8px, env(safe-area-inset-left));',
+    '    gap: 8px;',
+    '  }',
+    '  .gtb-brand { gap: 6px; padding: 2px 4px 2px 2px; }',
+    '  .gtb-brand-ico { width: 20px; height: 20px; border-radius: 5px; }',
+    '  .gtb-app-name { font-size: 13px; }',
+    '  .gtb-ship-sub { display: none; }',
     '  .gtb-ai-label { display: none; }',
     '  .gtb-ai-btn { width: 36px; padding: 0; }',
     '  .gtb-ai-dot { position: absolute; top: 5px; right: 5px; }',
+    '  :host(:not([mode="controls"])) .gtb-ai-btn { width: 32px; height: 32px; padding: 0; }',
+    '  :host(:not([mode="controls"])) .gtb-ai-dot { top: 4px; right: 4px; width: 5px; height: 5px; }',
+    '  :host(:not([mode="controls"])) .gtb-matrix-btn { width: 32px; height: 32px; }',
+    '  :host(:not([mode="controls"])) .gtb-profile-btn { width: 30px; height: 30px; }',
     '}',
     '@media (pointer: coarse) and (max-width: 640px) {',
-    '  .gtb-ai-btn { width: 40px; height: 40px; }',
+    '  :host([mode="controls"]) .gtb-ai-btn { width: 40px; height: 40px; }',
     '}'
   ].join('\n');
 
   function buildTemplateHtml() {
     return (
       '<style>' + SHADOW_CSS + '</style>' +
-      '<div class="gtb-bar" part="bar">' +
+      '<div id="gtb-bar" class="gtb-bar" part="bar">' +
         '<div class="gtb-left" part="left">' +
           '<slot name="left">' +
             '<a id="gtb-brand-link" class="gtb-brand" href="/apps/grubbery" title="Home">' +
@@ -1116,7 +1325,7 @@
             '</a>' +
           '</slot>' +
         '</div>' +
-        '<div class="gtb-center" part="center"><slot name="center"></slot></div>' +
+        '<div class="gtb-center" part="center"><slot id="gtb-center-slot" name="center"></slot></div>' +
         '<div class="gtb-right" part="right">' +
           '<slot name="right-before"></slot>' +
           '<div class="gtb-trinity" part="trinity" role="group" aria-label="Ship navigation">' +
@@ -1259,7 +1468,7 @@
 
     class GrubberyTopbar extends global.HTMLElement {
       static get observedAttributes() {
-        return ['app', 'app-icon', 'home-href', 'active-href', 'mode', 'theme'];
+        return ['app', 'app-icon', 'home-href', 'active-href', 'mode', 'theme', 'no-host-theme'];
       }
 
       constructor() {
@@ -1296,6 +1505,11 @@
         this._timers = [];
         this._themeObs = null;
         this._copyTimer = null;
+        this._hostThemeSig = '';
+        this._themeMq = null;
+        this._onMqChange = null;
+        this._onLatTheme = null;
+        this._onCenterSlot = null;
 
         this.attachShadow({ mode: 'open', delegatesFocus: true });
         var template = getTemplate();
@@ -1309,10 +1523,16 @@
 
       connectedCallback() {
         this._syncAttrs();
+        this._syncSlots();
         this._syncThemeFromDoc();
         this._renderAll();
 
         var doc = global.document;
+        var centerSlot = this.$('gtb-center-slot');
+        if (centerSlot && centerSlot.addEventListener) {
+          this._onCenterSlot = () => this._syncSlots();
+          centerSlot.addEventListener('slotchange', this._onCenterSlot);
+        }
         this._onDocPointerDown = (e) => {
           if (!this._openPanel || this._openPanel === 'ai') return;
           var path = typeof e.composedPath === 'function' ? e.composedPath() : null;
@@ -1376,16 +1596,28 @@
           doc.addEventListener('scroll', this._onWinResize, true);
           doc.addEventListener('visibilitychange', this._onVisibility);
         }
+        this._onLatTheme = () => this._syncHostTheme();
         if (global.addEventListener) {
           global.addEventListener('resize', this._onWinResize);
           global.addEventListener('grubbery-theme-sync', this._onThemeSync);
+          global.addEventListener('lattheme', this._onLatTheme);
         }
         if (global.visualViewport && global.visualViewport.addEventListener) {
           global.visualViewport.addEventListener('resize', this._onWinResize);
         }
+        if (typeof global.matchMedia === 'function') {
+          try {
+            var mq = global.matchMedia('(prefers-color-scheme: dark)');
+            if (mq && mq.addEventListener) {
+              this._themeMq = mq;
+              this._onMqChange = () => this._syncHostTheme();
+              mq.addEventListener('change', this._onMqChange);
+            }
+          } catch (e) {}
+        }
         if (typeof global.MutationObserver === 'function' && doc && doc.documentElement) {
           this._themeObs = new global.MutationObserver(() => this._syncThemeFromDoc());
-          this._themeObs.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+          this._themeObs.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style', 'class'] });
         }
 
         if (!this.hasAttribute('no-auto-fetch')) {
@@ -1395,6 +1627,11 @@
 
       disconnectedCallback() {
         var doc = global.document;
+        var centerSlot = this.$('gtb-center-slot');
+        if (centerSlot && centerSlot.removeEventListener && this._onCenterSlot) {
+          centerSlot.removeEventListener('slotchange', this._onCenterSlot);
+        }
+        this._onCenterSlot = null;
         if (doc && doc.removeEventListener) {
           doc.removeEventListener('pointerdown', this._onDocPointerDown);
           doc.removeEventListener('keydown', this._onDocKeyDown);
@@ -1404,7 +1641,14 @@
         if (global.removeEventListener) {
           global.removeEventListener('resize', this._onWinResize);
           global.removeEventListener('grubbery-theme-sync', this._onThemeSync);
+          if (this._onLatTheme) global.removeEventListener('lattheme', this._onLatTheme);
         }
+        this._onLatTheme = null;
+        if (this._themeMq && this._onMqChange && this._themeMq.removeEventListener) {
+          try { this._themeMq.removeEventListener('change', this._onMqChange); } catch (e) {}
+        }
+        this._themeMq = null;
+        this._onMqChange = null;
         if (global.visualViewport && global.visualViewport.removeEventListener) {
           global.visualViewport.removeEventListener('resize', this._onWinResize);
         }
@@ -1442,9 +1686,111 @@
       }
 
       attributeChangedCallback(name) {
-        if (name === 'theme') this._syncThemeFromDoc();
+        if (name === 'theme' || name === 'mode' || name === 'no-host-theme') this._syncThemeFromDoc();
         this._syncAttrs();
         if (name === 'active-href') this._renderMatrix();
+      }
+
+      _syncSlots() {
+        var bar = this.$('gtb-bar');
+        var slot = this.$('gtb-center-slot');
+        if (!bar) return;
+        var hasCenter = false;
+        if (slot && typeof slot.assignedNodes === 'function') {
+          var nodes = slot.assignedNodes({ flatten: true }) || [];
+          for (var i = 0; i < nodes.length; i++) {
+            var n = nodes[i];
+            if (!n) continue;
+            if (n.nodeType === 1) { hasCenter = true; break; }
+            if (n.nodeType === 3 && String(n.textContent || '').trim()) { hasCenter = true; break; }
+          }
+        }
+        bar.classList.toggle('has-center', hasCenter);
+      }
+
+      _setHostProp(k, v) {
+        if (!this.style) return;
+        if (typeof this.style.setProperty === 'function') {
+          if (v) this.style.setProperty(k, v);
+          else if (typeof this.style.removeProperty === 'function') this.style.removeProperty(k);
+        } else {
+          if (v) this.style[k] = v;
+          else delete this.style[k];
+        }
+      }
+
+      _clearHostTheme() {
+        if (!this._hostThemeSig) return;
+        for (var i = 0; i < HOST_THEME_KEYS.length; i++) {
+          this._setHostProp(HOST_THEME_KEYS[i], '');
+        }
+        this._hostThemeSig = '';
+      }
+
+      _syncHostTheme() {
+        if (this.getAttribute('mode') === 'controls' || this.hasAttribute('no-host-theme')) {
+          this._clearHostTheme();
+          return;
+        }
+        var doc = global.document;
+        var rootEl = doc && doc.documentElement;
+        if (!rootEl || typeof global.getComputedStyle !== 'function') {
+          this._clearHostTheme();
+          return;
+        }
+        var cs;
+        try { cs = global.getComputedStyle(rootEl); } catch (e) { cs = null; }
+        if (!cs || typeof cs.getPropertyValue !== 'function') {
+          this._clearHostTheme();
+          return;
+        }
+        var getVar = function(name) {
+          try { return String(cs.getPropertyValue(name) || '').trim(); } catch (e) { return ''; }
+        };
+        var bg = getVar('--bg');
+        var text = getVar('--text');
+        var font = getVar('--font');
+        var bodyCs = null;
+        if ((!bg || !text || !font) && doc.body) {
+          try { bodyCs = global.getComputedStyle(doc.body); } catch (e) { bodyCs = null; }
+        }
+        if (!bg && bodyCs && bodyCs.backgroundColor) {
+          var bbg = parseCssColor(bodyCs.backgroundColor);
+          if (bbg && bbg.a >= 0.5) bg = String(bodyCs.backgroundColor).trim();
+        }
+        if (!bg && cs.backgroundColor) {
+          var rbg = parseCssColor(cs.backgroundColor);
+          if (rbg && rbg.a >= 0.5) bg = String(cs.backgroundColor).trim();
+        }
+        if (!text && bodyCs && bodyCs.color) text = String(bodyCs.color).trim();
+        if (!font && bodyCs && bodyCs.fontFamily) font = String(bodyCs.fontFamily).trim();
+
+        var palette = {
+          bg: bg,
+          text: text,
+          muted: getVar('--muted') || getVar('--text-muted'),
+          border: getVar('--border-strong') || getVar('--border'),
+          borderSoft: getVar('--border-soft') || getVar('--border'),
+          accent: getVar('--accent'),
+          green: getVar('--green'),
+          accentHover: getVar('--accent-deep') || getVar('--accent-hover') || getVar('--green-deep'),
+          onAccent: getVar('--on-accent'),
+          err: getVar('--err') || getVar('--error') || getVar('--red'),
+          font: font
+        };
+        var dark = this.getAttribute('data-gtb-theme') === 'dark';
+        var tokens = deriveHostThemeTokens(palette, dark);
+        if (!tokens) {
+          this._clearHostTheme();
+          return;
+        }
+        var sig = JSON.stringify(tokens);
+        if (sig === this._hostThemeSig) return;
+        for (var i = 0; i < HOST_THEME_KEYS.length; i++) {
+          var key = HOST_THEME_KEYS[i];
+          this._setHostProp(key, tokens[key] || '');
+        }
+        this._hostThemeSig = sig;
       }
 
       $(id) {
@@ -1522,6 +1868,7 @@
           dBtn.classList.toggle('active', dark);
           dBtn.setAttribute('aria-pressed', dark ? 'true' : 'false');
         }
+        this._syncHostTheme();
       }
 
       setTheme(theme, persist) {
@@ -1529,6 +1876,7 @@
         var next = applyDocumentTheme(theme, persist !== false, syncDoc);
         this._applyShadowTheme(next);
         this._emit('trinity-theme-change', { theme: next }, false);
+        this._syncHostTheme();
         return next;
       }
 
@@ -2661,6 +3009,9 @@
     resolveDailyActions: resolveDailyActions,
     getStoredTheme: getStoredTheme,
     applyDocumentTheme: applyDocumentTheme,
+    parseCssColor: parseCssColor,
+    rgbLuminance: rgbLuminance,
+    deriveHostThemeTokens: deriveHostThemeTokens,
     GrubberyTopbar: classes ? classes.GrubberyTopbar : null,
     GrubberyTrinity: classes ? classes.GrubberyTrinity : null
   };

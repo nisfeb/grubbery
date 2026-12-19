@@ -927,3 +927,137 @@ test('Trinity auto-fetch refresh deduplicates pending permission notes with grub
   assert.equal(bar._state.unreadInbox, 1, 'duplicate permission note must be deduped against live pending ask');
   bar.disconnectedCallback();
 });
+
+test('trinity-bar.css preserves Shadow DOM dark mode and compact mobile sizing, and <grubbery-topbar> adopts host themes', () => {
+  // trinity-bar.css must not set --gtb-bg/--gtb-text/--gtb-font-sans on :root,
+  // which would override :host([data-gtb-theme="dark"]) in apps using no-document-theme (e.g. Lattice).
+  assert.doesNotMatch(trinityCss, /--gtb-bg\s*:/, 'trinity-bar.css must not set --gtb-bg on :root');
+  assert.doesNotMatch(trinityCss, /--gtb-surface\s*:/, 'trinity-bar.css must not set --gtb-surface on :root');
+  assert.doesNotMatch(trinityCss, /--gtb-text\s*:/, 'trinity-bar.css must not set --gtb-text on :root');
+  assert.doesNotMatch(trinityCss, /--gtb-font-sans\s*:/, 'trinity-bar.css must not set --gtb-font-sans on :root');
+  assert.match(trinityCss, /--gtb-height:\s*40px;/);
+  assert.match(trinityCss, /--gtb-height-mobile:\s*38px;/);
+
+  // Empty center slot does not create a phantom second grid row, and mobile hides ship subtitle
+  assert.match(trinityJs, /\.gtb-center\s*\{\s*display:\s*none;/);
+  assert.match(trinityJs, /\.gtb-bar\.has-center\s+\.gtb-center\s*\{\s*display:\s*flex;/);
+  assert.match(trinityJs, /@media \(max-width: 640px\)[\s\S]*?\.gtb-ship-sub\s*\{\s*display:\s*none;\s*\}/);
+
+  const env = makeWebComponentEnv();
+  const api = env.sandbox.grubberyTrinity;
+
+  // Lattice default light theme adoption (uses --green when --accent is unset)
+  const latLight = api.deriveHostThemeTokens({
+    bg: '#fafafa',
+    text: '#1a1a1a',
+    muted: '#8a8a8a',
+    border: '#8886',
+    borderSoft: '#8883',
+    accent: '',
+    green: '#4a7c59',
+    accentHover: '#3a6347',
+    font: 'system-ui, sans-serif'
+  }, false);
+  assert.ok(latLight);
+  assert.equal(latLight['--_host-bg'], '#fafafa');
+  assert.equal(latLight['--_host-text'], '#1a1a1a');
+  assert.equal(latLight['--_host-accent'], '#4a7c59');
+  assert.equal(latLight['--_host-accent-hover'], '#3a6347');
+  assert.equal(latLight['--_host-font'], 'system-ui, sans-serif');
+
+  // Lattice default dark theme lifts dim --green for legible dark-mode contrast
+  const latDark = api.deriveHostThemeTokens({
+    bg: '#1a1a1a',
+    text: '#e6e6e6',
+    muted: '#8a8a8a',
+    border: '#8886',
+    borderSoft: '#8883',
+    green: '#4a7c59'
+  }, true);
+  assert.ok(latDark);
+  assert.equal(latDark['--_host-bg'], '#1a1a1a');
+  assert.equal(latDark['--_host-text'], '#e6e6e6');
+  assert.notEqual(latDark['--_host-surface'], '#1a1a1a', 'dark popover surface is lifted above bar bg');
+  assert.ok(
+    api.rgbLuminance(api.parseCssColor(latDark['--_host-accent'])) > api.rgbLuminance(api.parseCssColor('#4a7c59')),
+    'dim accent is lifted on dark backgrounds for readability'
+  );
+
+  // Custom dark Talon theme (e.g. Nord) adopts exact palette and custom font
+  const nord = api.deriveHostThemeTokens({
+    bg: '#2e3440',
+    text: '#eceff4',
+    muted: '#a3be8c',
+    accent: '#88c0d0',
+    onAccent: '#1c1917',
+    font: '"JetBrains Mono", monospace'
+  }, true);
+  assert.ok(nord);
+  assert.equal(nord['--_host-bg'], '#2e3440');
+  assert.equal(nord['--_host-accent'], '#88c0d0');
+  assert.equal(nord['--_host-on-accent'], '#1c1917');
+  assert.equal(nord['--_host-font'], '"JetBrains Mono", monospace');
+
+  // Mismatched polarity returns null so light host never poisons dark bar or vice versa
+  assert.equal(api.deriveHostThemeTokens({ bg: '#fafafa', text: '#1a1a1a' }, true), null);
+  assert.equal(api.deriveHostThemeTokens({ bg: '#1a1a1a', text: '#e6e6e6' }, false), null);
+
+  // Live host-theme sync on <grubbery-topbar> via getComputedStyle + lattheme + center slot detection
+  let hostVars = {
+    '--bg': '#1a1a1a',
+    '--text': '#e6e6e6',
+    '--muted': '#8a8a8a',
+    '--green': '#4a7c59',
+    '--font': 'system-ui, sans-serif'
+  };
+  env.sandbox.getComputedStyle = (el) => ({
+    getPropertyValue: (k) => (el === env.docEl ? (hostVars[k] || '') : ''),
+    backgroundColor: '',
+    color: '',
+    fontFamily: ''
+  });
+
+  const bar = env.document.createElement('grubbery-topbar');
+  bar.setAttribute('app', 'Lattice');
+  bar.setAttribute('theme', 'dark');
+  bar.setAttribute('no-document-theme', '');
+  bar.setAttribute('no-auto-fetch', '');
+  bar.connectedCallback();
+
+  assert.equal(bar.style['--_host-bg'], '#1a1a1a');
+  assert.equal(bar.style['--_host-text'], '#e6e6e6');
+  assert.equal(bar.style['--_host-font'], 'system-ui, sans-serif');
+  assert.equal(bar.$('gtb-bar').classList.contains('has-center'), false, 'empty center slot stays collapsed');
+
+  // Assigning content to center slot toggles .has-center
+  const centerSlot = bar.$('gtb-center-slot');
+  centerSlot.assignedNodes = () => [{ nodeType: 1 }];
+  bar._syncSlots();
+  assert.equal(bar.$('gtb-bar').classList.contains('has-center'), true);
+
+  // Switching custom theme and dispatching lattheme updates --_host-* live
+  hostVars = {
+    '--bg': '#2e3440',
+    '--text': '#eceff4',
+    '--accent': '#88c0d0',
+    '--font': '"Atkinson Hyperlegible", sans-serif'
+  };
+  for (const fn of env.winListeners.lattheme || []) fn();
+  assert.equal(bar.style['--_host-bg'], '#2e3440');
+  assert.equal(bar.style['--_host-accent'], '#88c0d0');
+  assert.equal(bar.style['--_host-font'], '"Atkinson Hyperlegible", sans-serif');
+
+  // Opting out via no-host-theme clears adopted tokens
+  bar.setAttribute('no-host-theme', '');
+  assert.equal(bar.style['--_host-bg'], undefined);
+
+  // <grubbery-trinity> (mode="controls") does not adopt host bar tokens
+  const tri = env.document.createElement('grubbery-trinity');
+  tri.setAttribute('theme', 'dark');
+  tri.setAttribute('no-auto-fetch', '');
+  tri.connectedCallback();
+  assert.equal(tri.style['--_host-bg'], undefined);
+
+  bar.disconnectedCallback();
+  tri.disconnectedCallback();
+});
