@@ -11,18 +11,10 @@
 <body>
   <div id="app">
     <header id="header">
-      <div class="cmd-bar" id="cmd-bar">
-        <svg class="cmd-icon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-        <input id="cmd-input" type="text" placeholder="Search apps or ask AI…" autocomplete="off" spellcheck="false" maxlength="2000" role="combobox" aria-autocomplete="list" aria-controls="cmd-results" aria-expanded="false" aria-label="Search apps or ask AI">
-        <button id="cmd-ask" class="cmd-ask" type="button" onclick="askFromCmdBar()" style="display:none" title="Ask AI (Shift+Enter)">Ask</button>
-        <button id="cmd-clear" class="cmd-clear" type="button" onclick="clearCmdSearch()" style="display:none" aria-label="Clear filter">&times;</button>
-        <span class="kbd" aria-hidden="true">&#8984;K</span>
-        <div id="cmd-results" class="cmd-results" role="listbox" aria-label="Search results" style="display:none"></div>
-      </div>
+      <button id="call-btn" class="icon-pill sq call-icon-btn" type="button" onclick="openQuickDialer()" aria-label="Call" title="Call">
+        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+      </button>
       <div class="top-actions">
-        <button id="call-btn" class="icon-pill sq call-icon-btn" type="button" onclick="openQuickDialer()" aria-label="Call" title="Call">
-          <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
-        </button>
         <grubbery-trinity id="trinity-bar" active-href="/apps/grubbery" allow-manage no-auto-fetch>
           <span class="trinity-fallback">
             <a href="/grubbery/inbox" class="hdr-btn">Inbox</a>
@@ -271,6 +263,20 @@
       </div>
     </div>
     <main id="home-main">
+      <section id="home-hero" class="home-hero" aria-label="Search and AI">
+        <div id="home-greeting" class="home-greeting">
+          <div id="home-date" class="home-date"></div>
+          <h1 id="home-greeting-text" class="home-greeting-text"></h1>
+        </div>
+        <div class="cmd-bar" id="cmd-bar">
+          <svg class="cmd-icon" xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+          <input id="cmd-input" type="text" placeholder="Search apps or ask AI…" autocomplete="off" spellcheck="false" maxlength="2000" role="combobox" aria-autocomplete="list" aria-controls="cmd-results" aria-expanded="false" aria-label="Search apps or ask AI">
+          <button id="cmd-clear" class="cmd-clear" type="button" onclick="clearCmdSearch()" style="display:none" aria-label="Clear filter">&times;</button>
+          <button id="cmd-ask" class="cmd-ask" type="button" onclick="askFromCmdBar()" style="display:none" title="Ask AI (Shift+Enter)">Ask</button>
+          <span class="kbd" aria-hidden="true">&#8984;K</span>
+          <div id="cmd-results" class="cmd-results" role="listbox" aria-label="Search results" style="display:none"></div>
+        </div>
+      </section>
       <section id="pinned-section" class="pinned-section" aria-label="Pinned apps">
         <div id="tiles" class="pinned-grid">
           <div id="loading-tile">
@@ -278,8 +284,7 @@
           </div>
         </div>
         <div id="pinned-empty" class="pinned-empty" style="display:none">
-          <span>No pinned apps yet. Open the app drawer to pin favorites.</span>
-          <button id="pinned-add-btn" class="hdr-btn" type="button" onclick="openAppDrawer()">Pin apps</button>
+          <button id="pinned-add-btn" class="pinned-empty-btn" type="button" onclick="openAppDrawer()" aria-label="Pin favorite apps to Home"><span aria-hidden="true">+</span> Pin apps</button>
         </div>
       </section>
       <section id="bento-section" class="is-hidden" aria-label="Today on your ship">

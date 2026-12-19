@@ -226,8 +226,7 @@ test('Full-page Ask Jake markup, CSS, system prompt, and SSE backend routes repl
   assert.match(homeHtml, /id="pref-assistant-name"/);
   assert.match(styleCss, /#app\.is-ask-open\s+#home-main\s*\{\s*display:\s*none;/);
   assert.match(styleCss, /\.ask-thread\s*\{[^}]*max-width:/);
-  assert.match(styleCss, /\.ask-usage-dock\s*\{[^}]*position:\s*absolute;/);
-  assert.match(styleCss, /@media\s*\(max-width:\s*1500px\)\s*\{[^}]*\.ask-usage-dock\s*\{[^}]*position:\s*static;/);
+  assert.match(styleCss, /\.ask-usage-dock\s*\{[^}]*position:\s*static;/);
   assert.match(styleCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
 
   // Backend exposes SSE streaming endpoint, /apps/grubbery SPA fallback (serves /ask), CSRF checks, and %finished tail flush

@@ -1586,18 +1586,35 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     });
     return list.slice(0, CMD_RESULT_LIMIT);
   }
+  function positionCmdResults() {
+    var box = document.getElementById('cmd-results');
+    var bar = document.getElementById('cmd-bar');
+    if (!box || box.style.display === 'none' || !bar || !bar.getBoundingClientRect) return;
+    var rect = bar.getBoundingClientRect();
+    var vh = (typeof window !== 'undefined' && window.visualViewport && window.visualViewport.height) ||
+      (typeof window !== 'undefined' && window.innerHeight) || 0;
+    if (!vh || !rect || !rect.bottom) return;
+    var avail = Math.floor(vh - rect.bottom - 16);
+    box.style.maxHeight = Math.max(140, Math.min(360, avail)) + 'px';
+  }
   function syncCmdResultsActive(scroll) {
     var box = document.getElementById('cmd-results');
     var inp = document.getElementById('cmd-input');
     cmdActiveKey = cmdItemKey(cmdResultItems[cmdActiveIdx]);
     if (!box) return;
     var opts = box.querySelectorAll('[data-cmd-idx]');
+    var listEl = box.querySelector ? box.querySelector('.cmd-res-list') : null;
     for (var i = 0; i < opts.length; i++) {
       var on = Number(opts[i].dataset.cmdIdx) === cmdActiveIdx;
       opts[i].classList.toggle('is-active', on);
       opts[i].setAttribute('aria-selected', on ? 'true' : 'false');
-      if (on && scroll && opts[i].scrollIntoView) {
-        opts[i].scrollIntoView({ block: 'nearest' });
+      if (on && scroll && listEl && opts[i].parentNode === listEl && typeof opts[i].offsetTop === 'number') {
+        var top = opts[i].offsetTop;
+        var bottom = top + (opts[i].offsetHeight || 44);
+        if (top < listEl.scrollTop) listEl.scrollTop = top;
+        else if (bottom > listEl.scrollTop + listEl.clientHeight) {
+          listEl.scrollTop = Math.max(0, bottom - listEl.clientHeight);
+        }
       }
     }
     if (inp) {
@@ -1687,6 +1704,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     box.innerHTML = '';
     box.style.display = '';
     if (inp) inp.setAttribute('aria-expanded', 'true');
+    positionCmdResults();
 
     if (!items.length) {
       var empty = document.createElement('div');
@@ -4758,6 +4776,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var items = [
       { action: 'details', label: 'View details' }
     ];
+    if (!t.hidden) {
+      items.push({ action: 'pin', label: isTilePinned(t.name) ? 'Unpin from Home' : 'Pin to Home' });
+    }
     if (isPinnedLink(t)) {
       items.push({ action: 'edit', label: 'Edit' });
     }
@@ -4800,6 +4821,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     closeTileMenu(false);
     if (!t) return;
     if (action === 'details') viewTile(tileEl, name);
+    else if (action === 'pin') togglePinTile(name);
     else if (action === 'edit') editTile(name);
     else if (action === 'move') moveTileKind(t);
     else if (action === 'hide') toggleHideTile(t);
@@ -6879,11 +6901,26 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       renderCmdResults();
     });
     inp.addEventListener('focus', function() {
+      var vw = (typeof window !== 'undefined' && window.innerWidth) || 0;
+      if (vw && vw <= 640) {
+        var hero = document.getElementById('home-hero');
+        if (hero && typeof hero.scrollIntoView === 'function') {
+          try { hero.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (e) {}
+        }
+      }
       if (cmdQuery && cmdDropdownDismissed) {
         cmdDropdownDismissed = false;
         renderCmdResults();
+      } else {
+        positionCmdResults();
       }
     });
+    if (typeof window !== 'undefined' && window.addEventListener) {
+      window.addEventListener('resize', positionCmdResults);
+      if (window.visualViewport && window.visualViewport.addEventListener) {
+        window.visualViewport.addEventListener('resize', positionCmdResults);
+      }
+    }
     inp.addEventListener('keydown', function(e) {
       if (e.isComposing || e.keyCode === 229 || helperModalOpen()) return;
       if (e.key === 'Escape') {
@@ -7979,3 +8016,43 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
   wireTablistKeys('add-tabs', '.dtab');
   wireTablistKeys('sub-tabs', '.stab');
+
+  function formatHomeGreeting(now) {
+    var d = now instanceof Date ? now : new Date();
+    var h = d.getHours();
+    var greeting = h < 12 ? 'Good morning' : (h < 17 ? 'Good afternoon' : 'Good evening');
+    var days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    var dateStr = days[d.getDay()] + ', ' + months[d.getMonth()] + ' ' + d.getDate();
+    return { date: dateStr, greeting: greeting };
+  }
+  function updateHomeGreeting(now) {
+    var info = formatHomeGreeting(now);
+    var dateEl = document.getElementById('home-date');
+    var greetEl = document.getElementById('home-greeting-text');
+    if (dateEl) dateEl.textContent = info.date;
+    if (greetEl) greetEl.textContent = info.greeting;
+  }
+  var greetingTimer = null;
+  function scheduleNextGreetingRefresh(now) {
+    if (greetingTimer) { clearTimeout(greetingTimer); greetingTimer = null; }
+    if (typeof setTimeout !== 'function') return;
+    var d = now instanceof Date ? now : new Date();
+    var h = d.getHours();
+    var next = new Date(d.getFullYear(), d.getMonth(), d.getDate(), h < 12 ? 12 : (h < 17 ? 17 : 24), 0, 1, 0);
+    var ms = Math.max(1000, next.getTime() - d.getTime());
+    greetingTimer = setTimeout(function() {
+      updateHomeGreeting();
+      scheduleNextGreetingRefresh();
+    }, ms);
+  }
+  updateHomeGreeting();
+  scheduleNextGreetingRefresh();
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('visibilitychange', function() {
+      if (!document.hidden) {
+        updateHomeGreeting();
+        scheduleNextGreetingRefresh();
+      }
+    });
+  }
