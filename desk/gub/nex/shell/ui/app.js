@@ -1477,10 +1477,15 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var prefs = {};
   var prefFlushInFlight = false;
   var prefPendingPatch = null;
+  var prefsFromCache = false;
+  var pendingPinDeltas = [];
+  var asksInFlight = false;
+  var hadCachedGrants = false;
   function getPinned() { return tileLayout.cleanNames(prefs.pinned); }
   function getOrder() { return tileLayout.cleanNames(prefs.order); }
   function isTilePinned(name) { return tileLayout.isPinned(name, prefs.pinned); }
-  var widgetData = {};  // tile name -> parsed widget.json payload
+  var widgetData = Object.create(null);  // tile name -> parsed widget.json payload
+  var widgetDateKey = '';
   var cmdQuery = '';
   var pendingWidgetRepaint = false;
 
@@ -4931,9 +4936,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var widgetRecentFetch = Object.create(null);
   var WIDGET_DEDUPE_MS = 5000;
 
-  function loadWidgets(opts) {
-    var dedupe = !!(opts && opts.dedupe);
-    var nowFetch = Date.now();
+  function pruneUngrantedWidgets() {
     var pruned = false;
     Object.keys(widgetData).forEach(function(name) {
       var t = tileData[name];
@@ -4942,14 +4945,28 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         pruned = true;
       }
     });
+    return pruned;
+  }
+
+  function loadWidgets(opts) {
+    var dedupe = !!(opts && opts.dedupe);
+    var nowFetch = Date.now();
+    var pruned = pruneUngrantedWidgets();
     if (pruned) {
       saveHomeCache();
       scheduleWidgetRepaint();
     }
+    var deferRootWidgets = (asksInFlight || !!(opts && opts.deferRoot)) && !hadCachedGrants;
     var targets = allTiles.filter(function(t) {
-      return !t.hidden && !t.suspended && t.widget && sameOriginUrl(t.widget) && !(t.root && needsGrant[t.root]);
+      if (!t || t.hidden || t.suspended || !t.widget || !sameOriginUrl(t.widget)) return false;
+      if (t.root && (needsGrant[t.root] || deferRootWidgets)) return false;
+      return true;
     });
-    var calTargets = allTiles.filter(isCalendarTile);
+    var calTargets = allTiles.filter(function(t) {
+      if (!isCalendarTile(t)) return false;
+      if (t.root && (needsGrant[t.root] || deferRootWidgets)) return false;
+      return true;
+    });
     if (!targets.length && !calTargets.length) return;
     targets.forEach(function(t) {
       var wKey = 'w:' + t.name + ':' + t.widget;
@@ -4958,6 +4975,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       fetch(t.widget, { redirect: 'error' })
         .then(function(r) { return r.ok ? r.json() : null; })
         .then(function(data) {
+          if (t.root && needsGrant[t.root]) return;
           var clean = sanitizeWidgetData(data);
           if (!clean) {
             if (Object.prototype.hasOwnProperty.call(widgetData, t.name)) {
@@ -4969,10 +4987,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           }
           if (JSON.stringify(clean) === JSON.stringify(widgetData[t.name])) return;
           widgetData[t.name] = clean;
+          widgetDateKey = homeCacheUtil.localDateKey();
           saveHomeCache();
           scheduleWidgetRepaint();
         })
         .catch(function() {
+          delete widgetRecentFetch[wKey];
           if (Object.prototype.hasOwnProperty.call(widgetData, t.name)) {
             delete widgetData[t.name];
             saveHomeCache();
@@ -4996,8 +5016,16 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         if (dedupe && widgetRecentFetch[cKey] && (nowFetch - widgetRecentFetch[cKey]) < WIDGET_DEDUPE_MS) return;
         widgetRecentFetch[cKey] = nowFetch;
         fetch(url, { redirect: 'error' })
-          .then(function(r) { return r.ok ? r.json() : null; })
+          .then(function(r) {
+            if (!r || !r.ok) {
+              delete widgetRecentFetch[cKey];
+              return null;
+            }
+            return r.json();
+          })
           .then(function(res) {
+            if (res === null) return;
+            if (t.root && needsGrant[t.root]) return;
             var built = buildCalendarWidget(res, Date.now(), t.href);
             var clean = sanitizeWidgetData(built);
             if (!clean) {
@@ -5010,10 +5038,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             }
             if (JSON.stringify(clean) === JSON.stringify(widgetData[t.name])) return;
             widgetData[t.name] = clean;
+            widgetDateKey = homeCacheUtil.localDateKey();
             saveHomeCache();
             scheduleWidgetRepaint();
           })
-          .catch(function() {});
+          .catch(function() {
+            delete widgetRecentFetch[cKey];
+          });
       });
     }
   }
@@ -5391,7 +5422,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return ic;
   }
 
-  var bentoLastSig = '';
   var bentoCardSeen = Object.create(null);
 
   function armFadeOnce(el, cls, delayMs) {
@@ -5401,23 +5431,27 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     el.classList.add(cls);
     var cleaned = false;
     var timer = null;
+    var onEnd = function(e) {
+      if (e && e.target && e.target !== el) return;
+      cleanup();
+    };
     var cleanup = function() {
       if (cleaned) return;
       cleaned = true;
-      if (timer && typeof clearTimeout === 'function') {
+      if (timer) {
         clearTimeout(timer);
         timer = null;
+      }
+      if (typeof el.removeEventListener === 'function') {
+        el.removeEventListener('animationend', onEnd);
       }
       el.classList.remove(cls);
       if (el.style) el.style.animationDelay = '';
     };
     if (typeof el.addEventListener === 'function') {
-      el.addEventListener('animationend', cleanup);
+      el.addEventListener('animationend', onEnd);
     }
-    if (typeof setTimeout === 'function') {
-      timer = setTimeout(cleanup, 460 + delay);
-      if (timer && typeof timer.unref === 'function') timer.unref();
-    }
+    timer = setTimeout(cleanup, 460 + delay);
   }
 
   function renderBento() {
@@ -5451,7 +5485,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     });
 
     if (!cards.length) {
-      bentoLastSig = '';
       bentoCardSeen = Object.create(null);
       grid.innerHTML = '';
       sec.classList.add('is-hidden');
@@ -5475,29 +5508,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       subText = labels.join(' \u00b7 ');
     }
 
-    var sigParts = [collapsed ? '1' : '0', subText];
-    cards.forEach(function(spec) {
-      if (spec.kind === 'inbox') {
-        sigParts.push('i:' + spec.items.map(function(x) {
-          var md = x.metadata || {};
-          var sumKey = (x.summary && Array.isArray(x.summary.items))
-            ? x.summary.items.map(function(it) { return it && it.label || ''; }).join(';')
-            : '';
-          return String(x.id || '') + '|' + (x.ask ? 'a' : 'n') + '|' + (x.app || '') + '|' +
-            (x.mack == null ? '0' : '1') + '|' + (md.title || '') + '|' + (md.body || '') + '|' + sumKey;
-        }).join(','));
-      } else {
-        var t = spec.tile;
-        sigParts.push('w:' + t.name + '|' + (t.title || '') + '|' + (t.color || '') + '|' + (t.image || '') + '|' + JSON.stringify(spec.data));
-      }
-    });
-    var nextSig = sigParts.join('\u0000');
     var wasHidden = sec.classList.contains('is-hidden');
-    if (!wasHidden && nextSig === bentoLastSig && grid.children && grid.children.length === cards.length) {
-      return;
-    }
-    bentoLastSig = nextSig;
-
     grid.innerHTML = '';
     sec.classList.remove('is-hidden');
     if (wasHidden) armFadeOnce(sec, 'home-fade-in', 0);
@@ -5545,6 +5556,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var HOME_CACHE_KEY = 'grubbery-home-cache-v1';
   var HOME_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
   var homeCacheUtil = (function() {
+    function isUnsafeKey(k) {
+      return k === '__proto__' || k === 'constructor' || k === 'prototype';
+    }
     function localDateKey(now) {
       var d = now instanceof Date ? now : new Date();
       var y = d.getFullYear();
@@ -5555,7 +5569,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     function sanitizeCachedTile(t) {
       if (!t || typeof t !== 'object' || typeof t.name !== 'string') return null;
       var nm = t.name.trim();
-      if (!nm || nm.length > 200) return null;
+      if (!nm || nm.length > 200 || isUnsafeKey(nm)) return null;
       var href = (typeof t.href === 'string' && safeUrl(t.href)) ? t.href : '';
       var image = (typeof t.image === 'string' && safeUrl(t.image)) ? t.image : '';
       var widget = (typeof t.widget === 'string' && sameOriginUrl(t.widget)) ? t.widget : '';
@@ -5587,6 +5601,18 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
       return out;
     }
+    function sanitizeNeedsGrantList(list) {
+      var out = [];
+      if (!Array.isArray(list)) return out;
+      var seen = Object.create(null);
+      for (var i = 0; i < list.length; i++) {
+        var r = list[i];
+        if (typeof r !== 'string' || !r || r.length > 256 || isUnsafeKey(r) || seen[r]) continue;
+        seen[r] = true;
+        out.push(r);
+      }
+      return out;
+    }
     function readSnapshot(raw, nowMs, todayKey) {
       if (typeof raw !== 'string' || !raw) return null;
       var parsed;
@@ -5604,10 +5630,19 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         if (st) tiles.push(st);
       }
       if (!tiles.length) return null;
-      var widgets = {};
+      var hasGrantList = Array.isArray(parsed.needsGrant);
+      var grants = sanitizeNeedsGrantList(parsed.needsGrant);
+      var grantSet = Object.create(null);
+      grants.forEach(function(r) { grantSet[r] = true; });
+      var tileMap = Object.create(null);
+      tiles.forEach(function(t) { tileMap[t.name] = t; });
+      var widgets = Object.create(null);
       var today = todayKey || localDateKey(new Date(now));
       if (parsed.date === today && parsed.widgets && typeof parsed.widgets === 'object') {
         Object.keys(parsed.widgets).forEach(function(k) {
+          if (isUnsafeKey(k)) return;
+          var t = tileMap[k];
+          if (t && t.root && grantSet[t.root]) return;
           var clean = sanitizeWidgetData(parsed.widgets[k]);
           if (clean) widgets[k] = clean;
         });
@@ -5615,10 +5650,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       return {
         prefs: sanitizeCachedPrefs(parsed.prefs),
         tiles: tiles,
-        widgets: widgets
+        widgets: widgets,
+        needsGrant: grants,
+        hasNeedsGrant: hasGrantList
       };
     }
-    function encodeSnapshot(p, tiles, widgets, nowMs, todayKey) {
+    function encodeSnapshot(p, tiles, widgets, nowMs, todayKey, grantsMap) {
       var cleanTiles = [];
       if (Array.isArray(tiles)) {
         for (var i = 0; i < tiles.length; i++) {
@@ -5628,13 +5665,30 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
       if (!cleanTiles.length) return null;
       var now = typeof nowMs === 'number' ? nowMs : Date.now();
+      var grantList = grantsMap && typeof grantsMap === 'object'
+        ? sanitizeNeedsGrantList(Object.keys(grantsMap).filter(function(k) { return !!grantsMap[k]; }))
+        : [];
+      var grantSet = Object.create(null);
+      grantList.forEach(function(r) { grantSet[r] = true; });
+      var tileMap = Object.create(null);
+      cleanTiles.forEach(function(t) { tileMap[t.name] = t; });
+      var safeWidgets = {};
+      if (widgets && typeof widgets === 'object') {
+        Object.keys(widgets).forEach(function(k) {
+          if (isUnsafeKey(k)) return;
+          var t = tileMap[k];
+          if (t && t.root && grantSet[t.root]) return;
+          if (widgets[k]) safeWidgets[k] = widgets[k];
+        });
+      }
       return JSON.stringify({
         v: 1,
         ts: now,
         date: todayKey || localDateKey(new Date(now)),
         prefs: sanitizeCachedPrefs(p),
         tiles: cleanTiles,
-        widgets: widgets && typeof widgets === 'object' ? widgets : {}
+        widgets: safeWidgets,
+        needsGrant: grantList
       });
     }
     return {
@@ -5653,7 +5707,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       return;
     }
     try {
-      var encoded = homeCacheUtil.encodeSnapshot(prefs, allTiles, widgetData, Date.now());
+      var today = homeCacheUtil.localDateKey();
+      var widgetsToSave = (widgetDateKey === today) ? widgetData : {};
+      var encoded = homeCacheUtil.encodeSnapshot(prefs, allTiles, widgetsToSave, Date.now(), today, needsGrant);
       if (encoded) localStorage.setItem(HOME_CACHE_KEY, encoded);
     } catch (e) {}
   }
@@ -5663,9 +5719,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (typeof localStorage === 'undefined' || !localStorage || typeof localStorage.getItem !== 'function') return false;
     var raw = null;
     try { raw = localStorage.getItem(HOME_CACHE_KEY); } catch (e) { return false; }
-    var snap = homeCacheUtil.readSnapshot(raw, Date.now());
+    var nowMs = Date.now();
+    var today = homeCacheUtil.localDateKey(new Date(nowMs));
+    var snap = homeCacheUtil.readSnapshot(raw, nowMs, today);
     if (!snap) return false;
     prefs = Object.assign({}, prefs || {}, snap.prefs);
+    prefsFromCache = true;
     if (prefs.theme === 'dark' || prefs.theme === 'light') {
       applyTheme(prefs.theme, true);
     }
@@ -5673,14 +5732,19 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       helperStatus.assistant_name = helperUtil.cleanAssistantName(prefs['assistant-name']);
       syncAssistantNameUI();
     }
+    needsGrant = Object.create(null);
+    snap.needsGrant.forEach(function(r) { needsGrant[r] = true; });
+    hadCachedGrants = !!snap.hasNeedsGrant;
     tilesState = 'ready';
-    tileData = {};
+    tileData = Object.create(null);
     snap.tiles.forEach(function(t) { tileData[t.name] = t; });
     allTiles = snap.tiles;
-    widgetData = Object.assign({}, snap.widgets || {});
+    widgetData = Object.create(null);
+    Object.keys(snap.widgets || {}).forEach(function(k) { widgetData[k] = snap.widgets[k]; });
+    widgetDateKey = Object.keys(widgetData).length ? today : '';
     paintTiles();
     prewarmTiles();
-    loadWidgets();
+    loadWidgets(hadCachedGrants ? null : { deferRoot: true });
     return true;
   }
 
@@ -5688,9 +5752,27 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return fetch('/apps/grubbery/launcher.json')
       .then(function(r) { return r.json(); })
       .then(function(p) {
+        var wasCached = prefsFromCache;
+        prefsFromCache = false;
         prefs = p || {};
+        if (pendingPinDeltas.length) {
+          var livePinned = tileLayout.cleanNames(prefs.pinned);
+          pendingPinDeltas.forEach(function(d) {
+            var has = livePinned.indexOf(d.name) >= 0;
+            if (d.shouldPin && !has) livePinned.push(d.name);
+            else if (!d.shouldPin && has) livePinned = livePinned.filter(function(n) { return n !== d.name; });
+          });
+          pendingPinDeltas = [];
+          if (!prefPendingPatch) prefPendingPatch = {};
+          prefRollback.pinned = clonePrefVal(prefs.pinned);
+          prefs.pinned = livePinned;
+          prefPendingPatch.pinned = livePinned;
+        }
         if (prefPendingPatch) {
           Object.keys(prefPendingPatch).forEach(function(k) {
+            if (!Object.prototype.hasOwnProperty.call(prefRollback, k)) {
+              prefRollback[k] = clonePrefVal(prefs[k]);
+            }
             prefs[k] = prefPendingPatch[k];
           });
         }
@@ -5701,8 +5783,20 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           helperStatus.assistant_name = helperUtil.cleanAssistantName(prefs['assistant-name']);
           syncAssistantNameUI();
         }
+        if (wasCached && allTiles.length) {
+          paintTiles();
+          saveHomeCache();
+        }
+        if (prefPendingPatch) flushPrefs();
       })
-      .catch(function() { prefs = prefs || {}; });
+      .catch(function() {
+        var wasCached = prefsFromCache;
+        prefsFromCache = false;
+        prefs = prefs || {};
+        pendingPinDeltas = [];
+        if (wasCached && allTiles.length) paintTiles();
+        if (prefPendingPatch) flushPrefs();
+      });
   }
   // serialize preference POSTs and coalesce rapid drags/pins so an older
   // write can never land after a newer one on the ship.
@@ -5711,7 +5805,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return Array.isArray(v) ? v.slice() : v;
   }
   function flushPrefs() {
-    if (prefFlushInFlight || !prefPendingPatch) return;
+    if (prefsFromCache || prefFlushInFlight || !prefPendingPatch) return;
     var body = prefPendingPatch;
     var sentKeys = Object.keys(body);
     prefPendingPatch = null;
@@ -5740,7 +5834,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             rolledBack = true;
           }
         });
-        if (rolledBack) paintTiles();
+        if (rolledBack) {
+          paintTiles();
+          saveHomeCache();
+        }
       })
       .then(function() {
         prefFlushInFlight = false;
@@ -5766,6 +5863,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var cur = getPinned();
     var has = cur.indexOf(name) >= 0;
     if (!!shouldPin === has) return;
+    if (prefsFromCache) {
+      pendingPinDeltas.push({ name: name, shouldPin: !!shouldPin });
+    }
     var next = shouldPin
       ? cur.concat([name])
       : cur.filter(function(n) { return n !== name; });
@@ -5774,6 +5874,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function togglePinTile(name) {
     var next = tileLayout.togglePin(name, getPinned(), getOrder());
     if (!next.changed) return;
+    if (prefsFromCache) {
+      pendingPinDeltas.push({ name: name, shouldPin: next.pinned.indexOf(name) >= 0 });
+    }
     savePrefs({ pinned: next.pinned });
   }
   function resetTileLayout() {
@@ -5797,14 +5900,19 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var k = String(kindOf(t)).toLowerCase();
     return UTILITY_KINDS[k] ? 'utility' : 'app';
   }
-  var tileEls = {};  // name -> { el, sig }
+  var tileEls = Object.create(null);  // name -> { el, sig }
+  var enteredTileNames = Object.create(null);
   var loadingTile = document.getElementById('loading-tile');
   function tileSig(t) {
-    // the warning is part of what a tile shows, so granting an app has to
-    // rebuild its tile even though nothing in tiles.json moved
+    // Include widget badge (gated identically to buildTile) and permission warning
+    // so live badge updates or grant changes rebuild the tile cleanly.
+    var wBadge = !(t.root && needsGrant[t.root]) && !t.suspended && widgetData[t.name] && widgetData[t.name].badge;
+    var badgeText = (wBadge && wBadge.text) ? String(wBadge.text) : '';
+    var badgeTone = (wBadge && wBadge.text && wBadge.tone) ? String(wBadge.tone) : '';
     return [t.title, t.info, t.color, t.image, t.href, t.kind, t.root,
             !!t.own, t.source || '', t.widget || '', !!t.hidden,
-            !!t.suspended, !!(t.root && needsGrant[t.root])].join('\u0001');
+            !!t.suspended, !!(t.root && needsGrant[t.root]),
+            badgeText, badgeTone].join('\u0001');
   }
   function getTileEl(t) {
     var c = tileEls[t.name], sig = tileSig(t);
@@ -5814,9 +5922,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return el;
   }
   function syncTileEl(el, pinned, reorderable) {
+    var canDrag = !!reorderable && !prefsFromCache;
     el.classList.toggle('is-pinned', !!pinned);
-    el.classList.toggle('reorderable', !!reorderable);
-    el.draggable = !!reorderable;
+    el.classList.toggle('reorderable', canDrag);
+    el.draggable = canDrag;
     var pb = el.querySelector('.tile-pin-btn');
     if (pb) {
       pb.title = pinned ? 'Unpin' : 'Pin to top';
@@ -5834,14 +5943,46 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       return !t.hidden && isTilePinned(t.name);
     });
   }
+  function syncChildrenInPlace(parent, desired) {
+    if (!parent) return false;
+    var cur = parent.children || [];
+    var same = cur.length === desired.length;
+    if (same) {
+      for (var i = 0; i < desired.length; i++) {
+        if (cur[i] !== desired[i]) { same = false; break; }
+      }
+    }
+    if (same) return false;
+    var toRemove = [];
+    for (var j = 0; j < cur.length; j++) {
+      if (desired.indexOf(cur[j]) < 0) toRemove.push(cur[j]);
+    }
+    toRemove.forEach(function(n) { parent.removeChild(n); });
+    for (var k = 0; k < desired.length; k++) {
+      var want = desired[k];
+      var at = (parent.children && parent.children[k]) || null;
+      if (at === want) continue;
+      if (typeof parent.insertBefore === 'function' && at) {
+        parent.insertBefore(want, at);
+      } else {
+        while (parent.children && parent.children.length > k) {
+          parent.removeChild(parent.children[k]);
+        }
+        for (var m = k; m < desired.length; m++) {
+          parent.appendChild(desired[m]);
+        }
+        break;
+      }
+    }
+    return true;
+  }
   function paintTiles() {
-    closeTileMenu(false);
     var emptyBox = document.getElementById('pinned-empty');
-    while (tilesDiv.firstChild) tilesDiv.removeChild(tilesDiv.firstChild);
+    var desired = [];
     if (tilesState === 'loading' && !allTiles.length) {
       if (tilesDiv.style) tilesDiv.style.display = '';
       if (emptyBox && emptyBox.style) emptyBox.style.display = 'none';
-      if (loadingTile) tilesDiv.appendChild(loadingTile);
+      if (loadingTile) desired.push(loadingTile);
     } else if (tilesState === 'error' && !allTiles.length) {
       if (tilesDiv.style) tilesDiv.style.display = 'none';
       if (emptyBox && emptyBox.style) emptyBox.style.display = 'none';
@@ -5860,13 +6001,16 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         if (emptyBox && emptyBox.style) emptyBox.style.display = 'none';
         orderedPinned.forEach(function(t, idx) {
           var el = syncTileEl(getTileEl(t), true, true);
-          if (!el._entered) {
-            el._entered = true;
+          if (!enteredTileNames[t.name]) {
+            enteredTileNames[t.name] = true;
             armFadeOnce(el, 'tile-enter', Math.min(idx, 8) * 24);
           }
-          tilesDiv.appendChild(el);
+          desired.push(el);
         });
       }
+    }
+    if (syncChildrenInPlace(tilesDiv, desired)) {
+      closeTileMenu(false);
     }
     renderBento();
     renderCmdResults();
@@ -6089,9 +6233,15 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
   function renderTiles(tiles, opts) {
     tilesState = 'ready';
-    tileData = {};
-    tiles.forEach(function(t) { tileData[t.name] = t; });
-    allTiles = tiles;
+    tileData = Object.create(null);
+    tiles.forEach(function(t) {
+      if (t && typeof t.name === 'string' && t.name && t.name !== '__proto__' && t.name !== 'constructor' && t.name !== 'prototype') {
+        tileData[t.name] = t;
+      }
+    });
+    allTiles = tiles.filter(function(t) {
+      return t && typeof t.name === 'string' && Object.prototype.hasOwnProperty.call(tileData, t.name);
+    });
     // Keep unchanged tile DOM nodes intact (getTileEl checks tileSig) so live
     // revalidation after instant cache hydration never flickers or re-fades.
     Object.keys(tileEls).forEach(function(name) {
@@ -6106,14 +6256,32 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function loadTiles() {
     var hadCache = allTiles.length > 0;
     if (!hadCache) { tilesState = 'loading'; paintTiles(); }
+    asksInFlight = true;
     var asksPromise = unansweredAsks().catch(function() { return []; });
     asksPromise.then(function(asks) {
-      var nextGrant = {};
-      (asks || []).forEach(function(a) { if (a && a.app) nextGrant[a.app] = true; });
+      asksInFlight = false;
+      var nextGrant = Object.create(null);
+      (asks || []).forEach(function(a) {
+        if (a && typeof a.app === 'string' && a.app && a.app !== '__proto__' && a.app !== 'constructor' && a.app !== 'prototype') {
+          nextGrant[a.app] = true;
+        }
+      });
       var prevKeys = Object.keys(needsGrant).sort().join('\u0000');
       var nextKeys = Object.keys(nextGrant).sort().join('\u0000');
       needsGrant = nextGrant;
-      if (prevKeys !== nextKeys && allTiles.length) paintTiles();
+      var pruned = pruneUngrantedWidgets();
+      if (allTiles.length) {
+        if (prevKeys !== nextKeys || pruned) {
+          paintTiles();
+          saveHomeCache();
+        } else if (!hadCachedGrants) {
+          saveHomeCache();
+        }
+        // Fetch any root-backed widgets that were deferred while asks were in flight
+        if (!hadCachedGrants) {
+          loadWidgets({ dedupe: true });
+        }
+      }
     });
     Promise.all([
       loadPrefs(),

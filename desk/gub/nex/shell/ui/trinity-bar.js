@@ -2001,9 +2001,8 @@
                   return t && typeof t === 'object' && typeof t.name === 'string' && t.name;
                 });
                 if (cleanTiles.length) {
-                  var seedPatch = { tiles: cleanTiles };
-                  if (snap.prefs && typeof snap.prefs === 'object') seedPatch.prefs = snap.prefs;
-                  this.setData(seedPatch);
+                  // Seed only tiles (not stale prefs) so _confirmedPinned stays grounded in live launcher.json
+                  this.setData({ tiles: cleanTiles });
                 }
               }
             }
