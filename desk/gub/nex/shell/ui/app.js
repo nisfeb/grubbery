@@ -1507,15 +1507,863 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     renderBento();
   }
   var CMD_RESULT_LIMIT = 50;
+  var CMD_CACHE_TTL_MS = 60000;
+  var CMD_ERR_BACKOFF_MS = 15000;
   var cmdDropdownDismissed = false;
   var cmdResultItems = [];
   var cmdActiveIdx = 0;
   var cmdActiveKey = null;
   var cmdResultsSig = '';
+  var cmdStockCache = null;
+  var cmdStockCacheAt = 0;
+  var cmdStockPending = null;
+  var cmdContactsFastCache = null;
+  var cmdContactsFastAt = 0;
+  var cmdContactsFastFailAt = 0;
+  var cmdContactsFastPending = null;
+  var dialerTlonAllFailAt = 0;
+  var cmdLatticePagesCache = null;
+  var cmdLatticePagesAt = 0;
+  var cmdLatticePagesPending = null;
+  var cmdLatticeSearchCache = Object.create(null);
+  var cmdLatticeSearchKeys = [];
+  var cmdLatticeSearchTimer = null;
+  var cmdLatticeSearchSeq = 0;
+  var cmdLatticeSearchAbort = null;
+  var cmdLatticeLiveHits = [];
+  var cmdLatticeLiveQuery = '';
+  var cmdCopiedTimer = null;
+  var cmdCopiedKey = '';
+  var cmdTlonAllMergeAttached = false;
+  var cmdTlonAllMerged = false;
+
+  function announceCmdLive(msg) {
+    if (typeof document === 'undefined') return;
+    var el = document.getElementById('cmd-live');
+    if (!el) return;
+    el.textContent = '';
+    el.textContent = String(msg || '');
+  }
+
+  var CMD_ICONS = {
+    calc: '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="11" x2="8" y2="11.01"/><line x1="12" y1="11" x2="12" y2="11.01"/><line x1="16" y1="11" x2="16" y2="11.01"/><line x1="8" y1="15" x2="8" y2="15.01"/><line x1="12" y1="15" x2="12" y2="15.01"/><line x1="16" y1="15" x2="16" y2="15.01"/><line x1="8" y1="19" x2="16" y2="19"/></svg>',
+    jump: '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>',
+    command: '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
+    person: '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>',
+    today: '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>',
+    inbox: '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>',
+    lattice: '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>',
+    stock: '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>'
+  };
+
+  // Pure non-AI command-bar utilities: prefix routing, safe calculator (no eval),
+  // direct path/URL jumps, built-in shell commands, Today/Inbox/Catalog/Lattice matching.
+  var cmdUtil = (function() {
+    function parsePrefix(raw) {
+      var s = String(raw || '').trim();
+      if (!s) return { mode: 'all', query: '', scopeFilter: 'all' };
+      if (s.charAt(0) === '?') {
+        var qAsk = s.slice(1).trim();
+        return { mode: qAsk ? 'ask' : 'all', query: qAsk || s, scopeFilter: 'all' };
+      }
+      if (s.charAt(0) === '>') {
+        return { mode: 'command', query: s.slice(1).trim(), scopeFilter: 'all' };
+      }
+      var mCall = /^call\s+(.+)$/i.exec(s);
+      if (mCall) {
+        return { mode: 'call', query: mCall[1].trim(), scopeFilter: 'all' };
+      }
+      var mWiki = /^(wiki|notes?|memory|mem)\s+(.+)$/i.exec(s);
+      if (mWiki) {
+        var kw = mWiki[1].toLowerCase();
+        var scope = (kw === 'memory' || kw === 'mem') ? 'memory' : (kw === 'wiki' ? 'wiki' : 'all');
+        return { mode: 'lattice', query: mWiki[2].trim(), scopeFilter: scope };
+      }
+      return { mode: 'all', query: s, scopeFilter: 'all' };
+    }
+
+    // Strict recursive-descent arithmetic evaluator (no eval/Function, bounded depth).
+    function evalMath(raw) {
+      var s = String(raw || '').trim();
+      if (!s || s.length > 120) return null;
+      // Reject dates, phone-like strings, IPv4 addresses, hex literals, bare unspaced
+      // number runs joined only by '-' or '/' (24/7, 9-5, 555-1234, +1-800-555-1234,
+      // 12/25/2026, 2024-25), and Urbit @p/paths. Spaced expressions like "24 / 7" evaluate.
+      if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(s)) return null;
+      if (/^\+?\d{1,3}[\s.-]\d{3}[\s.-]\d{4}$/.test(s)) return null;
+      if (/^\d+\.\d+\.\d+/.test(s)) return null;
+      if (/\b0[xX][0-9a-fA-F]/.test(s)) return null;
+      if (/^\+?\d+(?:\.\d+)?(?:[-\/]\d+(?:\.\d+)?)+$/.test(s)) return null;
+      if (s.indexOf('~') >= 0 || s.indexOf('://') >= 0 || s.charAt(0) === '/') return null;
+
+      // Normalize unicode multiply/divide and standalone 'x' between numbers/parens
+      var norm = s
+        .replace(/[\u00d7\u2217]/g, '*')
+        .replace(/\u00f7/g, '/')
+        .replace(/([0-9)\s])\s*[xX]\s*(?=[$0-9(+-])/g, '$1*')
+        .replace(/,/g, '');
+
+      // Must contain at least one binary operator so bare numbers don't trigger calc
+      if (!/[+\-*/%^]/.test(norm)) return null;
+      if (!/^[\s$0-9.+\-*/%^()]+$/.test(norm)) return null;
+
+      var hasDollar = norm.indexOf('$') >= 0;
+      var tokens = [];
+      var i = 0;
+      var opCount = 0;
+      while (i < norm.length) {
+        var ch = norm.charAt(i);
+        if (ch === ' ' || ch === '\t') { i++; continue; }
+        if (ch === '$') {
+          i++;
+          if (i >= norm.length || !/[0-9.]/.test(norm.charAt(i))) return null;
+        }
+        ch = norm.charAt(i);
+        if ((ch >= '0' && ch <= '9') || ch === '.') {
+          var start = i;
+          var dots = 0;
+          while (i < norm.length && ((norm.charAt(i) >= '0' && norm.charAt(i) <= '9') || norm.charAt(i) === '.')) {
+            if (norm.charAt(i) === '.') dots++;
+            if (dots > 1) return null;
+            i++;
+          }
+          var numStr = norm.slice(start, i);
+          if (numStr === '.') return null;
+          var num = Number(numStr);
+          if (!isFinite(num)) return null;
+          tokens.push({ t: 'num', v: num });
+          continue;
+        }
+        if ('+-*/%^()'.indexOf(ch) >= 0) {
+          if (ch !== '(' && ch !== ')') opCount++;
+          tokens.push({ t: 'op', v: ch });
+          i++;
+          continue;
+        }
+        return null;
+      }
+      if (!tokens.length || opCount === 0) return null;
+      // Reject bare unary number like "-5" or "+42" with no actual calculation
+      if (tokens.length === 2 && tokens[0].t === 'op' && (tokens[0].v === '+' || tokens[0].v === '-') && tokens[1].t === 'num') {
+        return null;
+      }
+
+      var pos = 0;
+      var depth = 0;
+      var peek = function() { return tokens[pos] || null; };
+      var take = function() { return tokens[pos++] || null; };
+
+      function parseExpr() {
+        var left = parseTerm();
+        if (left === null) return null;
+        while (peek() && peek().t === 'op' && (peek().v === '+' || peek().v === '-')) {
+          var op = take().v;
+          var right = parseTerm();
+          if (right === null) return null;
+          left = op === '+' ? (left + right) : (left - right);
+          if (!isFinite(left)) return null;
+        }
+        return left;
+      }
+
+      function parseTerm() {
+        var left = parseUnary();
+        if (left === null) return null;
+        while (peek() && peek().t === 'op' && (peek().v === '*' || peek().v === '/' || peek().v === '%')) {
+          var op = take().v;
+          var right = parseUnary();
+          if (right === null) return null;
+          if ((op === '/' || op === '%') && right === 0) return null;
+          left = op === '*' ? (left * right) : (op === '/' ? (left / right) : (left % right));
+          if (!isFinite(left)) return null;
+        }
+        return left;
+      }
+
+      function parseUnary() {
+        if (peek() && peek().t === 'op' && (peek().v === '+' || peek().v === '-')) {
+          if (++depth > 16) return null;
+          var op = take().v;
+          var v = parseUnary();
+          depth--;
+          if (v === null) return null;
+          return op === '-' ? -v : v;
+        }
+        return parsePower();
+      }
+
+      function parsePower() {
+        var base = parsePrimary();
+        if (base === null) return null;
+        if (peek() && peek().t === 'op' && peek().v === '^') {
+          take();
+          var exp = parseUnary();
+          if (exp === null || Math.abs(exp) > 1000) return null;
+          var res = Math.pow(base, exp);
+          if (!isFinite(res)) return null;
+          return res;
+        }
+        return base;
+      }
+
+      function parsePrimary() {
+        var tok = peek();
+        if (!tok) return null;
+        if (tok.t === 'num') {
+          take();
+          return tok.v;
+        }
+        if (tok.t === 'op' && tok.v === '(') {
+          if (++depth > 16) return null;
+          take();
+          var val = parseExpr();
+          if (val === null || !peek() || peek().t !== 'op' || peek().v !== ')') return null;
+          take();
+          depth--;
+          return val;
+        }
+        return null;
+      }
+
+      var result = parseExpr();
+      if (result === null || pos !== tokens.length || !isFinite(result)) return null;
+      if (Object.is(result, -0)) result = 0;
+
+      var cleanNum = Number.isSafeInteger(result) ? result : Number(result.toPrecision(15));
+      var copyText;
+      var display;
+      if (hasDollar) {
+        var absVal = Math.abs(cleanNum);
+        var fixed = absVal.toFixed(2);
+        var parts = fixed.split('.');
+        parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+        display = (cleanNum < 0 ? '-$' : '$') + parts.join('.');
+        copyText = (cleanNum < 0 ? '-$' : '$') + fixed;
+      } else {
+        copyText = String(cleanNum);
+        var strParts = copyText.split('.');
+        if (strParts[0].indexOf('e') < 0 && strParts[0].indexOf('E') < 0) {
+          strParts[0] = strParts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+          display = strParts.join('.');
+        } else {
+          display = copyText;
+        }
+      }
+      return { value: cleanNum, display: display, copyText: copyText, expr: s };
+    }
+
+    function parseDirectJump(raw, safeUrlFn, safeLocalFn) {
+      var s = String(raw || '').trim();
+      if (!s || /[\u0000-\u0020\u007f"<>\\]/.test(s)) return null;
+      if (s.charAt(0) === '/') {
+        if (s.length < 2 || s.slice(0, 2) === '//') return null;
+        if (typeof safeLocalFn === 'function' && !safeLocalFn(s)) return null;
+        return { kind: 'jump', href: s, title: s, subtitle: 'Open ship path', badge: 'Path' };
+      }
+      if (/^https?:\/\/[^/\s?#]+/i.test(s)) {
+        if (typeof safeUrlFn === 'function' && !safeUrlFn(s)) return null;
+        return { kind: 'jump', href: s, title: s, subtitle: 'Open URL in new tab', badge: 'URL' };
+      }
+      return null;
+    }
+
+    function buildCommands(isDark) {
+      return [
+        { id: 'call', title: 'Call someone', subtitle: 'Open voice dialer & search contacts', keywords: 'call phone dial voice trunk ring', badge: 'Action' },
+        { id: 'install', title: 'Install app', subtitle: 'Browse Recommended apps or install from a ship', keywords: 'install get add app store catalog desks', badge: 'Action' },
+        { id: 'theme', title: isDark ? 'Switch to light mode' : 'Switch to dark mode', subtitle: 'Toggle shell appearance immediately', keywords: 'theme dark light mode appearance color', badge: 'Toggle' },
+        { id: 'settings', title: 'Settings & profile', subtitle: 'Account, assistant name, update policy', keywords: 'settings preferences account profile assistant', badge: 'Action' },
+        { id: 'permits', title: 'Permissions', subtitle: 'Review and approve app permissions', keywords: 'permits permissions grants weir approve access', href: '/apps/grubbery/permits', badge: 'Open' },
+        { id: 'contacts', title: 'Contacts & profile', subtitle: 'Manage your people, overlays, and facets', keywords: 'contacts people address book friends facets', href: '/grubbery/contacts', badge: 'Open' },
+        { id: 'inbox', title: 'Inbox & notifications', subtitle: 'View unread notifications and alerts', keywords: 'inbox notifications bell alerts messages unread', href: '/grubbery/inbox', badge: 'Open' },
+        { id: 'groups', title: 'Usergroups', subtitle: 'Manage sharing groups and peers', keywords: 'groups usergroups peers sharing friends', href: '/apps/grubbery/peers/usergroups', badge: 'Open' },
+        { id: 'drawer', title: 'App Drawer', subtitle: 'View all apps, utilities, pins, and hidden tiles', keywords: 'drawer apps all pinned hidden launcher matrix', badge: 'Action' },
+        { id: 'pin-link', title: 'Pin a custom link', subtitle: 'Add a URL or path tile to Home', keywords: 'pin link bookmark add tile custom url', badge: 'Action' },
+        { id: 'explorer', title: 'Namespace Explorer', subtitle: 'Browse and edit files in the ship ball', keywords: 'explorer files ball namespace tree editor', href: '/grubbery/explorer', badge: 'Open' },
+        { id: 'nautilus', title: 'Nautilus terminal', subtitle: 'Open ship terminal & gmux workspaces', keywords: 'nautilus terminal console shell gmux dojo', href: '/grubbery/nautilus', badge: 'Open' }
+      ];
+    }
+
+    function matchCommands(query, isDark, isExplicitMode, scoreFn) {
+      var cmds = buildCommands(isDark);
+      var q = String(query || '').trim().toLowerCase();
+      if (!q) return isExplicitMode ? cmds : [];
+      var scored = [];
+      for (var i = 0; i < cmds.length; i++) {
+        var c = cmds[i];
+        var st = scoreFn(q, c.title, true, isExplicitMode || q.length >= 3);
+        var sk = -1;
+        var kws = c.keywords.split(' ');
+        for (var j = 0; j < kws.length; j++) {
+          var ks = scoreFn(q, kws[j], true, false);
+          if (ks > sk) sk = ks;
+        }
+        var best = Math.max(st, sk >= 0 ? (sk - 15) : -1);
+        if (best >= (isExplicitMode ? 10 : 360)) {
+          scored.push({ cmd: c, score: best });
+        }
+      }
+      scored.sort(function(a, b) {
+        if (b.score !== a.score) return b.score - a.score;
+        return a.cmd.title.localeCompare(b.cmd.title);
+      });
+      return scored.slice(0, isExplicitMode ? 12 : 4).map(function(x) {
+        return {
+          kind: 'command',
+          id: x.cmd.id,
+          title: x.cmd.title,
+          subtitle: x.cmd.subtitle,
+          href: x.cmd.href || '',
+          badge: x.cmd.badge,
+          score: x.score
+        };
+      });
+    }
+
+    function matchWidgetItems(widgetsMap, tilesMap, query, scoreFn, safeUrlFn) {
+      var q = String(query || '').trim().toLowerCase();
+      if (!q || q.length < 2 || !widgetsMap || typeof widgetsMap !== 'object') return [];
+      var out = [];
+      var seen = Object.create(null);
+      Object.keys(widgetsMap).forEach(function(tileName) {
+        var w = widgetsMap[tileName];
+        var tile = tilesMap && tilesMap[tileName];
+        if (!w || typeof w !== 'object' || (tile && (tile.hidden || tile.suspended))) return;
+        var baseHref = (tile && tile.href && safeUrlFn(tile.href)) ? tile.href : '';
+        var parentLabel = (tile && tile.title) ? tile.title : 'Today';
+        var consider = function(title, sub, meta, href) {
+          var t = String(title || '').trim();
+          if (!t) return;
+          var s = String(sub || '').trim();
+          var st = scoreFn(q, t, false, false);
+          var ss = s ? scoreFn(q, s, false, false) : -1;
+          var best = Math.max(st, ss >= 0 ? (ss - 40) : -1);
+          if (best < 360) return;
+          var targetHref = (href && safeUrlFn(href)) ? href : baseHref;
+          var dedupeKey = tileName + '\u0001' + t.toLowerCase();
+          if (seen[dedupeKey]) return;
+          seen[dedupeKey] = true;
+          var subParts = [];
+          if (meta) subParts.push(String(meta));
+          if (s && s !== meta) subParts.push(s);
+          out.push({
+            kind: 'today',
+            key: dedupeKey,
+            title: t,
+            subtitle: subParts.join(' \u00b7 ') || parentLabel,
+            href: targetHref,
+            badge: parentLabel,
+            score: best
+          });
+        };
+        if (w.highlight && typeof w.highlight === 'object') {
+          consider(w.highlight.title, w.highlight.subtitle, w.highlight.meta, w.highlight.href);
+        }
+        if (Array.isArray(w.items)) {
+          w.items.forEach(function(it) {
+            if (!it || typeof it !== 'object') return;
+            consider(it.title, it.subtitle, it.meta, it.href);
+          });
+        }
+      });
+      out.sort(function(a, b) {
+        if (b.score !== a.score) return b.score - a.score;
+        return a.title.localeCompare(b.title);
+      });
+      return out.slice(0, 4);
+    }
+
+    function matchInboxItems(notes, dismissedMap, query, scoreFn, inboxApi, tilesForInbox, permitSummaryApi) {
+      var q = String(query || '').trim().toLowerCase();
+      if (!q || q.length < 2 || !Array.isArray(notes) || !notes.length) return [];
+      var dismissed = dismissedMap || {};
+      var asks = [];
+      var nonAsks = [];
+      for (var k = 0; k < notes.length; k++) {
+        var raw = notes[k];
+        if (!raw || typeof raw !== 'object') continue;
+        // Real read flag on inbox items is `mack` (timestamp or null)
+        if (raw.mack != null || (raw.id && dismissed[raw.id])) continue;
+        if (raw.ask) asks.push(raw);
+        else nonAsks.push(raw);
+      }
+      if (inboxApi && typeof inboxApi.dedupeDashboardUnread === 'function' && asks.length && nonAsks.length) {
+        nonAsks = inboxApi.dedupeDashboardUnread(nonAsks, asks, permitSummaryApi);
+      }
+      var activeNotes = asks.concat(nonAsks);
+      var out = [];
+      for (var i = 0; i < activeNotes.length; i++) {
+        var n = activeNotes[i];
+        var kind = inboxApi && typeof inboxApi.classify === 'function' ? inboxApi.classify(n) : (n.ask ? 'permission' : 'app');
+        var appInfo = (inboxApi && typeof inboxApi.resolveApp === 'function')
+          ? inboxApi.resolveApp(n, tilesForInbox || [], permitSummaryApi)
+          : null;
+        var copy = inboxApi && typeof inboxApi.formatCopy === 'function'
+          ? inboxApi.formatCopy(n, kind, appInfo, permitSummaryApi)
+          : { title: (n.metadata && n.metadata.title) || n.app || 'Notification', subtitle: (n.metadata && n.metadata.body) || '' };
+        var md = (n.metadata && typeof n.metadata === 'object') ? n.metadata : {};
+        var title = String(copy.title || (!n.ask && md.title) || '').trim();
+        var subtitle = String(copy.subtitle || (!n.ask && md.body) || '').trim();
+        var appName = String((appInfo && appInfo.name) || n.app || '').trim();
+        var st = scoreFn(q, title, false, false);
+        var ss = subtitle ? scoreFn(q, subtitle, false, false) : -1;
+        var sa = appName ? scoreFn(q, appName, false, false) : -1;
+        var best = Math.max(
+          st,
+          ss >= 0 ? (ss - 30) : -1,
+          sa >= 0 ? (sa - 20) : -1
+        );
+        if (n.ask) {
+          // Score summarized permission labels instead of boilerplate metadata.title ("This app wants to do these things:")
+          var askSum = n.summary || (permitSummaryApi && typeof permitSummaryApi.summarizeAsk === 'function' ? permitSummaryApi.summarizeAsk(n.askData) : null);
+          if (askSum && Array.isArray(askSum.items)) {
+            for (var si = 0; si < askSum.items.length; si++) {
+              var lbl = askSum.items[si] && askSum.items[si].label ? String(askSum.items[si].label) : '';
+              if (!lbl) continue;
+              var sl = scoreFn(q, lbl, false, false);
+              if (sl >= 0) best = Math.max(best, sl - 30);
+            }
+          }
+        } else {
+          var mdTitle = String(md.title || '').trim();
+          var mdBody = String(md.body || '').trim();
+          if (mdTitle && mdTitle !== title) best = Math.max(best, scoreFn(q, mdTitle, false, false));
+          if (mdBody && mdBody !== subtitle) {
+            var smb = scoreFn(q, mdBody, false, false);
+            if (smb >= 0) best = Math.max(best, smb - 30);
+          }
+        }
+        if (best < 360) continue;
+        var noteUrl = (inboxApi && typeof inboxApi.safeNoteUrl === 'function') ? inboxApi.safeNoteUrl(n, kind) : '';
+        var href = noteUrl || (kind === 'permission' ? '/apps/grubbery/permits' : '/grubbery/inbox');
+        out.push({
+          kind: 'inbox',
+          id: String(n.id || ('n-' + i)),
+          noteId: !n.ask && n.id ? String(n.id) : '',
+          title: title || appName || 'Notification',
+          subtitle: subtitle || (kind === 'permission' ? 'Pending permission request' : 'Unread notification'),
+          href: href,
+          badge: kind === 'permission' ? 'Permission' : 'Inbox',
+          warn: kind === 'permission',
+          score: best
+        });
+      }
+      out.sort(function(a, b) {
+        if (b.score !== a.score) return b.score - a.score;
+        return a.title.localeCompare(b.title);
+      });
+      return out.slice(0, 4);
+    }
+
+    function matchStockItems(stockItems, installedTiles, query, scoreFn) {
+      var q = String(query || '').trim().toLowerCase();
+      if (!q || q.length < 2 || !Array.isArray(stockItems) || !stockItems.length) return [];
+      var installed = Object.create(null);
+      (Array.isArray(installedTiles) ? installedTiles : []).forEach(function(t) {
+        if (!t) return;
+        if (t.name) {
+          installed[String(t.name).toLowerCase()] = true;
+          var bare = String(t.name).split('/').pop().replace(/\.[^.]+$/, '').toLowerCase();
+          if (bare) installed[bare] = true;
+        }
+        if (t.title) installed[String(t.title).toLowerCase()] = true;
+      });
+      var out = [];
+      for (var i = 0; i < stockItems.length; i++) {
+        var it = stockItems[i];
+        if (!it || typeof it !== 'object' || it.synced) continue;
+        var nm = String(it.name || '').toLowerCase();
+        var ttl = String(it.title || it.name || '').trim();
+        if (!ttl || installed[nm] || installed[ttl.toLowerCase()]) continue;
+        var info = String(it.info || '').trim();
+        var cat = String(it.category || '').trim();
+        var st = scoreFn(q, ttl, true, false);
+        var sn = nm ? scoreFn(q, nm, true, false) : -1;
+        var si = info ? scoreFn(q, info, false, false) : -1;
+        var sc = cat ? scoreFn(q, cat, false, false) : -1;
+        var best = Math.max(st, sn, si >= 0 ? (si - 40) : -1, sc >= 0 ? (sc - 40) : -1);
+        if (best < 360) continue;
+        out.push({
+          kind: 'stock',
+          name: it.name || ttl,
+          title: ttl,
+          subtitle: info || (cat ? ('Recommended \u00b7 ' + cat) : 'Recommended app'),
+          color: it.color || '',
+          badge: 'Install',
+          score: best
+        });
+      }
+      out.sort(function(a, b) {
+        if (b.score !== a.score) return b.score - a.score;
+        return a.title.localeCompare(b.title);
+      });
+      return out.slice(0, 3);
+    }
+
+    function latticeHref(scope, key, safeLocalFn) {
+      var k = String(key || '').trim();
+      if (!k || /[\u0000-\u001f\u007f]/.test(k)) return '';
+      var url = scope === 'knowledge'
+        ? ('/apps/lattice/app?view=know&key=' + encodeURIComponent(k))
+        : ('/apps/lattice/app?name=' + encodeURIComponent(k));
+      if (typeof safeLocalFn === 'function' && !safeLocalFn(url)) return '';
+      return url;
+    }
+
+    function matchLatticePages(pages, query, scoreFn, safeLocalFn) {
+      var q = String(query || '').trim().toLowerCase();
+      if (!q || q.length < 2 || !Array.isArray(pages) || !pages.length) return [];
+      var out = [];
+      for (var i = 0; i < pages.length; i++) {
+        var p = pages[i];
+        if (!p || !p.page || typeof p.path !== 'string' || !p.path) continue;
+        var path = p.path;
+        var leaf = path.split('/').pop() || path;
+        var title = (typeof p.dname === 'string' && p.dname.trim()) ? p.dname.trim() : leaf;
+        var st = scoreFn(q, title, false, false);
+        var sp = scoreFn(q, path, false, false);
+        var best = Math.max(st, sp >= 0 ? (sp - 15) : -1);
+        if (best < 360) continue;
+        var href = latticeHref('page', path, safeLocalFn);
+        if (!href) continue;
+        var share = String(p.share || '').toLowerCase();
+        var isLinkNode = !share && !!p.link;
+        var isPrivate = share === 'private' || (!share && !isLinkNode);
+        var isClearweb = share === 'clearweb';
+        var badge = isLinkNode ? 'Wiki Link'
+          : (isClearweb ? 'Public Wiki' : (isPrivate ? 'Private Wiki' : 'Shared Wiki'));
+        var subPrefix = isPrivate ? 'Private \u00b7 ' : (isClearweb ? 'Public \u00b7 ' : '');
+        out.push({
+          kind: 'lattice',
+          scope: 'page',
+          key: path,
+          title: title,
+          subtitle: subPrefix + path,
+          href: href,
+          badge: badge,
+          score: best + 40
+        });
+      }
+      out.sort(function(a, b) {
+        if (b.score !== a.score) return b.score - a.score;
+        return a.title.localeCompare(b.title);
+      });
+      return out.slice(0, 5);
+    }
+
+    function parseLatticeContentHits(payload, scopeFilter, safeLocalFn) {
+      if (!payload || !Array.isArray(payload.rows)) return [];
+      var agg = Object.create(null);
+      for (var i = 0; i < payload.rows.length; i++) {
+        var row = payload.rows[i];
+        if (!Array.isArray(row) || row.length < 3) continue;
+        var scope = String(row[0] || '').trim().toLowerCase();
+        var key = String(row[1] || '').trim();
+        var tf = parseInt(row[2], 10) || 1;
+        var term = String(row[3] || '');
+        if (!scope || !key) continue;
+        // Lattice emits 'knowledge' for memories and share scopes ('private', 'urbit', 'clearweb') for pages
+        var isMem = scope === 'knowledge';
+        var isWiki = !isMem;
+        if (scopeFilter === 'memory' && !isMem) continue;
+        if (scopeFilter === 'wiki' && !isWiki) continue;
+        var id = (isMem ? 'k:' : 'p:') + key;
+        if (!agg[id]) {
+          var href = latticeHref(isMem ? 'knowledge' : 'page', key, safeLocalFn);
+          if (!href) continue;
+          var title = key.split('/').filter(Boolean).pop() || key;
+          var isPrivate = isMem || scope === 'private';
+          var isClearweb = !isMem && scope === 'clearweb';
+          var cBadge = isMem ? 'Private Memory'
+            : (isClearweb ? 'Public Wiki' : (isPrivate ? 'Private Wiki' : 'Shared Wiki'));
+          var cSubPrefix = isPrivate ? 'Private \u00b7 ' : (isClearweb ? 'Public \u00b7 ' : '');
+          agg[id] = {
+            kind: 'lattice',
+            scope: isMem ? 'knowledge' : 'page',
+            key: key,
+            title: title,
+            subtitle: cSubPrefix + key,
+            href: href,
+            badge: cBadge,
+            terms: Object.create(null),
+            termCount: 0,
+            tfSum: 0
+          };
+        }
+        if (term && !agg[id].terms[term]) {
+          agg[id].terms[term] = true;
+          agg[id].termCount++;
+        }
+        agg[id].tfSum += tf;
+      }
+      return Object.keys(agg).map(function(k) { return agg[k]; }).sort(function(a, b) {
+        if (b.termCount !== a.termCount) return b.termCount - a.termCount;
+        if (b.tfSum !== a.tfSum) return b.tfSum - a.tfSum;
+        return a.subtitle.localeCompare(b.subtitle);
+      }).slice(0, 6);
+    }
+
+    return {
+      parsePrefix: parsePrefix,
+      evalMath: evalMath,
+      parseDirectJump: parseDirectJump,
+      buildCommands: buildCommands,
+      matchCommands: matchCommands,
+      matchWidgetItems: matchWidgetItems,
+      matchInboxItems: matchInboxItems,
+      matchStockItems: matchStockItems,
+      latticeHref: latticeHref,
+      matchLatticePages: matchLatticePages,
+      parseLatticeContentHits: parseLatticeContentHits
+    };
+  })();
+
+  function hasLatticeApp() {
+    for (var i = 0; i < allTiles.length; i++) {
+      var t = allTiles[i];
+      if (!t || t.suspended) continue;
+      var h = String(t.href || '');
+      if (h === '/apps/lattice' || h.indexOf('/apps/lattice/') === 0) return true;
+    }
+    return false;
+  }
+
+  function fetchJsonStatus(url, opts) {
+    if (typeof fetch !== 'function') return Promise.resolve({ ok: false, status: 0, data: null });
+    return fetch(url, opts)
+      .then(function(r) {
+        if (!r) return { ok: false, status: 0, data: null };
+        if (!r.ok) return { ok: false, status: r.status || 0, data: null };
+        return r.json().then(function(data) {
+          return { ok: true, status: r.status || 200, data: data };
+        }, function() {
+          return { ok: false, status: r.status || 200, data: null };
+        });
+      })
+      .catch(function() { return { ok: false, status: 0, data: null }; });
+  }
+
+  function loadFastContactsShared(forceRefresh) {
+    var now = Date.now();
+    if (!forceRefresh && cmdContactsFastCache && (now - cmdContactsFastAt) < CMD_CACHE_TTL_MS) {
+      return Promise.resolve(cmdContactsFastCache);
+    }
+    if (!forceRefresh && cmdContactsFastFailAt && (now - cmdContactsFastFailAt) < CMD_ERR_BACKOFF_MS) {
+      return Promise.resolve(cmdContactsFastCache || { overlays: {}, profiles: {}, book: {}, tlonBook: {}, pals: {} });
+    }
+    if (cmdContactsFastPending) return cmdContactsFastPending;
+    cmdContactsFastPending = Promise.all([
+      fetchJsonStatus('/grubbery/contacts/api/overlays'),
+      fetchJsonStatus('/grubbery/contacts/api/profiles'),
+      fetchJsonStatus('/grubbery/contacts/api/book'),
+      fetchJsonStatus('/~/scry/contacts/v1/book.json'),
+      fetchJsonStatus('/~/scry/pals/json.json')
+    ]).then(function(res) {
+      cmdContactsFastPending = null;
+      var anyOk = res.some(function(r) { return r && r.ok; });
+      var prev = cmdContactsFastCache;
+      if (!anyOk) {
+        cmdContactsFastFailAt = Date.now();
+        return prev || { overlays: {}, profiles: {}, book: {}, tlonBook: {}, pals: {} };
+      }
+      cmdContactsFastFailAt = 0;
+      // Preserve last good value for any individual source that failed transiently
+      var merged = {
+        overlays: (res[0] && res[0].ok && res[0].data) || (prev && prev.overlays) || {},
+        profiles: (res[1] && res[1].ok && res[1].data) || (prev && prev.profiles) || {},
+        book: (res[2] && res[2].ok && res[2].data) || (prev && prev.book) || {},
+        tlonBook: (res[3] && res[3].ok && res[3].data) || (prev && prev.tlonBook) || {},
+        pals: (res[4] && res[4].ok && res[4].data) || (prev && prev.pals) || {}
+      };
+      cmdContactsFastCache = merged;
+      cmdContactsFastAt = Date.now();
+      return merged;
+    }).catch(function() {
+      cmdContactsFastPending = null;
+      cmdContactsFastFailAt = Date.now();
+      return cmdContactsFastCache || { overlays: {}, profiles: {}, book: {}, tlonBook: {}, pals: {} };
+    });
+    return cmdContactsFastPending;
+  }
+
+  function loadTlonAllCached() {
+    if (dialerTlonAllCache !== null) return Promise.resolve(dialerTlonAllCache);
+    if (dialerTlonAllPending) return dialerTlonAllPending;
+    if (dialerTlonAllFailAt && (Date.now() - dialerTlonAllFailAt) < CMD_ERR_BACKOFF_MS) {
+      return Promise.resolve({});
+    }
+    dialerTlonAllPending = fetchJsonStatus('/~/scry/contacts/all.json').then(function(res) {
+      dialerTlonAllPending = null;
+      if (res && res.ok && res.data && typeof res.data === 'object') {
+        dialerTlonAllFailAt = 0;
+        dialerTlonAllCache = res.data;
+        return dialerTlonAllCache;
+      }
+      // Cache empty on definitive 404 (ship without Tlon contacts); back off 15s on 5xx/network errors
+      if (res && res.status === 404) {
+        dialerTlonAllCache = {};
+      } else {
+        dialerTlonAllFailAt = Date.now();
+      }
+      return {};
+    }).catch(function() {
+      dialerTlonAllPending = null;
+      dialerTlonAllFailAt = Date.now();
+      return {};
+    });
+    return dialerTlonAllPending;
+  }
+
+  function ensureCmdSources(needAllTlon, fromFocus) {
+    var now = Date.now();
+    var contactsBackedOff = !fromFocus && cmdContactsFastFailAt && (now - cmdContactsFastFailAt) < CMD_ERR_BACKOFF_MS;
+    if ((!cmdContactsFastCache || (now - cmdContactsFastAt) >= CMD_CACHE_TTL_MS) && !cmdContactsFastPending && !contactsBackedOff) {
+      loadFastContactsShared(!!fromFocus).then(function(fast) {
+        if (!cmdContactsFastCache) return;
+        dialerContacts = dialerUtil.mergeContacts({
+          overlays: fast.overlays,
+          profiles: fast.profiles,
+          book: fast.book,
+          tlonBook: fast.tlonBook,
+          pals: fast.pals,
+          tlon: dialerTlonAllCache || {}
+        });
+        if (dialerTlonAllCache !== null) cmdTlonAllMerged = true;
+        dialerContactsLoaded = true;
+        if (cmdQuery) renderCmdResults();
+      });
+    }
+    if (needAllTlon && !cmdTlonAllMerged) {
+      if (dialerTlonAllCache !== null) {
+        var baseNow = cmdContactsFastCache || {};
+        if (Object.keys(dialerTlonAllCache).length) {
+          dialerContacts = dialerUtil.mergeContacts({
+            overlays: baseNow.overlays,
+            profiles: baseNow.profiles,
+            book: baseNow.book,
+            tlonBook: baseNow.tlonBook,
+            pals: baseNow.pals,
+            tlon: dialerTlonAllCache
+          });
+          dialerContactsLoaded = true;
+        }
+        cmdTlonAllMerged = true;
+      } else if (!cmdTlonAllMergeAttached) {
+        cmdTlonAllMergeAttached = true;
+        loadTlonAllCached().then(function(allData) {
+          cmdTlonAllMergeAttached = false;
+          if (dialerTlonAllCache !== null) cmdTlonAllMerged = true;
+          if (allData && typeof allData === 'object' && Object.keys(allData).length) {
+            var base = cmdContactsFastCache || {};
+            dialerContacts = dialerUtil.mergeContacts({
+              overlays: base.overlays,
+              profiles: base.profiles,
+              book: base.book,
+              tlonBook: base.tlonBook,
+              pals: base.pals,
+              tlon: allData
+            });
+            dialerContactsLoaded = true;
+            if (cmdQuery) renderCmdResults();
+          }
+        });
+      }
+    }
+    if ((!cmdStockCache || (now - cmdStockCacheAt) >= CMD_CACHE_TTL_MS) && !cmdStockPending) {
+      cmdStockPending = fetchJsonStatus('/grubbery/tiles/desks/stock').then(function(res) {
+        cmdStockPending = null;
+        if (!res || !res.ok || !Array.isArray(res.data)) return;
+        cmdStockCache = res.data.map(enrichStockItem);
+        cmdStockCacheAt = Date.now();
+        if (cmdQuery) renderCmdResults();
+      }).catch(function() { cmdStockPending = null; });
+    }
+    if (hasLatticeApp() && (!cmdLatticePagesCache || (now - cmdLatticePagesAt) >= CMD_CACHE_TTL_MS) && !cmdLatticePagesPending) {
+      cmdLatticePagesPending = fetchJsonStatus('/apps/lattice/page-tree').then(function(res) {
+        cmdLatticePagesPending = null;
+        if (!res || !res.ok || !res.data || !Array.isArray(res.data.nodes)) return;
+        cmdLatticePagesCache = res.data.nodes;
+        cmdLatticePagesAt = Date.now();
+        if (cmdQuery) renderCmdResults();
+      }).catch(function() { cmdLatticePagesPending = null; });
+    }
+  }
+
+  function scheduleCmdLatticeSearch(parsed) {
+    if (cmdLatticeSearchTimer) {
+      clearTimeout(cmdLatticeSearchTimer);
+      cmdLatticeSearchTimer = null;
+    }
+    if (cmdLatticeSearchAbort) {
+      try { cmdLatticeSearchAbort.abort(); } catch (e) {}
+      cmdLatticeSearchAbort = null;
+    }
+    if (!hasLatticeApp() || typeof fetch !== 'function') {
+      cmdLatticeLiveHits = [];
+      cmdLatticeLiveQuery = '';
+      return;
+    }
+    if (parsed.mode !== 'all' && parsed.mode !== 'lattice') {
+      cmdLatticeLiveHits = [];
+      cmdLatticeLiveQuery = '';
+      return;
+    }
+    var q = String(parsed.query || '').trim();
+    // Lattice inverted index requires complete >= 3-char terms; require >= 3 in explicit
+    // lattice mode and >= 4 in general mode to avoid firing wasted prefix requests.
+    var minLen = parsed.mode === 'lattice' ? 3 : 4;
+    if (q.length < minLen || cmdUtil.evalMath(q) || cmdUtil.parseDirectJump(q, safeUrl, inboxUtil.safeLocalUrl)) {
+      cmdLatticeLiveHits = [];
+      cmdLatticeLiveQuery = '';
+      return;
+    }
+    var cacheKey = parsed.scopeFilter + ':' + q.toLowerCase();
+    var cachedEntry = Object.prototype.hasOwnProperty.call(cmdLatticeSearchCache, cacheKey) ? cmdLatticeSearchCache[cacheKey] : null;
+    if (cachedEntry && (Date.now() - cachedEntry.at) < CMD_CACHE_TTL_MS) {
+      cmdLatticeLiveHits = cachedEntry.hits;
+      cmdLatticeLiveQuery = cacheKey;
+      return;
+    }
+    var seq = ++cmdLatticeSearchSeq;
+    cmdLatticeSearchTimer = setTimeout(function() {
+      cmdLatticeSearchTimer = null;
+      if (seq !== cmdLatticeSearchSeq) return;
+      var ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
+      cmdLatticeSearchAbort = ctrl;
+      var opts = ctrl ? { signal: ctrl.signal } : {};
+      fetchJsonStatus('/apps/lattice/content-search?q=' + encodeURIComponent(q), opts)
+        .then(function(res) {
+          if (seq !== cmdLatticeSearchSeq) return;
+          if (!res || !res.ok || !res.data) return;
+          var hits = cmdUtil.parseLatticeContentHits(res.data, parsed.scopeFilter, inboxUtil.safeLocalUrl);
+          if (!Object.prototype.hasOwnProperty.call(cmdLatticeSearchCache, cacheKey)) {
+            if (cmdLatticeSearchKeys.length >= 32) {
+              var evict = cmdLatticeSearchKeys.shift();
+              delete cmdLatticeSearchCache[evict];
+            }
+            cmdLatticeSearchKeys.push(cacheKey);
+          }
+          cmdLatticeSearchCache[cacheKey] = { hits: hits, at: Date.now() };
+          cmdLatticeLiveHits = hits;
+          cmdLatticeLiveQuery = cacheKey;
+          if (cmdQuery) renderCmdResults();
+        })
+        .catch(function() {});
+    }, 450);
+  }
 
   function cmdItemKey(item) {
     if (!item) return null;
-    return item.kind === 'tile' ? ('tile:' + item.tile.name) : 'helper';
+    if (item.kind === 'tile') return 'tile:' + item.tile.name;
+    if (item.kind === 'calc') return 'calc:' + item.copyText;
+    if (item.kind === 'jump') return 'jump:' + item.href;
+    if (item.kind === 'command') return 'cmd:' + item.id;
+    if (item.kind === 'person') return 'person:' + item.contact.ship + (item.directCall ? ':call' : '');
+    if (item.kind === 'today') return 'today:' + item.key;
+    if (item.kind === 'inbox') return 'inbox:' + item.id;
+    if (item.kind === 'lattice') return 'lattice:' + item.scope + ':' + item.key;
+    if (item.kind === 'stock') return 'stock:' + item.name;
+    return 'helper';
   }
   function hideCmdResults() {
     var box = document.getElementById('cmd-results');
@@ -1541,6 +2389,16 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     cmdDropdownDismissed = false;
     cmdActiveIdx = 0;
     cmdActiveKey = null;
+    cmdLatticeLiveHits = [];
+    cmdLatticeLiveQuery = '';
+    if (cmdLatticeSearchTimer) {
+      clearTimeout(cmdLatticeSearchTimer);
+      cmdLatticeSearchTimer = null;
+    }
+    if (cmdLatticeSearchAbort) {
+      try { cmdLatticeSearchAbort.abort(); } catch (e) {}
+      cmdLatticeSearchAbort = null;
+    }
     var inp = document.getElementById('cmd-input');
     if (inp) {
       inp.value = '';
@@ -1555,36 +2413,62 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     resetCmdSearch(true);
   }
   function rankCmdMatch(t, ql) {
-    var title = String(t.title || '').toLowerCase();
-    if (title === ql) return 0;
-    if (title.indexOf(ql) === 0) return 1;
-    if (title.indexOf(' ' + ql) >= 0 || title.indexOf('-' + ql) >= 0) return 2;
-    if (title.indexOf(ql) >= 0) return 3;
-    return 4;
+    var title = String(t.title || '').trim();
+    var name = String(t.name || '').trim();
+    var info = String(t.info || '').trim();
+    var allowSubseq = !t.hidden;
+    var st = dialerUtil.fuzzyScore(ql, title, !t.hidden, allowSubseq);
+    var sn = name ? dialerUtil.fuzzyScore(ql, name, !t.hidden, allowSubseq) : -1;
+    var si = (!t.hidden && info) ? dialerUtil.fuzzyScore(ql, info, false, false) : -1;
+    var best = Math.max(st, sn >= 0 ? (sn - 10) : -1, si >= 0 ? Math.min(300, Math.round(si * 0.3)) : -1);
+    if (best < 360 && ql.indexOf(' ') >= 0) {
+      var toks = ql.split(/\s+/).filter(Boolean);
+      if (toks.length >= 2 && toks.length <= 5) {
+        var allMatch = true;
+        var minTok = 1000;
+        for (var i = 0; i < toks.length; i++) {
+          var ts = Math.max(
+            dialerUtil.fuzzyScore(toks[i], title, false, false),
+            name ? dialerUtil.fuzzyScore(toks[i], name, false, false) : -1
+          );
+          if (ts < 360) { allMatch = false; break; }
+          if (ts < minTok) minTok = ts;
+        }
+        if (allMatch) best = Math.max(best, Math.min(720, minTok - 20));
+      }
+    }
+    return best;
   }
   function getCmdMatches(query) {
     var q = String(query || '').trim();
     if (!q) return [];
     var ql = q.toLowerCase();
     var pinned = getPinned();
-    var pinSet = {};
+    var pinSet = Object.create(null);
     for (var i = 0; i < pinned.length; i++) pinSet[pinned[i]] = true;
-    var list = allTiles.filter(function(t) {
-      if (t.hidden) return false;
-      return ((t.title || '') + ' ' + (t.info || '') + ' ' + (t.name || '')).toLowerCase().indexOf(ql) >= 0;
-    });
-    list.sort(function(a, b) {
-      var ra = rankCmdMatch(a, ql), rb = rankCmdMatch(b, ql);
-      if (ra !== rb) return ra - rb;
-      var ua = tabOf(a) === 'utility' ? 1 : 0;
-      var ub = tabOf(b) === 'utility' ? 1 : 0;
+    var scored = [];
+    for (var j = 0; j < allTiles.length; j++) {
+      var t = allTiles[j];
+      if (!t) continue;
+      if (t.hidden && ql.length < 2) continue;
+      var sc = rankCmdMatch(t, ql);
+      if (t.hidden && sc < 360) continue;
+      if (sc >= 0) scored.push({ tile: t, score: sc });
+    }
+    scored.sort(function(a, b) {
+      var ha = a.tile.hidden ? 1 : 0;
+      var hb = b.tile.hidden ? 1 : 0;
+      if (ha !== hb) return ha - hb;
+      if (b.score !== a.score) return b.score - a.score;
+      var ua = tabOf(a.tile) === 'utility' ? 1 : 0;
+      var ub = tabOf(b.tile) === 'utility' ? 1 : 0;
       if (ua !== ub) return ua - ub;
-      var pa = pinSet[a.name] ? 0 : 1;
-      var pb = pinSet[b.name] ? 0 : 1;
+      var pa = pinSet[a.tile.name] ? 0 : 1;
+      var pb = pinSet[b.tile.name] ? 0 : 1;
       if (pa !== pb) return pa - pb;
-      return String(a.title || a.name || '').localeCompare(String(b.title || b.name || ''));
+      return String(a.tile.title || a.tile.name || '').localeCompare(String(b.tile.title || b.tile.name || ''));
     });
-    return list.slice(0, CMD_RESULT_LIMIT);
+    return scored.slice(0, CMD_RESULT_LIMIT).map(function(x) { return x.tile; });
   }
   function positionCmdResults() {
     var box = document.getElementById('cmd-results');
@@ -1628,6 +2512,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function buildCmdResultsSig(q, items) {
     var parts = [
       q,
+      cmdCopiedKey,
       (helperStatus && helperStatus.ready) ? '1' : '0',
       helperNeedsTopup() ? '1' : '0',
       helperStatus ? helperStatus.balance_text : ''
@@ -1638,14 +2523,118 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         var t = it.tile;
         parts.push('t:' + t.name + '\u0001' + (t.title || '') + '\u0001' + (t.info || '') +
           '\u0001' + (t.color || '') + '\u0001' + (t.image || '') + '\u0001' + it.href +
-          '\u0001' + tabOf(t) + '\u0001' + (t.suspended ? '1' : '0') +
+          '\u0001' + tabOf(t) + '\u0001' + (t.hidden ? '1' : '0') + '\u0001' + (t.suspended ? '1' : '0') +
           '\u0001' + ((t.root && needsGrant[t.root]) ? '1' : '0'));
-      } else {
+      } else if (it.kind === 'helper') {
         parts.push('h:' + it.mode + '\u0001' + it.query);
+      } else {
+        parts.push(cmdItemKey(it) + '\u0001' + (it.title || '') + '\u0001' + (it.subtitle || '') + '\u0001' + (it.badge || ''));
       }
     }
     return parts.join('\u0000');
   }
+
+  function blurCmdInput() {
+    var inp = document.getElementById('cmd-input');
+    if (inp && typeof inp.blur === 'function') inp.blur();
+  }
+
+  function executeCmdItem(item, fromKeyboard) {
+    if (!item) return false;
+    if (item.kind === 'tile') {
+      if (!item.href || !safeUrl(item.href)) return false;
+      window.open(item.href, '_blank', 'noopener');
+      resetCmdSearch(false);
+      return true;
+    }
+    if (item.kind === 'helper') {
+      askFromCmdBar();
+      return true;
+    }
+    if (item.kind === 'calc') {
+      var key = cmdItemKey(item);
+      if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        Promise.resolve(navigator.clipboard.writeText(item.copyText)).then(function() {
+          cmdCopiedKey = key;
+          announceCmdLive('Copied ' + item.copyText + ' to clipboard');
+          if (cmdCopiedTimer) clearTimeout(cmdCopiedTimer);
+          cmdCopiedTimer = setTimeout(function() {
+            cmdCopiedTimer = null;
+            cmdCopiedKey = '';
+            if (cmdQuery) renderCmdResults();
+          }, 1500);
+          if (cmdQuery) renderCmdResults();
+        }, function() {});
+      }
+      return true;
+    }
+    if (item.kind === 'jump' || item.kind === 'today' || item.kind === 'inbox' || item.kind === 'lattice') {
+      if (!item.href || !safeUrl(item.href)) return false;
+      // Ack regular unread notifications on open; leave permission alerts (!warn=false) for Permissions review
+      if (item.kind === 'inbox' && !item.warn && item.noteId && typeof bellAck === 'function') {
+        bellAck(item.noteId);
+      }
+      window.open(item.href, '_blank', 'noopener');
+      resetCmdSearch(false);
+      return true;
+    }
+    if (item.kind === 'stock') {
+      resetCmdSearch(false);
+      blurCmdInput();
+      if (typeof openAdd === 'function') openAdd('ships', 'stock');
+      return true;
+    }
+    if (item.kind === 'person') {
+      var c = item.contact;
+      if (!c || !c.ship) return false;
+      if (callState.active) {
+        resetCmdSearch(false);
+        blurCmdInput();
+        openQuickDialer('');
+        return true;
+      }
+      // Never auto-dial an unsaved Tlon directory stranger from keyboard Enter,
+      // and never pre-fill their literal ~@p into the dialer (which a second Enter would dial).
+      if (fromKeyboard && item.directCall && !item.canEnterCall) {
+        resetCmdSearch(false);
+        blurCmdInput();
+        openQuickDialer(item.query || '');
+        return true;
+      }
+      resetCmdSearch(false);
+      blurCmdInput();
+      if (item.directCall) {
+        openQuickDialer(c.ship);
+        startQuickCall(c.ship, c.petName || c.nick, c);
+      } else {
+        openQuickDialer(item.canEnterCall ? c.ship : (item.query || ''));
+      }
+      return true;
+    }
+    if (item.kind === 'command') {
+      resetCmdSearch(false);
+      if (item.href && safeUrl(item.href)) {
+        window.open(item.href, '_blank', 'noopener');
+        return true;
+      }
+      if (item.id === 'call') { blurCmdInput(); openQuickDialer(''); }
+      else if (item.id === 'install') { blurCmdInput(); if (typeof openAdd === 'function') openAdd('ships', 'stock'); }
+      else if (item.id === 'pin-link') { blurCmdInput(); if (typeof addTile === 'function') addTile(); }
+      else if (item.id === 'settings') { blurCmdInput(); if (typeof openSettings === 'function') openSettings(); }
+      else if (item.id === 'theme') {
+        var nextTheme = (document.documentElement && document.documentElement.getAttribute('data-theme') === 'dark') ? 'light' : 'dark';
+        applyTheme(nextTheme);
+        if (typeof savePrefs === 'function') savePrefs({ theme: nextTheme });
+      }
+      else if (item.id === 'drawer') {
+        blurCmdInput();
+        if (typeof openAppDrawer === 'function') openAppDrawer();
+      }
+      return true;
+    }
+    return false;
+  }
+
   function renderCmdResults() {
     var box = document.getElementById('cmd-results');
     var inp = document.getElementById('cmd-input');
@@ -1657,27 +2646,196 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       hideCmdResults();
       return;
     }
+    var parsed = cmdUtil.parsePrefix(q);
     var qText = helperUtil.stripQuestionPrefix(q);
     var ready = !!(helperStatus && helperStatus.ready);
     var needsTopup = helperNeedsTopup();
     var canPrompt = (ready || needsTopup) && !!qText;
     var explicit = helperUtil.isExplicitQuestion(q);
-    var tileMatches = explicit ? [] : getCmdMatches(q);
+    var isDark = document.documentElement && document.documentElement.getAttribute('data-theme') === 'dark';
     var items = [];
+
+    var partitionPrefixTiles = function(queryStr, minScore, allowHidden) {
+      var ql = queryStr.toLowerCase();
+      var matches = getCmdMatches(queryStr).slice(0, 4);
+      var strong = [];
+      var weak = [];
+      matches.forEach(function(t) {
+        var href = (t.href && safeUrl(t.href)) ? t.href : '';
+        var entry = { kind: 'tile', tile: t, href: href };
+        if ((allowHidden || !t.hidden) && rankCmdMatch(t, ql) >= minScore) strong.push(entry);
+        else weak.push(entry);
+      });
+      return { strong: strong, weak: weak };
+    };
+
     if (explicit && canPrompt) {
       items.push({ kind: 'helper', mode: ready ? 'ask' : 'topup', query: qText });
-    } else {
-      tileMatches.forEach(function(t) {
+    } else if (parsed.mode === 'command') {
+      items = cmdUtil.matchCommands(parsed.query, isDark, true, dialerUtil.fuzzyScore);
+      if (canPrompt && parsed.query) {
+        items.push({ kind: 'helper', mode: ready ? 'ask' : 'topup', query: qText });
+      }
+    } else if (parsed.mode === 'call') {
+      // Allow even hidden exact/prefix tiles (e.g. hidden "Call Log") ahead of fuzzy contacts so Enter never dials by mistake
+      var callParts = partitionPrefixTiles(q, 600, true);
+      callParts.strong.forEach(function(x) { items.push(x); });
+      var callRecents = readCallRecents();
+      var callSugs = dialerUtil.buildDialSuggestions(callRecents, dialerContacts, parsed.query, isValidShipPatp).slice(0, 8);
+      callSugs.forEach(function(c) {
+        var primary = c.petName || c.nick || c.ship;
+        var canEnter = !!(c.direct || c.ts || c.saved !== false);
         items.push({
-          kind: 'tile',
-          tile: t,
-          href: (t.href && safeUrl(t.href)) ? t.href : ''
+          kind: 'person',
+          contact: c,
+          query: parsed.query,
+          title: 'Call ' + primary,
+          subtitle: primary === c.ship ? 'Start voice call via Trunk' : (c.ship + ' \u00b7 Start voice call via Trunk'),
+          badge: c.direct ? 'Direct @p' : (c.saved === false ? 'Tlon' : 'Call'),
+          directCall: true,
+          canEnterCall: canEnter
         });
       });
+      callParts.weak.forEach(function(x) { items.push(x); });
+      if (canPrompt) {
+        items.push({ kind: 'helper', mode: ready ? 'ask' : 'topup', query: qText });
+      }
+    } else if (parsed.mode === 'lattice') {
+      // Put strong visible tile matches (e.g. "Notes App", "Local Notes") ahead of Lattice hits
+      var latParts = partitionPrefixTiles(q, 600, false);
+      latParts.strong.forEach(function(x) { items.push(x); });
+      var lq = parsed.query;
+      var lSeen = Object.create(null);
+      if (hasLatticeApp()) {
+        if (parsed.scopeFilter !== 'memory' && lq) {
+          cmdUtil.matchLatticePages(cmdLatticePagesCache, lq, dialerUtil.fuzzyScore, inboxUtil.safeLocalUrl).forEach(function(hit) {
+            lSeen['p:' + hit.key] = true;
+            items.push(hit);
+          });
+        }
+        var lCacheKey = parsed.scopeFilter + ':' + lq.toLowerCase();
+        var lCached = Object.prototype.hasOwnProperty.call(cmdLatticeSearchCache, lCacheKey) ? cmdLatticeSearchCache[lCacheKey] : null;
+        var liveHits = (cmdLatticeLiveQuery === lCacheKey)
+          ? cmdLatticeLiveHits
+          : ((lCached && (Date.now() - lCached.at) < CMD_CACHE_TTL_MS) ? lCached.hits : []);
+        liveHits.forEach(function(hit) {
+          var dk = (hit.scope === 'knowledge' ? 'k:' : 'p:') + hit.key;
+          if (lSeen[dk]) return;
+          lSeen[dk] = true;
+          items.push(hit);
+        });
+      }
+      latParts.weak.forEach(function(x) { items.push(x); });
+      if (canPrompt) {
+        items.push({ kind: 'helper', mode: ready ? 'ask' : 'topup', query: qText });
+      }
+    } else {
+      // General mode: calculator, direct jump, strong commands vs tiles, today, inbox, people, lattice, catalog, AI footer
+      var calc = cmdUtil.evalMath(q);
+      if (calc) {
+        items.push({
+          kind: 'calc',
+          title: '= ' + calc.display,
+          subtitle: calc.expr + ' \u00b7 Click or press Enter to copy',
+          copyText: calc.copyText,
+          badge: 'Calc'
+        });
+      }
+      var jump = cmdUtil.parseDirectJump(q, safeUrl, inboxUtil.safeLocalUrl);
+      if (jump) items.push(jump);
+
+      var allTileMatches = getCmdMatches(q);
+      var qlLow = q.toLowerCase();
+      var strongTiles = [];
+      var weakTiles = [];
+      var matchedTileHrefs = Object.create(null);
+      allTileMatches.forEach(function(t) {
+        var href = (t.href && safeUrl(t.href)) ? t.href : '';
+        if (href) matchedTileHrefs[href.replace(/\/+$/, '').toLowerCase()] = true;
+        var entry = { kind: 'tile', tile: t, href: href };
+        if (!t.hidden && rankCmdMatch(t, qlLow) >= 360) strongTiles.push(entry);
+        else weakTiles.push(entry);
+      });
+
+      var cmdMatches = cmdUtil.matchCommands(q, isDark, false, dialerUtil.fuzzyScore).filter(function(c) {
+        return !(c.href && matchedTileHrefs[c.href.replace(/\/+$/, '').toLowerCase()]);
+      });
+      var strongCmds = cmdMatches.filter(function(c) { return c.score >= 600; });
+      var otherCmds = cmdMatches.filter(function(c) { return c.score < 600; });
+
+      var todayMatches = cmdUtil.matchWidgetItems(widgetData, tileData, q, dialerUtil.fuzzyScore, safeUrl);
+      var inboxMatches = cmdUtil.matchInboxItems(bellNotes, inboxDismissed, q, dialerUtil.fuzzyScore, inboxUtil, getTilesForInbox(), PS);
+
+      var peopleItems = [];
+      if (q.length >= 2) {
+        var peopleSugs = dialerUtil.buildDialSuggestions(readCallRecents(), dialerContacts, q, isValidShipPatp)
+          .filter(function(c) { return !!(c.direct || c.ts || c.saved !== false); })
+          .slice(0, 3);
+        peopleSugs.forEach(function(c) {
+          var primary = c.petName || c.nick || c.ship;
+          peopleItems.push({
+            kind: 'person',
+            contact: c,
+            query: q,
+            title: 'Call ' + primary,
+            subtitle: primary === c.ship ? 'Open in Call Dialer' : (c.ship + ' \u00b7 Open in Call Dialer'),
+            badge: c.direct ? 'Direct @p' : 'Call',
+            directCall: false,
+            canEnterCall: true
+          });
+        });
+      }
+
+      var latticeItems = [];
+      if (hasLatticeApp() && q.length >= 2) {
+        var wSeen = Object.create(null);
+        cmdUtil.matchLatticePages(cmdLatticePagesCache, q, dialerUtil.fuzzyScore, inboxUtil.safeLocalUrl).forEach(function(hit) {
+          if (latticeItems.length >= 5) return;
+          wSeen['p:' + hit.key] = true;
+          latticeItems.push(hit);
+        });
+        var gCacheKey = 'all:' + q.toLowerCase();
+        var gCached = Object.prototype.hasOwnProperty.call(cmdLatticeSearchCache, gCacheKey) ? cmdLatticeSearchCache[gCacheKey] : null;
+        var gLive = (cmdLatticeLiveQuery === gCacheKey)
+          ? cmdLatticeLiveHits
+          : ((gCached && (Date.now() - gCached.at) < CMD_CACHE_TTL_MS) ? gCached.hits : []);
+        gLive.forEach(function(hit) {
+          if (latticeItems.length >= 5) return;
+          var dk = (hit.scope === 'knowledge' ? 'k:' : 'p:') + hit.key;
+          if (wSeen[dk]) return;
+          wSeen[dk] = true;
+          latticeItems.push(hit);
+        });
+      }
+
+      var stockMatches = cmdUtil.matchStockItems(cmdStockCache, allTiles, q, dialerUtil.fuzzyScore);
+      var hasNonTileExtras = !!(todayMatches.length || inboxMatches.length || peopleItems.length || latticeItems.length || stockMatches.length);
+      var tileCap = hasNonTileExtras ? 8 : CMD_RESULT_LIMIT;
+      // Strong visible tiles first, then strong commands (beats weak subsequence and hidden tiles),
+      // then remaining tiles, then remaining commands and ship content.
+      var keptStrongTiles = strongTiles.slice(0, tileCap);
+      var remTileBudget = Math.max(0, tileCap - keptStrongTiles.length);
+      var keptWeakTiles = weakTiles.slice(0, remTileBudget);
+
+      keptStrongTiles.forEach(function(x) { items.push(x); });
+      strongCmds.forEach(function(x) { items.push(x); });
+      keptWeakTiles.forEach(function(x) { items.push(x); });
+      otherCmds.forEach(function(x) { items.push(x); });
+      todayMatches.forEach(function(x) { items.push(x); });
+      inboxMatches.forEach(function(x) { items.push(x); });
+      peopleItems.forEach(function(x) { items.push(x); });
+      latticeItems.forEach(function(x) { items.push(x); });
+      stockMatches.forEach(function(x) { items.push(x); });
+
+      if (items.length > CMD_RESULT_LIMIT) {
+        items = items.slice(0, CMD_RESULT_LIMIT);
+      }
+
       if (canPrompt) {
         items.push({ kind: 'helper', mode: ready ? 'ask' : 'topup', query: qText });
       }
     }
+
     cmdResultItems = items;
     var nextIdx = -1;
     if (cmdActiveKey) {
@@ -1710,106 +2868,190 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var empty = document.createElement('div');
       empty.className = 'cmd-res-empty';
       empty.setAttribute('role', 'status');
-      empty.textContent = (q === '?' && (ready || needsTopup))
-        ? ('Type a question to ask ' + getAssistantName() + '\u2026')
-        : ('No matching apps or utilities for \u201c' + q + '\u201d');
+      if (q === '?' && (ready || needsTopup)) {
+        empty.textContent = 'Type a question to ask ' + getAssistantName() + '\u2026';
+      } else if (parsed.mode === 'call') {
+        empty.textContent = 'No matching contacts. Type a full @p (like sampel-palnet or ~sampel-palnet).';
+      } else if (parsed.mode === 'lattice') {
+        empty.textContent = hasLatticeApp()
+          ? ('No matching Lattice pages or memories for \u201c' + (parsed.query || q) + '\u201d')
+          : 'Lattice is not installed on this ship.';
+      } else {
+        empty.textContent = 'No matches for \u201c' + q + '\u201d. Try > for commands, call <name>, or math like 48 * 7.5.';
+      }
       box.appendChild(empty);
       if (inp) inp.removeAttribute('aria-activedescendant');
       return;
     }
 
-    var tileItems = [];
+    var mainItems = [];
     var helperItem = null;
     items.forEach(function(item, idx) {
-      if (item.kind === 'tile') tileItems.push({ item: item, idx: idx });
-      else helperItem = { item: item, idx: idx };
+      if (item.kind === 'helper') helperItem = { item: item, idx: idx };
+      else mainItems.push({ item: item, idx: idx });
     });
 
-    if (tileItems.length) {
+    if (mainItems.length) {
       var listEl = document.createElement('div');
       listEl.className = 'cmd-res-list';
-      tileItems.forEach(function(entry) {
+      mainItems.forEach(function(entry) {
         var item = entry.item, idx = entry.idx;
         var active = idx === cmdActiveIdx;
-        var t = item.tile;
-        var row = document.createElement(item.href ? 'a' : 'div');
-        row.id = 'cmd-opt-' + idx;
-        row.className = 'cmd-res-item' + (active ? ' is-active' : '') + (item.href ? '' : ' is-disabled');
-        row.tabIndex = -1;
-        row.setAttribute('role', 'option');
-        row.setAttribute('aria-selected', active ? 'true' : 'false');
-        if (!item.href) row.setAttribute('aria-disabled', 'true');
-        row.dataset.cmdIdx = String(idx);
-        row.dataset.tile = t.name;
-        if (item.href) {
-          row.href = item.href;
-          row.target = '_blank';
-          row.rel = 'noopener';
-          row.addEventListener('click', function(e) {
+        if (item.kind === 'tile') {
+          var t = item.tile;
+          var row = document.createElement(item.href ? 'a' : 'div');
+          row.id = 'cmd-opt-' + idx;
+          row.className = 'cmd-res-item' + (active ? ' is-active' : '') + (item.href ? '' : ' is-disabled');
+          row.tabIndex = -1;
+          row.setAttribute('role', 'option');
+          row.setAttribute('aria-selected', active ? 'true' : 'false');
+          if (!item.href) row.setAttribute('aria-disabled', 'true');
+          row.dataset.cmdIdx = String(idx);
+          row.dataset.tile = t.name;
+          if (item.href) {
+            row.href = item.href;
+            row.target = '_blank';
+            row.rel = 'noopener';
+            row.addEventListener('click', function(e) {
+              if (e && (e.ctrlKey || e.metaKey || e.shiftKey)) return;
+              setTimeout(function() { resetCmdSearch(false); }, 0);
+            });
+          }
+          row.addEventListener('mousemove', function() {
+            if (cmdActiveIdx === idx) return;
+            cmdActiveIdx = idx;
+            syncCmdResultsActive(false);
+          });
+          var ico = document.createElement('span');
+          ico.className = 'cmd-res-ico' + (isLightColor(t.color) ? ' light-bg' : '');
+          ico.style.backgroundColor = t.color || '#333';
+          var initSpan = document.createElement('span');
+          initSpan.className = 'cmd-res-init';
+          initSpan.setAttribute('aria-hidden', 'true');
+          initSpan.textContent = ((t.title || t.name || '?').trim().charAt(0) || '?').toUpperCase();
+          ico.appendChild(initSpan);
+          if (t.image) {
+            var img = document.createElement('img');
+            img.src = t.image;
+            img.alt = '';
+            img.onload = function() { ico.classList.add('loaded'); };
+            img.onerror = function() {
+              this.style.display = 'none';
+              ico.classList.remove('loaded');
+            };
+            ico.appendChild(img);
+            if (img.complete && img.naturalWidth > 0) ico.classList.add('loaded');
+          }
+          row.appendChild(ico);
+
+          var body = document.createElement('span');
+          body.className = 'cmd-res-body';
+          var ttl = document.createElement('span');
+          ttl.className = 'cmd-res-title';
+          ttl.textContent = t.title || t.name || '';
+          body.appendChild(ttl);
+          if (t.info) {
+            var sub = document.createElement('span');
+            sub.className = 'cmd-res-sub';
+            sub.textContent = t.info;
+            body.appendChild(sub);
+          }
+          row.appendChild(body);
+
+          var meta = document.createElement('span');
+          meta.className = 'cmd-res-meta';
+          if (t.hidden) {
+            var htag = document.createElement('span');
+            htag.className = 'cmd-res-tag';
+            htag.textContent = 'Hidden';
+            meta.appendChild(htag);
+          }
+          if (t.suspended) {
+            var stag = document.createElement('span');
+            stag.className = 'cmd-res-tag warn';
+            stag.textContent = 'Suspended';
+            meta.appendChild(stag);
+          } else if (t.root && needsGrant[t.root]) {
+            var wtag = document.createElement('span');
+            wtag.className = 'cmd-res-tag warn';
+            wtag.textContent = 'Permissions';
+            meta.appendChild(wtag);
+          }
+          var ktag = document.createElement('span');
+          ktag.className = 'cmd-res-tag';
+          ktag.textContent = tabOf(t) === 'utility' ? 'Utility' : 'App';
+          meta.appendChild(ktag);
+          row.appendChild(meta);
+          listEl.appendChild(row);
+          return;
+        }
+
+        // Rich non-tile command items: calc, jump, command, person, today, inbox, lattice, stock
+        var isLink = !!(item.href && safeUrl(item.href) && (item.kind === 'jump' || item.kind === 'today' || item.kind === 'inbox' || item.kind === 'lattice' || (item.kind === 'command' && item.href)));
+        var el = document.createElement(isLink ? 'a' : 'button');
+        if (!isLink) el.type = 'button';
+        el.id = 'cmd-opt-' + idx;
+        el.className = 'cmd-res-item' + (active ? ' is-active' : '');
+        el.tabIndex = -1;
+        el.setAttribute('role', 'option');
+        el.setAttribute('aria-selected', active ? 'true' : 'false');
+        el.dataset.cmdIdx = String(idx);
+        el.dataset.cmdKind = item.kind;
+        if (isLink) {
+          el.href = item.href;
+          el.target = '_blank';
+          el.rel = 'noopener';
+          el.addEventListener('click', function(e) {
+            if (item.kind === 'inbox' && !item.warn && item.noteId && typeof bellAck === 'function') {
+              bellAck(item.noteId);
+            }
             if (e && (e.ctrlKey || e.metaKey || e.shiftKey)) return;
             setTimeout(function() { resetCmdSearch(false); }, 0);
           });
+        } else {
+          el.addEventListener('click', function() { executeCmdItem(item, false); });
         }
-        row.addEventListener('mousemove', function() {
+        el.addEventListener('mousemove', function() {
           if (cmdActiveIdx === idx) return;
           cmdActiveIdx = idx;
           syncCmdResultsActive(false);
         });
-        var ico = document.createElement('span');
-        ico.className = 'cmd-res-ico' + (isLightColor(t.color) ? ' light-bg' : '');
-        ico.style.backgroundColor = t.color || '#333';
-        var initSpan = document.createElement('span');
-        initSpan.className = 'cmd-res-init';
-        initSpan.setAttribute('aria-hidden', 'true');
-        initSpan.textContent = ((t.title || t.name || '?').trim().charAt(0) || '?').toUpperCase();
-        ico.appendChild(initSpan);
-        if (t.image) {
-          var img = document.createElement('img');
-          img.src = t.image;
-          img.alt = '';
-          img.onload = function() { ico.classList.add('loaded'); };
-          img.onerror = function() {
-            this.style.display = 'none';
-            ico.classList.remove('loaded');
-          };
-          ico.appendChild(img);
-          if (img.complete && img.naturalWidth > 0) ico.classList.add('loaded');
-        }
-        row.appendChild(ico);
 
-        var body = document.createElement('span');
-        body.className = 'cmd-res-body';
-        var ttl = document.createElement('span');
-        ttl.className = 'cmd-res-title';
-        ttl.textContent = t.title || t.name || '';
-        body.appendChild(ttl);
-        if (t.info) {
-          var sub = document.createElement('span');
-          sub.className = 'cmd-res-sub';
-          sub.textContent = t.info;
-          body.appendChild(sub);
+        var cIco = document.createElement('span');
+        cIco.className = 'cmd-res-ico is-cmd is-' + item.kind;
+        cIco.setAttribute('aria-hidden', 'true');
+        if (item.kind === 'stock' && item.color) {
+          cIco.style.backgroundColor = item.color;
+          cIco.style.color = isLightColor(item.color) ? '#14161c' : '#ffffff';
+          cIco.textContent = (item.title.charAt(0) || '+').toUpperCase();
+        } else {
+          cIco.innerHTML = CMD_ICONS[item.kind] || CMD_ICONS.command;
         }
-        row.appendChild(body);
+        el.appendChild(cIco);
 
-        var meta = document.createElement('span');
-        meta.className = 'cmd-res-meta';
-        if (t.suspended) {
-          var stag = document.createElement('span');
-          stag.className = 'cmd-res-tag warn';
-          stag.textContent = 'Suspended';
-          meta.appendChild(stag);
-        } else if (t.root && needsGrant[t.root]) {
-          var wtag = document.createElement('span');
-          wtag.className = 'cmd-res-tag warn';
-          wtag.textContent = 'Permissions';
-          meta.appendChild(wtag);
+        var cBody = document.createElement('span');
+        cBody.className = 'cmd-res-body';
+        var cTtl = document.createElement('span');
+        cTtl.className = 'cmd-res-title';
+        cTtl.textContent = item.title || '';
+        cBody.appendChild(cTtl);
+        if (item.subtitle) {
+          var cSub = document.createElement('span');
+          cSub.className = 'cmd-res-sub';
+          cSub.textContent = item.subtitle;
+          cBody.appendChild(cSub);
         }
-        var ktag = document.createElement('span');
-        ktag.className = 'cmd-res-tag';
-        ktag.textContent = tabOf(t) === 'utility' ? 'Utility' : 'App';
-        meta.appendChild(ktag);
-        row.appendChild(meta);
-        listEl.appendChild(row);
+        el.appendChild(cBody);
+
+        var cMeta = document.createElement('span');
+        cMeta.className = 'cmd-res-meta';
+        var cTag = document.createElement('span');
+        var isCopied = item.kind === 'calc' && cmdCopiedKey === cmdItemKey(item);
+        cTag.className = 'cmd-res-tag' + (isCopied ? ' ok' : (item.warn ? ' warn' : (item.kind === 'calc' ? ' accent' : '')));
+        cTag.textContent = isCopied ? 'Copied' : (item.badge || item.kind);
+        cMeta.appendChild(cTag);
+        el.appendChild(cMeta);
+        listEl.appendChild(el);
       });
       box.appendChild(listEl);
     }
@@ -1818,7 +3060,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var hItem = helperItem.item, hIdx = helperItem.idx;
       var hActive = hIdx === cmdActiveIdx;
       var footEl = document.createElement('div');
-      footEl.className = 'cmd-res-footer' + (tileItems.length ? ' has-list' : '');
+      footEl.className = 'cmd-res-footer' + (mainItems.length ? ' has-list' : '');
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.id = 'cmd-opt-' + hIdx;
@@ -2600,11 +3842,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (bar) bar.classList.toggle('helper-ready', ready);
     if (inp) {
       inp.placeholder = ready
-        ? ('Search apps or ' + askPhrase + '\u2026')
-        : 'Search apps or utilities\u2026';
+        ? ('Search apps, people, notes, or ' + askPhrase + '\u2026')
+        : 'Search apps, people, commands, or math\u2026';
       inp.setAttribute('aria-label', ready
-        ? ('Search apps and utilities, or ' + aTitle)
-        : 'Search apps and utilities');
+        ? ('Search apps, people, notes, commands, or ' + aTitle)
+        : 'Search apps, people, commands, or math');
     }
     if (askBtn) {
       var q = helperUtil.stripQuestionPrefix(cmdQuery);
@@ -6881,7 +8123,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     });
   }
 
-  function openQuickDialer() {
+  function openQuickDialer(initialQuery) {
     var back = document.getElementById('dialer-backdrop');
     if (!back) return;
     if (!back.classList.contains('open')) dialerOpener = activeFocusEl();
@@ -6893,21 +8135,18 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       return;
     }
     showDialerStage(false);
-    dialerContacts = [];
-    dialerContactsLoaded = false;
+    var seedQ = typeof initialQuery === 'string' ? initialQuery : '';
+    if (!dialerContactsLoaded) {
+      dialerContacts = [];
+    }
     var inp = document.getElementById('dialer-input');
     if (inp) {
-      inp.value = '';
+      inp.value = seedQ;
       inp.oninput = function() { renderDialerContacts(inp.value); };
       if (inp.focus) inp.focus();
     }
-    renderDialerContacts('');
+    renderDialerContacts(seedQ);
     var seq = ++dialerFetchSeq;
-    var fJson = function(url) {
-      return fetch(url)
-        .then(function(r) { return r && r.ok ? r.json() : {}; })
-        .catch(function() { return {}; });
-    };
     var fastSources = null;
     var tlonAll = dialerTlonAllCache;
     var applyDialerMerge = function() {
@@ -6924,41 +8163,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       dialerContactsLoaded = true;
       renderDialerContacts(inp ? inp.value : '');
     };
-    Promise.all([
-      fJson('/grubbery/contacts/api/overlays'),
-      fJson('/grubbery/contacts/api/profiles'),
-      fJson('/grubbery/contacts/api/book'),
-      fJson('/~/scry/contacts/v1/book.json'),
-      fJson('/~/scry/pals/json.json')
-    ]).then(function(res) {
+    loadFastContactsShared(true).then(function(fast) {
       if (seq !== dialerFetchSeq) return;
-      fastSources = {
-        overlays: res[0],
-        profiles: res[1],
-        book: res[2],
-        tlonBook: res[3],
-        pals: res[4]
-      };
-      applyDialerMerge();
-    }).catch(function() {
-      if (seq !== dialerFetchSeq) return;
-      fastSources = {};
+      fastSources = fast;
       applyDialerMerge();
     });
-    if (!dialerTlonAllCache) {
-      if (!dialerTlonAllPending) {
-        dialerTlonAllPending = fJson('/~/scry/contacts/all.json').then(function(allData) {
-          if (allData && typeof allData === 'object' && Object.keys(allData).length) {
-            dialerTlonAllCache = allData;
-          }
-          dialerTlonAllPending = null;
-          return allData || {};
-        }).catch(function() {
-          dialerTlonAllPending = null;
-          return {};
-        });
-      }
-      dialerTlonAllPending.then(function(allData) {
+    if (dialerTlonAllCache === null) {
+      loadTlonAllCached().then(function(allData) {
         if (seq !== dialerFetchSeq) return;
         tlonAll = allData;
         if (fastSources) applyDialerMerge();
@@ -7124,15 +8335,24 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       });
     }
     inp.addEventListener('input', function() {
+      if (hasTopOverlayOpen()) return;
       cmdQuery = inp.value.trim();
       cmdDropdownDismissed = false;
       cmdActiveIdx = 0;
       cmdActiveKey = null;
       if (clr) clr.style.display = cmdQuery ? '' : 'none';
+      var parsed = cmdUtil.parsePrefix(cmdQuery);
+      if (cmdQuery) {
+        ensureCmdSources(parsed.mode === 'call');
+        scheduleCmdLatticeSearch(parsed);
+      } else {
+        scheduleCmdLatticeSearch(parsed);
+      }
       syncCmdBarHelperUI();
       renderCmdResults();
     });
     inp.addEventListener('focus', function() {
+      ensureCmdSources(false, true);
       var vw = (typeof window !== 'undefined' && window.innerWidth) || 0;
       if (vw && vw <= 640) {
         var hero = document.getElementById('home-hero');
@@ -7154,7 +8374,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
     }
     inp.addEventListener('keydown', function(e) {
-      if (e.isComposing || e.keyCode === 229 || helperModalOpen()) return;
+      if (e.isComposing || e.keyCode === 229 || helperModalOpen() || hasTopOverlayOpen()) return;
       if (e.key === 'Escape') {
         if (cmdQuery) { clearCmdSearch(); } else { inp.blur(); }
       } else if (e.key === 'ArrowDown' && cmdQuery) {
@@ -7184,15 +8404,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           return;
         }
         var active = cmdResultItems[cmdActiveIdx] || cmdResultItems[0] || null;
-        if (active && active.kind === 'tile' && active.href && safeUrl(active.href)) {
+        if (active && executeCmdItem(active, true)) {
           e.preventDefault();
-          window.open(active.href, '_blank', 'noopener');
-          resetCmdSearch(false);
-          return;
-        }
-        if (active && active.kind === 'helper') {
-          e.preventDefault();
-          askFromCmdBar();
           return;
         }
         if (canPrompt && helperUtil.stripQuestionPrefix(cmdQuery)) {
