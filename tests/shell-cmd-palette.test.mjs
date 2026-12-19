@@ -9,6 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 const appJs = fs.readFileSync(path.join(repoRoot, 'desk/gub/nex/shell/ui/app.js'), 'utf8');
 const inboxUtilJs = fs.readFileSync(path.join(repoRoot, 'desk/gub/nex/shell/ui/inbox-util.js'), 'utf8');
+const permitSummaryJs = fs.readFileSync(path.join(repoRoot, 'desk/gub/nex/shell/ui/permit-summary.js'), 'utf8');
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -43,7 +44,13 @@ function createCmdHarness(opts = {}) {
     set textContent(v) { this.children = []; this._text = String(v ?? ''); }
     get innerHTML() { return this._html || this.textContent; }
     set innerHTML(v) { this.children = []; this._text = ''; this._html = String(v || ''); }
-    appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.children.push(c); return c; }
+    appendChild(c) {
+      if (c.parentNode) c.parentNode.removeChild(c);
+      c.parentNode = this;
+      this.children.push(c);
+      if (c.id) byId.set(c.id, c);
+      return c;
+    }
     removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parentNode = null; return c; }
     remove() { if (this.parentNode) this.parentNode.removeChild(this); }
     setAttribute(k, v) { this.attributes[k] = String(v); }
@@ -104,6 +111,7 @@ function createCmdHarness(opts = {}) {
   reg('stock-list');
   reg('stock-intro');
   reg('profile-backdrop');
+  reg('pref-assistant-name', 'input');
   reg('set-menu');
   reg('set-window');
   reg('set-back');
@@ -172,7 +180,14 @@ function createCmdHarness(opts = {}) {
         if (custom) return custom;
       }
       if (url === '/grubbery/contacts/api/overlays') {
-        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ '~zod': { nickname: 'Bestie' } }) });
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({
+            '~zod': { nickname: 'Lionel Gold' },
+            '~nec': { nickname: 'Paloma Gomez' }
+          })
+        });
       }
       if (url === '/grubbery/contacts/api/profiles') {
         return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ '~sampel-palnet': { nickname: 'Sammy Published' } }) });
@@ -203,7 +218,7 @@ function createCmdHarness(opts = {}) {
           status: 200,
           json: () => Promise.resolve([
             { name: 'orrery', title: 'Orrery', info: 'Daily briefing and digest', category: 'productivity', color: '#176b46', synced: false },
-            { name: 'calendar', title: 'Calendar', info: 'Already installed calendar app', category: 'productivity', color: '#2b6cb0', synced: true }
+            { name: 'synced-only', title: 'Synced Tracker', info: 'Already synced app without local tile', category: 'productivity', color: '#2b6cb0', synced: true }
           ])
         });
       }
@@ -214,11 +229,26 @@ function createCmdHarness(opts = {}) {
           json: () => Promise.resolve({
             nodes: [
               { path: 'articles', page: false },
-              { path: 'articles/rust-guide', page: true, dname: 'Rust Ownership Guide', kind: 'md', share: 'urbit' },
-              { path: 'notes/grubbery-roadmap', page: true, kind: 'md', share: 'private' }
+              { path: 'articles/rust-guide', page: true, dname: 'Rust Ownership Guide', kind: 'md', share: 'shared' },
+              { path: 'blog/public-notes', page: true, dname: 'Public Release Notes', kind: 'md', share: 'clearweb' },
+              { path: 'notes/grubbery-roadmap', page: true, kind: 'md', share: 'private' },
+              { path: 'links/external-doc', page: true, kind: 'md', link: { kind: 'remote', ship: '~zod', path: '/doc' } },
+              { path: 'dev/app-ideas', page: true, dname: 'App Ideas', kind: 'md', share: 'private' }
             ]
           })
         });
+      }
+      if (url === '/apps/grubbery/permits/asks.json') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve([
+            { app: '/apps/vault', roads: [{ path: '/sys/eyre', perms: ['poke', 'make'] }] }
+          ])
+        });
+      }
+      if (url === '/apps/grubbery/permits/approved.json') {
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
       }
       if (typeof url === 'string' && url.startsWith('/apps/calendar/window.json')) {
         const now = Date.now();
@@ -258,12 +288,13 @@ function createCmdHarness(opts = {}) {
   sandbox.open = sandbox.window.open;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
+  vm.runInContext(permitSummaryJs, sandbox, { filename: 'permit-summary.js' });
   vm.runInContext(inboxUtilJs, sandbox, { filename: 'inbox-util.js' });
   vm.runInContext(appJs, sandbox, { filename: 'app.js' });
   return { sandbox, byId, cmdInput, cmdResults, docEl, openedUrls, clipboardWrites, fetchCounts, abortedSignals, trinityPanels };
 }
 
-test('cmdUtil.evalMath handles arithmetic, precision, precedence, currency, and rejects false positives', () => {
+test('cmdUtil.evalMath handles arithmetic, precision, precedence, currency, and rejects dates/phones/ranges', () => {
   const h = createCmdHarness();
   const evalMath = (s) => h.sandbox.cmdUtil.evalMath(s);
 
@@ -285,24 +316,15 @@ test('cmdUtil.evalMath handles arithmetic, precision, precedence, currency, and 
   assert.equal(evalMath('24 / 7').display, '3.42857142857143', 'spaced division evaluates');
   assert.equal(evalMath('9 - 5').value, 4, 'spaced subtraction evaluates');
 
-  // Non-math, common ranges/ratios, and hostile inputs must return null
-  assert.equal(evalMath('42'), null);
-  assert.equal(evalMath('-5'), null);
-  assert.equal(evalMath('24/7'), null, 'unspaced ratio rejected');
-  assert.equal(evalMath('9-5'), null, 'unspaced range rejected');
-  assert.equal(evalMath('555-1234'), null, '7-digit phone number rejected');
-  assert.equal(evalMath('2024-25'), null, 'year range rejected');
-  assert.equal(evalMath('0x10+1'), null, 'hex literal rejected');
-  assert.equal(evalMath('2026-12-19'), null, 'ISO dates must not evaluate as subtraction');
-  assert.equal(evalMath('555-123-4567'), null, 'phone numbers must not evaluate as subtraction');
-  assert.equal(evalMath('127.0.0.1'), null);
-  assert.equal(evalMath('sampel-palnet'), null);
-  assert.equal(evalMath('10 / 0'), null);
-  assert.equal(evalMath('10 % 0'), null);
-  assert.equal(evalMath('2 ^ 10000'), null);
-  assert.equal(evalMath('('.repeat(25) + '1+1' + ')'.repeat(25)), null, 'excessive nesting rejected');
-  assert.equal(evalMath('process.exit(1)'), null);
-  assert.equal(evalMath('1 + alert(1)'), null);
+  // Non-math, dates, phones, ranges/ratios, and hostile inputs must return null
+  for (const bad of [
+    '42', '-5', '24/7', '9-5', '555-1234', '2024-25', '0x10+1',
+    '2026-12-19', '555-123-4567', '1-800-555-1234', '12/25/2026', '10/10/24', '2026/12/19', '3-2-1', '4-6-8',
+    '127.0.0.1', 'sampel-palnet', '10 / 0', '10 % 0', '2 ^ 10000',
+    '('.repeat(25) + '1+1' + ')'.repeat(25), 'process.exit(1)', '1 + alert(1)'
+  ]) {
+    assert.equal(evalMath(bad), null, `expected null for ${bad}`);
+  }
 });
 
 test('cmdUtil.parseDirectJump accepts safe paths/URLs and blocks XSS or protocol-relative URLs', () => {
@@ -323,29 +345,34 @@ test('cmdUtil.parseDirectJump accepts safe paths/URLs and blocks XSS or protocol
   assert.equal(jump('https://'), null);
 });
 
-test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, real Inbox, Catalog, People, and Lattice', async () => {
+test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, real PS Inbox, Catalog, People, and Lattice', async () => {
   const h = createCmdHarness();
   await wait(15);
-  vm.runInContext(`
-    applyHelperStatus({ ready: false, configured: false, funded: false, free: false, balance_micro: 0, balance_text: '' });
-    renderTiles([
-      { name: 'calendar', title: 'Calendar', info: 'Events and schedules', kind: 'app', href: '/apps/calendar', color: '#2b6cb0' },
-      { name: 'lattice', title: 'Lattice', info: 'Wiki and memory', kind: 'app', href: '/apps/lattice', color: '#5b46c4' },
-      { name: 'explorer', title: 'Explorer', info: 'Namespace browser', kind: 'utility', href: '/grubbery/explorer', color: '#333' },
-      { name: 'mempool', title: 'The Mempool', info: 'Bitcoin explorer', kind: 'app', href: '/apps/mempool', color: '#111' },
-      { name: 'secret', title: 'Secret Vault', info: 'Hidden vault', kind: 'app', hidden: true, href: '/apps/secret', color: '#222' }
-    ]);
-    widgetData = {
-      calendar: {
-        highlight: { title: 'Design Standup', subtitle: 'Room B', meta: '10:00 AM', href: '/apps/calendar' },
-        items: [{ title: 'Dentist Visit', subtitle: 'Downtown', meta: '3:00 PM', href: '/apps/calendar' }]
-      }
-    };
-    bellNotes = [
-      { id: 'ask-1', ask: true, app: 'vault', root: '/apps/vault', summary: { items: [{ label: 'Read Contacts' }] } },
-      { id: 'note-1', app: 'chat', mack: null, metadata: { title: 'Dinner plans tonight', body: 'Meet at the zebra cafe', url: '/apps/chat/dm' } },
-      { id: 'note-read', app: 'chat', mack: 1700000000000, metadata: { title: 'Already Read Message', body: 'ignore' } }
-    ];
+  // Build real pending ask through real pendingAsksResult + permit-summary.js (T4)
+  await vm.runInContext(`
+    (async () => {
+      applyHelperStatus({ ready: false, configured: false, funded: false, free: false, balance_micro: 0, balance_text: '' });
+      renderTiles([
+        { name: 'calendar', title: 'Calendar', info: 'Events and schedules', kind: 'app', href: '/apps/calendar', color: '#2b6cb0' },
+        { name: 'lattice', title: 'Lattice', info: 'Wiki and memory', kind: 'app', href: '/apps/lattice', color: '#5b46c4' },
+        { name: 'explorer', title: 'Explorer', info: 'Namespace browser', kind: 'utility', href: '/grubbery/explorer', color: '#333' },
+        { name: 'mempool', title: 'The Mempool', info: 'Bitcoin explorer', kind: 'app', href: '/apps/mempool', color: '#111' },
+        { name: 'theme-park', title: 'Theme Park', info: 'Hidden theme app', kind: 'app', hidden: true, href: '/apps/theme-park', color: '#222' },
+        { name: 'secret', title: 'Secret Vault', info: 'Hidden vault', kind: 'app', hidden: true, href: '/apps/secret', color: '#222' }
+      ]);
+      widgetData = {
+        calendar: {
+          highlight: { title: 'Design Standup', subtitle: 'Room B', meta: '10:00 AM', href: '/apps/calendar' },
+          items: [{ title: 'Dentist Visit', subtitle: 'Downtown', meta: '3:00 PM', href: '/apps/calendar' }]
+        }
+      };
+      var askRes = await pendingAsksResult();
+      bellNotes = askRes.items.concat([
+        { id: 'perm-dup', app: 'permissions', from: '/apps/shell', mack: null, metadata: { title: 'vault wants permissions', body: 'A new access request', url: '/apps/grubbery/permits?app=%2Fapps%2Fvault' } },
+        { id: 'note-1', app: 'chat', mack: null, metadata: { title: 'Dinner plans tonight', body: 'Meet at the zebra cafe', url: '/apps/chat/dm' } },
+        { id: 'note-read', app: 'chat', mack: 1700000000000, metadata: { title: 'Already Read Message', body: 'ignore' } }
+      ]);
+    })();
   `, h.sandbox);
 
   assert.match(h.cmdInput.placeholder, /Search apps, people, commands, or math/);
@@ -360,7 +387,7 @@ test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, rea
   assert.equal(h.fetchCounts['/grubbery/tiles/desks/stock'], 1);
   assert.equal(h.fetchCounts['/~/scry/contacts/all.json'] || 0, 0, 'focus alone does not trigger heavy all.json directory scry');
 
-  // 1. Inline calculator + Enter copies asynchronously and shows Copied badge with live region
+  // 1. Inline calculator + Enter copies asynchronously, shows Copied badge, and updates persistent #cmd-live region
   h.cmdInput.value = '48 * 7.5';
   h.cmdInput.dispatch('input');
   assert.equal(h.sandbox.cmdResultItems[0].kind, 'calc');
@@ -370,7 +397,10 @@ test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, rea
   await Promise.resolve();
   assert.deepEqual(h.clipboardWrites, ['360']);
   assert.match(h.cmdResults.textContent, /Copied/);
-  assert.ok(h.cmdResults.querySelector('.cmd-res-tag').getAttribute('aria-live') === 'polite');
+  const liveEl = h.byId.get('cmd-live');
+  assert.ok(liveEl, 'persistent #cmd-live live region exists outside #cmd-results');
+  assert.equal(liveEl.getAttribute('aria-live'), 'polite');
+  assert.match(liveEl.textContent, /Copied 360/);
 
   // 2. Fuzzy app search (typo) + hidden app surfaced with Hidden tag
   h.cmdInput.value = 'Calnedar';
@@ -384,10 +414,10 @@ test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, rea
   assert.equal(h.sandbox.cmdResultItems[0].tile.name, 'secret');
   assert.match(h.cmdResults.textContent, /Hidden/);
 
-  // 3. Built-in commands execute real shell modals (B1) and strong commands outrank weak subsequence tiles
+  // 3. Built-in commands execute real shell modals (B1), strong commands outrank weak/hidden tiles (N12), and modals blur #cmd-input (N16)
   h.cmdInput.value = 'theme';
   h.cmdInput.dispatch('input');
-  assert.equal(h.sandbox.cmdResultItems[0].kind, 'command', 'exact theme command outranks weak subsequence "The Mempool"');
+  assert.equal(h.sandbox.cmdResultItems[0].kind, 'command', 'exact theme command outranks both weak "The Mempool" and hidden "Theme Park"');
   assert.equal(h.sandbox.cmdResultItems[0].id, 'theme');
   h.cmdInput.dispatch('keydown', { key: 'Enter', preventDefault() {} });
   assert.equal(h.docEl.getAttribute('data-theme'), 'dark');
@@ -399,11 +429,19 @@ test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, rea
   assert.equal(h.byId.get('get-backdrop').classList.contains('open'), true, '> install opens real Install modal');
   h.byId.get('get-backdrop').classList.remove('open');
 
+  // N16: Opening Settings blurs #cmd-input and ignores palette typing/Enter behind the open modal
+  h.cmdInput.focus();
   h.cmdInput.value = '> settings';
   h.cmdInput.dispatch('input');
   assert.equal(h.sandbox.cmdResultItems[0].id, 'settings');
   h.cmdInput.dispatch('keydown', { key: 'Enter', preventDefault() {} });
   assert.equal(h.byId.get('profile-backdrop').classList.contains('open'), true, '> settings opens real Settings modal');
+  assert.equal(h.cmdInput._focused, false, '#cmd-input is blurred when Settings modal opens');
+  const themeBefore = h.docEl.getAttribute('data-theme');
+  h.cmdInput.value = 'theme';
+  h.cmdInput.dispatch('input');
+  h.cmdInput.dispatch('keydown', { key: 'Enter', preventDefault() {} });
+  assert.equal(h.docEl.getAttribute('data-theme'), themeBefore, 'palette does not flip theme behind open Settings modal');
   h.byId.get('profile-backdrop').classList.remove('open');
 
   h.cmdInput.value = '> pin link';
@@ -433,7 +471,8 @@ test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, rea
   assert.equal(h.sandbox.cmdResultItems[0].kind, 'today');
   assert.equal(h.sandbox.cmdResultItems[0].title, 'Design Standup');
 
-  // 5. Real Inbox data shapes (B2): body search, real subtitle, mack read filter, real permission ask
+  // 5. Real PS-built Inbox data shapes (B2, N4, N10): body search, mack filter, dedupe, no boilerplate match, ack on open
+  vm.runInContext('var __ackedIds = []; var __origAck = bellAck; bellAck = function(id){ __ackedIds.push(id); };', h.sandbox);
   h.cmdInput.value = 'zebra cafe';
   h.cmdInput.dispatch('input');
   const bodyHit = h.sandbox.cmdResultItems.find((x) => x.kind === 'inbox');
@@ -441,23 +480,33 @@ test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, rea
   assert.equal(bodyHit.title, 'Dinner plans tonight');
   assert.equal(bodyHit.subtitle, 'Meet at the zebra cafe', 'real copy.subtitle shown');
   assert.equal(bodyHit.href, '/apps/chat/dm');
+  h.cmdInput.dispatch('keydown', { key: 'Enter', preventDefault() {} });
+  assert.deepEqual(Array.from(vm.runInContext('__ackedIds.slice()', h.sandbox)), ['note-1'], 'opening unread inbox row acks it');
 
   h.cmdInput.value = 'already read';
   h.cmdInput.dispatch('input');
   assert.equal(h.sandbox.cmdResultItems.filter((x) => x.kind === 'inbox').length, 0, 'note with mack timestamp is excluded');
 
+  // N4: boilerplate words "things" / "these" from pendingAsksResult must NOT match pending asks
+  h.cmdInput.value = 'things';
+  h.cmdInput.dispatch('input');
+  assert.equal(h.sandbox.cmdResultItems.filter((x) => x.kind === 'inbox').length, 0, 'boilerplate "things" does not match asks');
+  h.cmdInput.value = 'these';
+  h.cmdInput.dispatch('input');
+  assert.equal(h.sandbox.cmdResultItems.filter((x) => x.kind === 'inbox').length, 0, 'boilerplate "these" does not match asks');
+
+  // N4: permission note + real pending ask for Vault deduplicate to ONE row
   h.cmdInput.value = 'vault';
   h.cmdInput.dispatch('input');
-  const askHit = h.sandbox.cmdResultItems.find((x) => x.kind === 'inbox');
-  assert.ok(askHit, 'permission ask resolves app name and matches query');
-  assert.equal(askHit.badge, 'Permission');
-  assert.match(askHit.title, /vault wants permissions/i);
-  assert.equal(askHit.subtitle, 'Read Contacts');
+  const vaultInboxHits = h.sandbox.cmdResultItems.filter((x) => x.kind === 'inbox');
+  assert.equal(vaultInboxHits.length, 1, 'duplicate shell permission note and pending ask deduplicate to one row');
+  assert.equal(vaultInboxHits[0].badge, 'Permission');
+  assert.match(vaultInboxHits[0].title, /vault wants permissions/i);
 
-  // 6. Recommended catalog: uninstalled Orrery opens Install modal; synced Calendar excluded even for "calendar"
-  h.cmdInput.value = 'calendar';
+  // 6. Recommended catalog (M14): synced-only stock app (NOT in allTiles!) is excluded by `it.synced`, uninstalled Orrery included
+  h.cmdInput.value = 'synced tracker';
   h.cmdInput.dispatch('input');
-  assert.equal(h.sandbox.cmdResultItems.filter((x) => x.kind === 'stock').length, 0, 'synced stock item excluded');
+  assert.equal(h.sandbox.cmdResultItems.filter((x) => x.kind === 'stock').length, 0, 'synced stock item excluded even without matching installed tile');
 
   h.cmdInput.value = 'digest';
   h.cmdInput.dispatch('input');
@@ -467,7 +516,7 @@ test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, rea
   assert.equal(h.byId.get('get-backdrop').classList.contains('open'), true, 'stock row opens real Install modal');
   h.byId.get('get-backdrop').classList.remove('open');
 
-  // 7. People & Stranger guard end-to-end (I1)
+  // 7. People & real Stranger guard end-to-end (I1, T1)
   h.cmdInput.value = 'andrea';
   h.cmdInput.dispatch('input');
   const personRow = h.sandbox.cmdResultItems.find((x) => x.kind === 'person');
@@ -478,8 +527,8 @@ test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, rea
   assert.equal(h.byId.get('dialer-input').value, '~lodpel-bonhut');
   vm.runInContext('closeDialerNow(false);', h.sandbox);
 
-  // Valid-@p unsaved stranger: palette Enter seeds query ('random'), NOT '~sorwyl-dalnut', so follow-up dialer Enter cannot cold-call
-  vm.runInContext('var __calledShips = []; startQuickCall = function(s){ __calledShips.push(s); };', h.sandbox);
+  // T1: Stub REAL startVoiceCall and invoke REAL submitQuickDial to prove follow-up dialer Enter cannot dial stranger
+  vm.runInContext('var __voiceCalls = []; startVoiceCall = function(s){ __voiceCalls.push(s); };', h.sandbox);
   h.cmdInput.value = 'call random';
   h.cmdInput.dispatch('input');
   await wait(25);
@@ -490,24 +539,34 @@ test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, rea
   h.cmdInput.dispatch('keydown', { key: 'Enter', preventDefault() {} });
   assert.equal(h.byId.get('dialer-backdrop').classList.contains('open'), true);
   assert.equal(h.byId.get('dialer-input').value, 'random', 'stranger Enter seeds query, never literal @p');
-  h.byId.get('dialer-input').dispatch('keydown', { key: 'Enter', preventDefault() {} });
-  assert.deepEqual(Array.from(vm.runInContext('__calledShips.slice()', h.sandbox)), [], 'follow-up Enter inside dialer must NOT auto-dial unsaved stranger');
-  vm.runInContext('closeDialerNow(false);', h.sandbox);
+  vm.runInContext('submitQuickDial({ preventDefault: function(){} });', h.sandbox);
+  assert.deepEqual(Array.from(vm.runInContext('__voiceCalls.slice()', h.sandbox)), [], 'real submitQuickDial after stranger Enter places NO call');
+  // Prove the assertion is non-vacuous: seeding the literal @p WOULD dial through submitQuickDial
+  h.byId.get('dialer-input').value = '~sorwyl-dalnut';
+  vm.runInContext('submitQuickDial({ preventDefault: function(){} });', h.sandbox);
+  assert.deepEqual(Array.from(vm.runInContext('__voiceCalls.slice()', h.sandbox)), ['~sorwyl-dalnut'], 'submitQuickDial dials when literal @p is present');
+  vm.runInContext('__voiceCalls.length = 0; closeDialerNow(false);', h.sandbox);
 
   // Active call guard: Cmd+K person execution never hangs up an in-progress call
   vm.runInContext('callState.active = true;', h.sandbox);
   h.cmdInput.value = 'call andrea';
   h.cmdInput.dispatch('input');
   h.cmdInput.dispatch('keydown', { key: 'Enter', preventDefault() {} });
-  assert.deepEqual(Array.from(vm.runInContext('__calledShips.slice()', h.sandbox)), [], 'active call is not interrupted');
+  assert.deepEqual(Array.from(vm.runInContext('__voiceCalls.slice()', h.sandbox)), [], 'active call is not interrupted');
   vm.runInContext('callState.active = false; closeDialerNow(false);', h.sandbox);
 
-  // 8. Lattice wiki local page-tree (share badges) + debounced content-search (real scopes: private, clearweb, urbit, knowledge)
+  // 8. Lattice wiki local page-tree with real share modes (shared, clearweb, private, link node) + content-search scopes
   h.cmdInput.value = 'rust ownership';
   h.cmdInput.dispatch('input');
   const wikiShared = h.sandbox.cmdResultItems.find((x) => x.kind === 'lattice');
   assert.equal(wikiShared.href, '/apps/lattice/app?name=articles%2Frust-guide');
-  assert.equal(wikiShared.badge, 'Wiki');
+  assert.equal(wikiShared.badge, 'Shared Wiki');
+
+  h.cmdInput.value = 'public release';
+  h.cmdInput.dispatch('input');
+  const wikiClearweb = h.sandbox.cmdResultItems.find((x) => x.kind === 'lattice');
+  assert.equal(wikiClearweb.badge, 'Public Wiki');
+  assert.match(wikiClearweb.subtitle, /^Public \u00b7 /);
 
   h.cmdInput.value = 'roadmap';
   h.cmdInput.dispatch('input');
@@ -515,13 +574,21 @@ test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, rea
   assert.equal(wikiPrivate.badge, 'Private Wiki');
   assert.match(wikiPrivate.subtitle, /^Private \u00b7 /);
 
+  h.cmdInput.value = 'external-doc';
+  h.cmdInput.dispatch('input');
+  const wikiLink = h.sandbox.cmdResultItems.find((x) => x.kind === 'lattice');
+  assert.equal(wikiLink.badge, 'Wiki Link', 'link node without share is NOT falsely labeled Private Wiki');
+
   h.cmdInput.value = 'wiki grubbery';
   h.cmdInput.dispatch('input');
   await wait(500);
-  const wikiKeys = h.sandbox.cmdResultItems.filter((x) => x.kind === 'lattice').map((x) => x.key);
+  const wikiHits = h.sandbox.cmdResultItems.filter((x) => x.kind === 'lattice');
+  const wikiKeys = wikiHits.map((x) => x.key);
   assert.ok(wikiKeys.includes('notes/grubbery-roadmap'), 'private scope preserved in content-search');
   assert.ok(wikiKeys.includes('blog/grubbery-launch'), 'clearweb scope preserved in content-search');
   assert.ok(wikiKeys.includes('shared/grubbery-notes'), 'urbit scope preserved in content-search');
+  assert.equal(wikiHits.find((x) => x.key === 'blog/grubbery-launch').badge, 'Public Wiki');
+  assert.equal(wikiHits.find((x) => x.key === 'shared/grubbery-notes').badge, 'Shared Wiki');
 
   h.cmdInput.value = 'memory grubbery';
   h.cmdInput.dispatch('input');
@@ -540,7 +607,6 @@ test('Cmd+K without AI supports fuzzy apps, real commands, calc copy, Today, rea
 });
 
 test('Cmd+K handles missing/rejected clipboard honestly without false Copied badge', async () => {
-  // Missing clipboard (plain HTTP LAN ship)
   const h1 = createCmdHarness({ clipboard: null });
   h1.cmdInput.value = '10 + 5';
   h1.cmdInput.dispatch('input');
@@ -548,7 +614,6 @@ test('Cmd+K handles missing/rejected clipboard honestly without false Copied bad
   await wait(10);
   assert.doesNotMatch(h1.cmdResults.textContent, /Copied/);
 
-  // Rejected clipboard write
   const h2 = createCmdHarness({ clipboard: { writeText: () => Promise.reject(new Error('denied')) } });
   h2.cmdInput.value = '10 + 5';
   h2.cmdInput.dispatch('input');
@@ -557,10 +622,12 @@ test('Cmd+K handles missing/rejected clipboard honestly without false Copied bad
   assert.doesNotMatch(h2.cmdResults.textContent, /Copied/);
 });
 
-test('Cmd+K retries after transient 500s, caches 404 all.json, avoids ~ refetch spam, and aborts stale Lattice queries', async () => {
+test('Cmd+K retries after transient 500s, preserves contacts on failed TTL refresh (N2), expires content-search TTL (N8), and handles all.json 200/404/500 cleanly (T2, N9)', async () => {
   let failTransient = true;
-  let releaseAll;
-  const allGate = new Promise((r) => { releaseAll = r; });
+  let failPartialBook = false;
+  let contentVersion = 1;
+  let releaseAll200;
+  const allGate200 = new Promise((r) => { releaseAll200 = r; });
   let slowResolve;
   const slowContentPromise = new Promise((r) => { slowResolve = r; });
 
@@ -569,8 +636,18 @@ test('Cmd+K retries after transient 500s, caches 404 all.json, avoids ~ refetch 
       if (failTransient && (url === '/grubbery/tiles/desks/stock' || url === '/apps/lattice/page-tree' || url.startsWith('/grubbery/contacts/api') || url.startsWith('/~/scry/contacts/v1') || url.startsWith('/~/scry/pals'))) {
         return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) });
       }
+      if (failPartialBook && url === '/~/scry/contacts/v1/book.json') {
+        return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) });
+      }
       if (failTransient && url.startsWith('/apps/lattice/content-search?q=grubbery')) {
         return Promise.resolve({ ok: false, status: 502, json: () => Promise.resolve(null) });
+      }
+      if (url === '/apps/lattice/content-search?q=grubbery' && contentVersion === 2) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ ok: true, rows: [['knowledge', '/project/grubbery/new-memory', '9', 'grubbery']] })
+        });
       }
       if (url === '/apps/lattice/content-search?q=slowquery') {
         return slowContentPromise;
@@ -583,7 +660,7 @@ test('Cmd+K retries after transient 500s, caches 404 all.json, avoids ~ refetch 
         });
       }
       if (url === '/~/scry/contacts/all.json') {
-        return allGate;
+        return allGate200;
       }
       return null;
     }
@@ -593,7 +670,7 @@ test('Cmd+K retries after transient 500s, caches 404 all.json, avoids ~ refetch 
     renderTiles([{ name: 'lattice', title: 'Lattice', kind: 'app', href: '/apps/lattice' }]);
   `, h.sandbox);
 
-  // I2: Transient 500 on first focus is NOT cached; second focus recovers
+  // I2 & M7: Transient 500 on first focus is NOT cached; second focus recovers stock, page-tree, AND contacts
   h.cmdInput.dispatch('focus');
   await wait(25);
   failTransient = false;
@@ -602,11 +679,38 @@ test('Cmd+K retries after transient 500s, caches 404 all.json, avoids ~ refetch 
   await wait(25);
   assert.equal(h.fetchCounts['/grubbery/tiles/desks/stock'], 2);
   assert.equal(h.fetchCounts['/apps/lattice/page-tree'], 2);
+  assert.equal(h.fetchCounts['/grubbery/contacts/api/overlays'], 2);
   h.cmdInput.value = 'digest';
   h.cmdInput.dispatch('input');
   assert.equal(h.sandbox.cmdResultItems.filter((x) => x.kind === 'stock').length, 1);
+  h.cmdInput.value = 'andrea';
+  h.cmdInput.dispatch('input');
+  assert.equal(h.sandbox.cmdResultItems.filter((x) => x.kind === 'person').length, 1, 'contacts recover after initial 500 (kills M7)');
 
-  // I2: Transient 502 on content-search is NOT cached
+  // N2: Failed TTL refresh (all 5 endpoints return 500) must NOT wipe good contacts from palette or dialerContacts
+  vm.runInContext('cmdContactsFastAt = Date.now() - 120000;', h.sandbox);
+  failTransient = true;
+  h.cmdInput.dispatch('blur');
+  h.cmdInput.dispatch('focus');
+  await wait(25);
+  h.cmdInput.value = 'andrea';
+  h.cmdInput.dispatch('input');
+  assert.equal(h.sandbox.cmdResultItems.filter((x) => x.kind === 'person').length, 1, 'failed TTL refresh keeps good contacts in palette');
+  assert.ok(vm.runInContext('dialerContacts.length', h.sandbox) > 0, 'failed TTL refresh keeps good dialerContacts');
+
+  // N2 partial failure: if v1/book.json fails while overlays succeeds, Andrea from v1/book.json is still preserved
+  failTransient = false;
+  failPartialBook = true;
+  vm.runInContext('cmdContactsFastAt = Date.now() - 120000;', h.sandbox);
+  h.cmdInput.dispatch('blur');
+  h.cmdInput.dispatch('focus');
+  await wait(25);
+  h.cmdInput.value = 'andrea';
+  h.cmdInput.dispatch('input');
+  assert.equal(h.sandbox.cmdResultItems.filter((x) => x.kind === 'person').length, 1, 'partial refresh failure preserves last good source');
+  failPartialBook = false;
+
+  // I2 & N8: Transient 502 on content-search is NOT cached; after TTL expiry, new memory is picked up
   failTransient = true;
   h.cmdInput.value = 'memory grubbery';
   h.cmdInput.dispatch('input');
@@ -618,18 +722,28 @@ test('Cmd+K retries after transient 500s, caches 404 all.json, avoids ~ refetch 
   h.cmdInput.dispatch('input');
   await wait(500);
   assert.equal(h.fetchCounts['/apps/lattice/content-search?q=grubbery'], 2);
-  assert.ok(h.sandbox.cmdResultItems.some((x) => x.kind === 'lattice' && x.scope === 'knowledge'));
+  assert.ok(h.sandbox.cmdResultItems.some((x) => x.key === '/project/grubbery/release'));
+
+  // Age content-search cache past 60s TTL (N8) and verify fresh fetch picks up new memory
+  contentVersion = 2;
+  vm.runInContext(`cmdLatticeSearchCache['memory:grubbery'].at = Date.now() - 120000;`, h.sandbox);
+  h.cmdInput.value = '';
+  h.cmdInput.dispatch('input');
+  h.cmdInput.value = 'memory grubbery';
+  h.cmdInput.dispatch('input');
+  await wait(500);
+  assert.equal(h.fetchCounts['/apps/lattice/content-search?q=grubbery'], 3);
+  assert.ok(h.sandbox.cmdResultItems.some((x) => x.key === '/project/grubbery/new-memory'), 'content-search refreshes after TTL');
 
   // AbortController aborts in-flight content-search and ignores out-of-order stale response
   h.cmdInput.value = 'wiki slowquery';
   h.cmdInput.dispatch('input');
-  await wait(500); // fires slowquery
+  await wait(500);
   h.cmdInput.value = 'wiki fastquery';
-  h.cmdInput.dispatch('input'); // aborts slowquery immediately
+  h.cmdInput.dispatch('input');
   assert.ok(h.abortedSignals.length >= 1, 'prior in-flight content-search aborted via AbortController');
-  await wait(500); // fires fastquery
+  await wait(500);
   assert.ok(h.sandbox.cmdResultItems.some((x) => x.key === 'notes/fast-hit'));
-  // Now resolve the stale slowquery response after fastquery already rendered
   slowResolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true, rows: [['private', 'notes/stale-hit', '9', 'slowquery']] }) });
   await wait(20);
   assert.ok(!h.sandbox.cmdResultItems.some((x) => x.key === 'notes/stale-hit'), 'stale out-of-order response must not overwrite current results');
@@ -641,28 +755,46 @@ test('Cmd+K retries after transient 500s, caches 404 all.json, avoids ~ refetch 
   }
   assert.equal(h.fetchCounts['/~/scry/contacts/all.json'] || 0, 0, '~ in general mode does not fetch all.json');
 
-  // I3: Pending all.json across multiple `call ` keystrokes attaches only ONE merge listener, and 404 caches {}
+  // T2 & M2: Pending all.json across 6 call-mode keystrokes resolves with 200 contact and runs mergeContacts EXACTLY ONCE
   vm.runInContext('var __merges = 0; var __origMerge = dialerUtil.mergeContacts; dialerUtil.mergeContacts = function(s){ __merges++; return __origMerge(s); };', h.sandbox);
-  for (const s of ['call a', 'call an', 'call and', 'call andr', 'call andre']) {
+  for (const s of ['call b', 'call bu', 'call bus', 'call busb', 'call busby', 'call busby ']) {
     h.cmdInput.value = s;
     h.cmdInput.dispatch('input');
   }
   const mergesBefore = vm.runInContext('__merges', h.sandbox);
-  releaseAll({ ok: false, status: 404, json: () => Promise.resolve({}) });
-  await wait(20);
-  assert.equal(vm.runInContext('__merges', h.sandbox) - mergesBefore, 0, '404 all.json does not spam merges');
-  assert.equal(h.fetchCounts['/~/scry/contacts/all.json'], 1);
-  // Subsequent `call ` query does not refetch after 404
-  h.cmdInput.value = 'call bob';
-  h.cmdInput.dispatch('input');
-  await wait(20);
-  assert.equal(h.fetchCounts['/~/scry/contacts/all.json'], 1, '404 all.json cached as empty without refetching');
+  releaseAll200({ ok: true, status: 200, json: () => Promise.resolve({ '~bus': { nickname: 'Busby' } }) });
+  await wait(25);
+  assert.equal(vm.runInContext('__merges', h.sandbox) - mergesBefore, 1, 'pending all.json resolution triggers exactly 1 merge (kills M2)');
+
+  // N9 & I3: Separate harness for 404 caching and 500 backoff on all.json
+  const h404 = createCmdHarness({
+    onFetch: (url) => url === '/~/scry/contacts/all.json' ? Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) }) : null
+  });
+  for (const s of ['call a', 'call ab', 'call abc']) {
+    h404.cmdInput.value = s;
+    h404.cmdInput.dispatch('input');
+    await wait(10);
+  }
+  assert.equal(h404.fetchCounts['/~/scry/contacts/all.json'], 1, '404 all.json cached without refetching');
+
+  const h500 = createCmdHarness({
+    onFetch: (url) => url === '/~/scry/contacts/all.json' ? Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) }) : null
+  });
+  for (const s of ['call a', 'call ab', 'call abc', 'call abcd', 'call abcde', 'call abcdef']) {
+    h500.cmdInput.value = s;
+    h500.cmdInput.dispatch('input');
+    await wait(10);
+  }
+  assert.equal(h500.fetchCounts['/~/scry/contacts/all.json'], 1, '500 all.json backs off instead of refetching on every keystroke (N9)');
 });
 
-test('Cmd+K preserves ordinary tiles under keyword prefixes and keeps Ask AI / Shift+Enter when AI is on', async () => {
+test('Cmd+K ranks strong tiles ahead of fuzzy people/pages in prefix modes (N3, N14) and keeps Ask AI / Shift+Enter', async () => {
   const asked = [];
   const h = createCmdHarness({
     onFetch: (url, init) => {
+      if (url === '/apps/grubbery/helper/status') {
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ready: true, configured: true, funded: true, free: false, balance_micro: 5000000, balance_text: '$5.00', mode: 'proxy' }) });
+      }
       if (url === '/apps/grubbery/helper/stream' || url === '/apps/grubbery/helper/ask') {
         asked.push(JSON.parse(init.body));
         return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: () => Promise.resolve({ answer: 'ok' }) });
@@ -673,12 +805,36 @@ test('Cmd+K preserves ordinary tiles under keyword prefixes and keeps Ask AI / S
   vm.runInContext(`
     applyHelperStatus({ ready: true, configured: true, funded: true, free: false, balance_micro: 5000000, balance_text: '$5.00', mode: 'proxy' });
     renderTiles([
+      { name: 'lattice', title: 'Lattice', info: 'Wiki', kind: 'app', href: '/apps/lattice' },
       { name: 'notes-app', title: 'Notes App', info: 'Scratch pad', kind: 'app', href: '/apps/notes-app' },
       { name: 'local-notes', title: 'Local Notes', info: 'Quick local notes', kind: 'app', href: '/apps/local-notes' },
       { name: 'call-log', title: 'Call Log', info: 'Recent calls', kind: 'app', href: '/apps/call-log' },
       { name: 'mem-stats', title: 'Mem Stats', info: 'Memory usage', kind: 'app', href: '/apps/mem-stats' }
     ]);
+    var __calls = [];
+    startVoiceCall = function(s){ __calls.push(s); };
   `, h.sandbox);
+
+  // Warm contacts (includes Lionel Gold & Paloma Gomez whose names subsequence-match "log") and Lattice page-tree (includes dev/app-ideas)
+  h.cmdInput.dispatch('focus');
+  await wait(25);
+
+  // N3: `call log` + Enter MUST open Call Log tile and place ZERO calls despite Lionel Gold / Paloma Gomez
+  h.cmdInput.value = 'call log';
+  h.cmdInput.dispatch('input');
+  assert.equal(h.sandbox.cmdResultItems[0].kind, 'tile', 'exact "Call Log" tile ranks ahead of subsequence-matched Lionel Gold');
+  assert.equal(h.sandbox.cmdResultItems[0].tile.name, 'call-log');
+  h.cmdInput.dispatch('keydown', { key: 'Enter', preventDefault() {} });
+  assert.deepEqual(Array.from(vm.runInContext('__calls.slice()', h.sandbox)), [], 'call log + Enter never dials Lionel Gold');
+  assert.equal(h.openedUrls[h.openedUrls.length - 1], '/apps/call-log');
+
+  // N14: `notes app` + Enter MUST open Notes App tile ahead of Lattice page `dev/app-ideas`
+  h.cmdInput.value = 'notes app';
+  h.cmdInput.dispatch('input');
+  assert.equal(h.sandbox.cmdResultItems[0].kind, 'tile', 'exact "Notes App" tile ranks ahead of Lattice page dev/app-ideas');
+  assert.equal(h.sandbox.cmdResultItems[0].tile.name, 'notes-app');
+  h.cmdInput.dispatch('keydown', { key: 'Enter', preventDefault() {} });
+  assert.equal(h.openedUrls[h.openedUrls.length - 1], '/apps/notes-app');
 
   // I4: keyword-prefixed ordinary app searches still surface matching tiles AND Ask AI row
   for (const [q, tileName] of [['notes app', 'notes-app'], ['notes local', 'local-notes'], ['call log', 'call-log'], ['mem stats', 'mem-stats']]) {
@@ -688,11 +844,12 @@ test('Cmd+K preserves ordinary tiles under keyword prefixes and keeps Ask AI / S
     assert.ok(h.sandbox.cmdResultItems.some((x) => x.kind === 'helper'), `${q} keeps Ask AI row`);
   }
 
-  // I4: natural AI prompts starting with prefix words keep Ask row
-  for (const q of ['memory usage of my ship', 'call my mom please', '> what is grubbery', '24/7', '9-5']) {
+  // I4 & N5: natural AI prompts and dates/phones keep Ask row and Enter asks AI
+  for (const q of ['memory usage of my ship', 'call my mom please', '> what is grubbery', '24/7', '9-5', '12/25/2026', '1-800-555-1234']) {
     h.cmdInput.value = q;
     h.cmdInput.dispatch('input');
     assert.ok(h.sandbox.cmdResultItems.some((x) => x.kind === 'helper'), `${q} keeps Ask AI row`);
+    assert.equal(h.sandbox.cmdResultItems.some((x) => x.kind === 'calc'), false, `${q} does not trigger calc`);
   }
 
   // Shift+Enter forces Ask AI even when a tile is top match

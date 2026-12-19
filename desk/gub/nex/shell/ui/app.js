@@ -558,6 +558,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     document.getElementById('profile-backdrop').classList.add('open');
     document.getElementById('prof-copied').textContent = '';
+    if (nameInp && typeof nameInp.focus === 'function') nameInp.focus();
     fetch('/apps/grubbery/profile.json')
       .then(function(r) { return r.json(); })
       .then(function(p) {
@@ -1508,6 +1509,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
   var CMD_RESULT_LIMIT = 50;
   var CMD_CACHE_TTL_MS = 60000;
+  var CMD_TLON_ERR_BACKOFF_MS = 15000;
   var cmdDropdownDismissed = false;
   var cmdResultItems = [];
   var cmdActiveIdx = 0;
@@ -1519,6 +1521,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var cmdContactsFastCache = null;
   var cmdContactsFastAt = 0;
   var cmdContactsFastPending = null;
+  var dialerTlonAllFailAt = 0;
   var cmdLatticePagesCache = null;
   var cmdLatticePagesAt = 0;
   var cmdLatticePagesPending = null;
@@ -1532,6 +1535,26 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var cmdCopiedTimer = null;
   var cmdCopiedKey = '';
   var cmdTlonAllMergeAttached = false;
+  var cmdLiveEl = null;
+
+  function announceCmdLive(msg) {
+    if (typeof document === 'undefined') return;
+    if (!cmdLiveEl) {
+      cmdLiveEl = document.getElementById('cmd-live');
+      if (!cmdLiveEl) {
+        var host = document.getElementById('cmd-bar') || document.body;
+        if (!host) return;
+        cmdLiveEl = document.createElement('div');
+        cmdLiveEl.id = 'cmd-live';
+        cmdLiveEl.className = 'sr-only';
+        cmdLiveEl.setAttribute('aria-live', 'polite');
+        cmdLiveEl.setAttribute('aria-atomic', 'true');
+        host.appendChild(cmdLiveEl);
+      }
+    }
+    cmdLiveEl.textContent = '';
+    cmdLiveEl.textContent = String(msg || '');
+  }
 
   var CMD_ICONS = {
     calc: '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="11" x2="8" y2="11.01"/><line x1="12" y1="11" x2="12" y2="11.01"/><line x1="16" y1="11" x2="16" y2="11.01"/><line x1="8" y1="15" x2="8" y2="15.01"/><line x1="12" y1="15" x2="12" y2="15.01"/><line x1="16" y1="15" x2="16" y2="15.01"/><line x1="8" y1="19" x2="16" y2="19"/></svg>',
@@ -1574,13 +1597,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     function evalMath(raw) {
       var s = String(raw || '').trim();
       if (!s || s.length > 120) return null;
-      // Reject ISO dates, phone-like strings, IPv4 addresses, hex literals, bare two-number
-      // ratios/ranges without spaces (24/7, 9-5, 555-1234, 2024-25), and Urbit @p/paths
+      // Reject dates, phone-like strings, IPv4 addresses, hex literals, bare unspaced
+      // number runs joined only by '-' or '/' (24/7, 9-5, 555-1234, 1-800-555-1234,
+      // 12/25/2026, 2024-25), and Urbit @p/paths. Spaced expressions like "24 / 7" evaluate.
       if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(s)) return null;
       if (/^\+?\d{1,3}[\s.-]\d{3}[\s.-]\d{4}$/.test(s)) return null;
       if (/^\d+\.\d+\.\d+/.test(s)) return null;
       if (/\b0[xX][0-9a-fA-F]/.test(s)) return null;
-      if (/^\d+(?:\.\d+)?[-\/]\d+(?:\.\d+)?$/.test(s)) return null;
+      if (/^\d+(?:\.\d+)?(?:[-\/]\d+(?:\.\d+)?)+$/.test(s)) return null;
       if (s.indexOf('~') >= 0 || s.indexOf('://') >= 0 || s.charAt(0) === '/') return null;
 
       // Normalize unicode multiply/divide and standalone 'x' between numbers/parens
@@ -1864,12 +1888,23 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var q = String(query || '').trim().toLowerCase();
       if (!q || q.length < 2 || !Array.isArray(notes) || !notes.length) return [];
       var dismissed = dismissedMap || {};
-      var out = [];
-      for (var i = 0; i < notes.length; i++) {
-        var n = notes[i];
-        if (!n || typeof n !== 'object') continue;
+      var asks = [];
+      var nonAsks = [];
+      for (var k = 0; k < notes.length; k++) {
+        var raw = notes[k];
+        if (!raw || typeof raw !== 'object') continue;
         // Real read flag on inbox items is `mack` (timestamp or null)
-        if (n.mack != null || (n.id && dismissed[n.id])) continue;
+        if (raw.mack != null || (raw.id && dismissed[raw.id])) continue;
+        if (raw.ask) asks.push(raw);
+        else nonAsks.push(raw);
+      }
+      if (inboxApi && typeof inboxApi.dedupeDashboardUnread === 'function' && asks.length && nonAsks.length) {
+        nonAsks = inboxApi.dedupeDashboardUnread(nonAsks, asks, permitSummaryApi);
+      }
+      var activeNotes = asks.concat(nonAsks);
+      var out = [];
+      for (var i = 0; i < activeNotes.length; i++) {
+        var n = activeNotes[i];
         var kind = inboxApi && typeof inboxApi.classify === 'function' ? inboxApi.classify(n) : (n.ask ? 'permission' : 'app');
         var appInfo = (inboxApi && typeof inboxApi.resolveApp === 'function')
           ? inboxApi.resolveApp(n, tilesForInbox || [], permitSummaryApi)
@@ -1878,29 +1913,44 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           ? inboxApi.formatCopy(n, kind, appInfo, permitSummaryApi)
           : { title: (n.metadata && n.metadata.title) || n.app || 'Notification', subtitle: (n.metadata && n.metadata.body) || '' };
         var md = (n.metadata && typeof n.metadata === 'object') ? n.metadata : {};
-        var title = String(copy.title || md.title || '').trim();
-        var subtitle = String(copy.subtitle || md.body || '').trim();
-        var mdTitle = String(md.title || '').trim();
-        var mdBody = String(md.body || '').trim();
+        var title = String(copy.title || (!n.ask && md.title) || '').trim();
+        var subtitle = String(copy.subtitle || (!n.ask && md.body) || '').trim();
         var appName = String((appInfo && appInfo.name) || n.app || '').trim();
         var st = scoreFn(q, title, false, false);
         var ss = subtitle ? scoreFn(q, subtitle, false, false) : -1;
-        var smt = (mdTitle && mdTitle !== title) ? scoreFn(q, mdTitle, false, false) : -1;
-        var smb = (mdBody && mdBody !== subtitle) ? scoreFn(q, mdBody, false, false) : -1;
         var sa = appName ? scoreFn(q, appName, false, false) : -1;
         var best = Math.max(
           st,
-          smt,
           ss >= 0 ? (ss - 30) : -1,
-          smb >= 0 ? (smb - 30) : -1,
           sa >= 0 ? (sa - 20) : -1
         );
+        if (n.ask) {
+          // Score summarized permission labels instead of boilerplate metadata.title ("This app wants to do these things:")
+          var askSum = n.summary || (permitSummaryApi && typeof permitSummaryApi.summarizeAsk === 'function' ? permitSummaryApi.summarizeAsk(n.askData) : null);
+          if (askSum && Array.isArray(askSum.items)) {
+            for (var si = 0; si < askSum.items.length; si++) {
+              var lbl = askSum.items[si] && askSum.items[si].label ? String(askSum.items[si].label) : '';
+              if (!lbl) continue;
+              var sl = scoreFn(q, lbl, false, false);
+              if (sl >= 0) best = Math.max(best, sl - 30);
+            }
+          }
+        } else {
+          var mdTitle = String(md.title || '').trim();
+          var mdBody = String(md.body || '').trim();
+          if (mdTitle && mdTitle !== title) best = Math.max(best, scoreFn(q, mdTitle, false, false));
+          if (mdBody && mdBody !== subtitle) {
+            var smb = scoreFn(q, mdBody, false, false);
+            if (smb >= 0) best = Math.max(best, smb - 30);
+          }
+        }
         if (best < 360) continue;
         var noteUrl = (inboxApi && typeof inboxApi.safeNoteUrl === 'function') ? inboxApi.safeNoteUrl(n, kind) : '';
         var href = noteUrl || (kind === 'permission' ? '/apps/grubbery/permits' : '/grubbery/inbox');
         out.push({
           kind: 'inbox',
           id: String(n.id || ('n-' + i)),
+          noteId: !n.ask && n.id ? String(n.id) : '',
           title: title || appName || 'Notification',
           subtitle: subtitle || (kind === 'permission' ? 'Pending permission request' : 'Unread notification'),
           href: href,
@@ -1988,15 +2038,20 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         var href = latticeHref('page', path, safeLocalFn);
         if (!href) continue;
         var share = String(p.share || '').toLowerCase();
-        var isPrivate = !share || share === 'private';
+        var isLinkNode = !share && !!p.link;
+        var isPrivate = share === 'private' || (!share && !isLinkNode);
+        var isClearweb = share === 'clearweb';
+        var badge = isLinkNode ? 'Wiki Link'
+          : (isClearweb ? 'Public Wiki' : (isPrivate ? 'Private Wiki' : 'Shared Wiki'));
+        var subPrefix = isPrivate ? 'Private \u00b7 ' : (isClearweb ? 'Public \u00b7 ' : '');
         out.push({
           kind: 'lattice',
           scope: 'page',
           key: path,
           title: title,
-          subtitle: isPrivate ? ('Private \u00b7 ' + path) : path,
+          subtitle: subPrefix + path,
           href: href,
-          badge: isPrivate ? 'Private Wiki' : 'Wiki',
+          badge: badge,
           score: best + 40
         });
       }
@@ -2029,14 +2084,18 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           if (!href) continue;
           var title = key.split('/').filter(Boolean).pop() || key;
           var isPrivate = isMem || scope === 'private';
+          var isClearweb = !isMem && scope === 'clearweb';
+          var cBadge = isMem ? 'Private Memory'
+            : (isClearweb ? 'Public Wiki' : (isPrivate ? 'Private Wiki' : 'Shared Wiki'));
+          var cSubPrefix = isPrivate ? 'Private \u00b7 ' : (isClearweb ? 'Public \u00b7 ' : '');
           agg[id] = {
             kind: 'lattice',
             scope: isMem ? 'knowledge' : 'page',
             key: key,
             title: title,
-            subtitle: isPrivate ? ('Private \u00b7 ' + key) : key,
+            subtitle: cSubPrefix + key,
             href: href,
-            badge: isMem ? 'Private Memory' : (isPrivate ? 'Private Wiki' : 'Wiki'),
+            badge: cBadge,
             terms: Object.create(null),
             termCount: 0,
             tfSum: 0
@@ -2110,17 +2169,20 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     ]).then(function(res) {
       cmdContactsFastPending = null;
       var anyOk = res.some(function(r) { return r && r.ok; });
-      var merged = {
-        overlays: (res[0] && res[0].ok && res[0].data) || {},
-        profiles: (res[1] && res[1].ok && res[1].data) || {},
-        book: (res[2] && res[2].ok && res[2].data) || {},
-        tlonBook: (res[3] && res[3].ok && res[3].data) || {},
-        pals: (res[4] && res[4].ok && res[4].data) || {}
-      };
-      if (anyOk) {
-        cmdContactsFastCache = merged;
-        cmdContactsFastAt = Date.now();
+      var prev = cmdContactsFastCache;
+      if (!anyOk) {
+        return prev || { overlays: {}, profiles: {}, book: {}, tlonBook: {}, pals: {} };
       }
+      // Preserve last good value for any individual source that failed transiently
+      var merged = {
+        overlays: (res[0] && res[0].ok && res[0].data) || (prev && prev.overlays) || {},
+        profiles: (res[1] && res[1].ok && res[1].data) || (prev && prev.profiles) || {},
+        book: (res[2] && res[2].ok && res[2].data) || (prev && prev.book) || {},
+        tlonBook: (res[3] && res[3].ok && res[3].data) || (prev && prev.tlonBook) || {},
+        pals: (res[4] && res[4].ok && res[4].data) || (prev && prev.pals) || {}
+      };
+      cmdContactsFastCache = merged;
+      cmdContactsFastAt = Date.now();
       return merged;
     }).catch(function() {
       cmdContactsFastPending = null;
@@ -2132,19 +2194,26 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function loadTlonAllCached() {
     if (dialerTlonAllCache !== null) return Promise.resolve(dialerTlonAllCache);
     if (dialerTlonAllPending) return dialerTlonAllPending;
+    if (dialerTlonAllFailAt && (Date.now() - dialerTlonAllFailAt) < CMD_TLON_ERR_BACKOFF_MS) {
+      return Promise.resolve({});
+    }
     dialerTlonAllPending = fetchJsonStatus('/~/scry/contacts/all.json').then(function(res) {
       dialerTlonAllPending = null;
       if (res && res.ok && res.data && typeof res.data === 'object') {
+        dialerTlonAllFailAt = 0;
         dialerTlonAllCache = res.data;
         return dialerTlonAllCache;
       }
-      // Cache empty on definitive 404 (ship without Tlon contacts), but leave null on 5xx/network error so next open retries
+      // Cache empty on definitive 404 (ship without Tlon contacts); back off 15s on 5xx/network errors
       if (res && res.status === 404) {
         dialerTlonAllCache = {};
+      } else {
+        dialerTlonAllFailAt = Date.now();
       }
       return {};
     }).catch(function() {
       dialerTlonAllPending = null;
+      dialerTlonAllFailAt = Date.now();
       return {};
     });
     return dialerTlonAllPending;
@@ -2234,8 +2303,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       return;
     }
     var cacheKey = parsed.scopeFilter + ':' + q.toLowerCase();
-    if (Object.prototype.hasOwnProperty.call(cmdLatticeSearchCache, cacheKey)) {
-      cmdLatticeLiveHits = cmdLatticeSearchCache[cacheKey];
+    var cachedEntry = Object.prototype.hasOwnProperty.call(cmdLatticeSearchCache, cacheKey) ? cmdLatticeSearchCache[cacheKey] : null;
+    if (cachedEntry && (Date.now() - cachedEntry.at) < CMD_CACHE_TTL_MS) {
+      cmdLatticeLiveHits = cachedEntry.hits;
       cmdLatticeLiveQuery = cacheKey;
       return;
     }
@@ -2251,12 +2321,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           if (seq !== cmdLatticeSearchSeq) return;
           if (!res || !res.ok || !res.data) return;
           var hits = cmdUtil.parseLatticeContentHits(res.data, parsed.scopeFilter, inboxUtil.safeLocalUrl);
-          if (cmdLatticeSearchKeys.length >= 32) {
-            var evict = cmdLatticeSearchKeys.shift();
-            delete cmdLatticeSearchCache[evict];
+          if (!Object.prototype.hasOwnProperty.call(cmdLatticeSearchCache, cacheKey)) {
+            if (cmdLatticeSearchKeys.length >= 32) {
+              var evict = cmdLatticeSearchKeys.shift();
+              delete cmdLatticeSearchCache[evict];
+            }
+            cmdLatticeSearchKeys.push(cacheKey);
           }
-          cmdLatticeSearchCache[cacheKey] = hits;
-          cmdLatticeSearchKeys.push(cacheKey);
+          cmdLatticeSearchCache[cacheKey] = { hits: hits, at: Date.now() };
           cmdLatticeLiveHits = hits;
           cmdLatticeLiveQuery = cacheKey;
           if (cmdQuery) renderCmdResults();
@@ -2447,6 +2519,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return parts.join('\u0000');
   }
 
+  function blurCmdInput() {
+    var inp = document.getElementById('cmd-input');
+    if (inp && typeof inp.blur === 'function') inp.blur();
+  }
+
   function executeCmdItem(item, fromKeyboard) {
     if (!item) return false;
     if (item.kind === 'tile') {
@@ -2464,6 +2541,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
         Promise.resolve(navigator.clipboard.writeText(item.copyText)).then(function() {
           cmdCopiedKey = key;
+          announceCmdLive('Copied ' + item.copyText + ' to clipboard');
           if (cmdCopiedTimer) clearTimeout(cmdCopiedTimer);
           cmdCopiedTimer = setTimeout(function() {
             cmdCopiedTimer = null;
@@ -2477,12 +2555,16 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     if (item.kind === 'jump' || item.kind === 'today' || item.kind === 'inbox' || item.kind === 'lattice') {
       if (!item.href || !safeUrl(item.href)) return false;
+      if (item.kind === 'inbox' && !item.warn && item.noteId && typeof bellAck === 'function') {
+        bellAck(item.noteId);
+      }
       window.open(item.href, '_blank', 'noopener');
       resetCmdSearch(false);
       return true;
     }
     if (item.kind === 'stock') {
       resetCmdSearch(false);
+      blurCmdInput();
       if (typeof openAdd === 'function') openAdd('ships', 'stock');
       return true;
     }
@@ -2491,6 +2573,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (!c || !c.ship) return false;
       if (callState.active) {
         resetCmdSearch(false);
+        blurCmdInput();
         openQuickDialer('');
         return true;
       }
@@ -2498,10 +2581,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       // and never pre-fill their literal ~@p into the dialer (which a second Enter would dial).
       if (fromKeyboard && item.directCall && !item.canEnterCall) {
         resetCmdSearch(false);
+        blurCmdInput();
         openQuickDialer(item.query || '');
         return true;
       }
       resetCmdSearch(false);
+      blurCmdInput();
       if (item.directCall) {
         openQuickDialer(c.ship);
         startQuickCall(c.ship, c.petName || c.nick, c);
@@ -2516,16 +2601,17 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         window.open(item.href, '_blank', 'noopener');
         return true;
       }
-      if (item.id === 'call') openQuickDialer('');
-      else if (item.id === 'install') { if (typeof openAdd === 'function') openAdd('ships', 'stock'); }
-      else if (item.id === 'pin-link') { if (typeof addTile === 'function') addTile(); }
-      else if (item.id === 'settings') { if (typeof openSettings === 'function') openSettings(); }
+      if (item.id === 'call') { blurCmdInput(); openQuickDialer(''); }
+      else if (item.id === 'install') { blurCmdInput(); if (typeof openAdd === 'function') openAdd('ships', 'stock'); }
+      else if (item.id === 'pin-link') { blurCmdInput(); if (typeof addTile === 'function') addTile(); }
+      else if (item.id === 'settings') { blurCmdInput(); if (typeof openSettings === 'function') openSettings(); }
       else if (item.id === 'theme') {
         var nextTheme = (document.documentElement && document.documentElement.getAttribute('data-theme') === 'dark') ? 'light' : 'dark';
         applyTheme(nextTheme);
         if (typeof savePrefs === 'function') savePrefs({ theme: nextTheme });
       }
       else if (item.id === 'drawer') {
+        blurCmdInput();
         if (typeof openAppDrawer === 'function') openAppDrawer();
       }
       return true;
@@ -2553,22 +2639,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var isDark = document.documentElement && document.documentElement.getAttribute('data-theme') === 'dark';
     var items = [];
 
-    var pushTileMatches = function(queryStr, limit) {
-      var tileMatches = getCmdMatches(queryStr);
-      if (limit && tileMatches.length > limit) tileMatches = tileMatches.slice(0, limit);
-      var matchedHrefs = Object.create(null);
-      tileMatches.forEach(function(t) {
-        var href = (t.href && safeUrl(t.href)) ? t.href : '';
-        if (href) matchedHrefs[href.replace(/\/+$/, '').toLowerCase()] = true;
-        items.push({
-          kind: 'tile',
-          tile: t,
-          href: href
-        });
-      });
-      return matchedHrefs;
-    };
-
     if (explicit && canPrompt) {
       items.push({ kind: 'helper', mode: ready ? 'ask' : 'topup', query: qText });
     } else if (parsed.mode === 'command') {
@@ -2577,6 +2647,18 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         items.push({ kind: 'helper', mode: ready ? 'ask' : 'topup', query: qText });
       }
     } else if (parsed.mode === 'call') {
+      var qlCall = q.toLowerCase();
+      var callTiles = getCmdMatches(q).slice(0, 4);
+      var strongCallTiles = [];
+      var weakCallTiles = [];
+      callTiles.forEach(function(t) {
+        var href = (t.href && safeUrl(t.href)) ? t.href : '';
+        var entry = { kind: 'tile', tile: t, href: href };
+        if (!t.hidden && rankCmdMatch(t, qlCall) >= 600) strongCallTiles.push(entry);
+        else weakCallTiles.push(entry);
+      });
+      // Put strong exact/prefix tile matches (e.g. "Call Log") ahead of person rows so Enter never dials by mistake
+      strongCallTiles.forEach(function(x) { items.push(x); });
       var callRecents = readCallRecents();
       var callSugs = dialerUtil.buildDialSuggestions(callRecents, dialerContacts, parsed.query, isValidShipPatp).slice(0, 8);
       callSugs.forEach(function(c) {
@@ -2593,12 +2675,23 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           canEnterCall: canEnter
         });
       });
-      // Also keep matching tiles for ordinary queries starting with "call ..." (e.g. "call log")
-      pushTileMatches(q, 4);
+      weakCallTiles.forEach(function(x) { items.push(x); });
       if (canPrompt) {
         items.push({ kind: 'helper', mode: ready ? 'ask' : 'topup', query: qText });
       }
     } else if (parsed.mode === 'lattice') {
+      var qlLat = q.toLowerCase();
+      var latTiles = getCmdMatches(q).slice(0, 4);
+      var strongLatTiles = [];
+      var weakLatTiles = [];
+      latTiles.forEach(function(t) {
+        var href = (t.href && safeUrl(t.href)) ? t.href : '';
+        var entry = { kind: 'tile', tile: t, href: href };
+        if (!t.hidden && rankCmdMatch(t, qlLat) >= 600) strongLatTiles.push(entry);
+        else weakLatTiles.push(entry);
+      });
+      // Put strong exact/prefix tile matches (e.g. "Notes App", "Local Notes") ahead of Lattice hits
+      strongLatTiles.forEach(function(x) { items.push(x); });
       var lq = parsed.query;
       var lSeen = Object.create(null);
       if (hasLatticeApp()) {
@@ -2609,7 +2702,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           });
         }
         var lCacheKey = parsed.scopeFilter + ':' + lq.toLowerCase();
-        var liveHits = (cmdLatticeLiveQuery === lCacheKey) ? cmdLatticeLiveHits : (cmdLatticeSearchCache[lCacheKey] || []);
+        var lCached = Object.prototype.hasOwnProperty.call(cmdLatticeSearchCache, lCacheKey) ? cmdLatticeSearchCache[lCacheKey] : null;
+        var liveHits = (cmdLatticeLiveQuery === lCacheKey)
+          ? cmdLatticeLiveHits
+          : ((lCached && (Date.now() - lCached.at) < CMD_CACHE_TTL_MS) ? lCached.hits : []);
         liveHits.forEach(function(hit) {
           var dk = (hit.scope === 'knowledge' ? 'k:' : 'p:') + hit.key;
           if (lSeen[dk]) return;
@@ -2617,8 +2713,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           items.push(hit);
         });
       }
-      // Keep matching installed tiles so queries like "notes app" or "mem stats" still find tiles
-      pushTileMatches(q, 4);
+      weakLatTiles.forEach(function(x) { items.push(x); });
       if (canPrompt) {
         items.push({ kind: 'helper', mode: ready ? 'ask' : 'topup', query: qText });
       }
@@ -2646,7 +2741,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         var href = (t.href && safeUrl(t.href)) ? t.href : '';
         if (href) matchedTileHrefs[href.replace(/\/+$/, '').toLowerCase()] = true;
         var entry = { kind: 'tile', tile: t, href: href };
-        if (rankCmdMatch(t, qlLow) >= 360) strongTiles.push(entry);
+        if (!t.hidden && rankCmdMatch(t, qlLow) >= 360) strongTiles.push(entry);
         else weakTiles.push(entry);
       });
 
@@ -2688,7 +2783,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           latticeItems.push(hit);
         });
         var gCacheKey = 'all:' + q.toLowerCase();
-        var gLive = (cmdLatticeLiveQuery === gCacheKey) ? cmdLatticeLiveHits : (cmdLatticeSearchCache[gCacheKey] || []);
+        var gCached = Object.prototype.hasOwnProperty.call(cmdLatticeSearchCache, gCacheKey) ? cmdLatticeSearchCache[gCacheKey] : null;
+        var gLive = (cmdLatticeLiveQuery === gCacheKey)
+          ? cmdLatticeLiveHits
+          : ((gCached && (Date.now() - gCached.at) < CMD_CACHE_TTL_MS) ? gCached.hits : []);
         gLive.forEach(function(hit) {
           if (latticeItems.length >= 5) return;
           var dk = (hit.scope === 'knowledge' ? 'k:' : 'p:') + hit.key;
@@ -2701,8 +2799,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var stockMatches = cmdUtil.matchStockItems(cmdStockCache, allTiles, q, dialerUtil.fuzzyScore);
       var hasNonTileExtras = !!(todayMatches.length || inboxMatches.length || peopleItems.length || latticeItems.length || stockMatches.length);
       var tileCap = hasNonTileExtras ? 8 : CMD_RESULT_LIMIT;
-      var orderedTiles = strongTiles.concat(weakTiles);
-      // Strong tiles first, then strong commands (beats weak subsequence tiles like "theme" -> "The Mempool"),
+      // Strong visible tiles first, then strong commands (beats weak subsequence and hidden tiles),
       // then remaining tiles, then remaining commands and ship content.
       var keptStrongTiles = strongTiles.slice(0, tileCap);
       var remTileBudget = Math.max(0, tileCap - keptStrongTiles.length);
@@ -2893,6 +2990,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           el.target = '_blank';
           el.rel = 'noopener';
           el.addEventListener('click', function(e) {
+            if (item.kind === 'inbox' && !item.warn && item.noteId && typeof bellAck === 'function') {
+              bellAck(item.noteId);
+            }
             if (e && (e.ctrlKey || e.metaKey || e.shiftKey)) return;
             setTimeout(function() { resetCmdSearch(false); }, 0);
           });
@@ -2936,7 +3036,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         var cTag = document.createElement('span');
         var isCopied = item.kind === 'calc' && cmdCopiedKey === cmdItemKey(item);
         cTag.className = 'cmd-res-tag' + (isCopied ? ' ok' : (item.warn ? ' warn' : (item.kind === 'calc' ? ' accent' : '')));
-        if (item.kind === 'calc') cTag.setAttribute('aria-live', 'polite');
         cTag.textContent = isCopied ? 'Copied' : (item.badge || item.kind);
         cMeta.appendChild(cTag);
         el.appendChild(cMeta);
@@ -8224,6 +8323,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       });
     }
     inp.addEventListener('input', function() {
+      if (hasTopOverlayOpen()) return;
       cmdQuery = inp.value.trim();
       cmdDropdownDismissed = false;
       cmdActiveIdx = 0;
@@ -8262,7 +8362,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
     }
     inp.addEventListener('keydown', function(e) {
-      if (e.isComposing || e.keyCode === 229 || helperModalOpen()) return;
+      if (e.isComposing || e.keyCode === 229 || helperModalOpen() || hasTopOverlayOpen()) return;
       if (e.key === 'Escape') {
         if (cmdQuery) { clearCmdSearch(); } else { inp.blur(); }
       } else if (e.key === 'ArrowDown' && cmdQuery) {
