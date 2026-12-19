@@ -829,8 +829,9 @@
       : (bgLum > 0.92 ? white : mixRgb(bg, white, 0.55));
     var surfaceHover = mixRgb(bg, text, dark ? 0.095 : 0.045);
     var surfaceMuted = mixRgb(bg, text, dark ? 0.12 : 0.07);
-    var surfaces = [bg, surface];
-    text = ensureContrast(text, surfaces, 4.5, dark ? white : black) || defaultText;
+    var surfaces = [bg, surface, surfaceHover, surfaceMuted];
+    text = ensureContrast(text, surfaces, 4.5, dark ? white : black);
+    if (!text) return null;
 
     var mutedC = parseCssColor(palette.muted);
     var rawMuted = (mutedC && mutedC.a >= 0.4) ? mutedC : mixRgb(text, bg, 0.42);
@@ -866,10 +867,11 @@
         var onAccC = parseCssColor(palette.onAccent);
         var onAccRgb = pickOnColor(accent, accent === rawAccent ? onAccC : null);
         var hoverC = parseCssColor(palette.accentHover);
-        var hoverToward = rgbLuminance(onAccRgb) > 0.45 ? black : white;
+        var hoverToward = rgbLuminance(onAccRgb) > rgbLuminance(accent) ? black : white;
         var hover = (hoverC && hoverC.a >= 0.5 && accent === rawAccent && contrastRatio(hoverC, onAccRgb) >= 4.5)
           ? hoverC
           : mixRgb(accent, hoverToward, 0.14);
+        if (contrastRatio(hover, onAccRgb) < 4.5) hover = accent;
         out['--_host-accent'] = rgbToHex(accent);
         out['--_host-accent-hover'] = rgbToHex(hover);
         out['--_host-on-accent'] = rgbToHex(onAccRgb);
@@ -1369,12 +1371,13 @@
     '@media (pointer: coarse) {',
     '  :host([mode="controls"]) .gtb-btn, :host([mode="controls"]) .gtb-matrix-btn, :host([mode="controls"]) .gtb-profile-btn { min-height: 40px; }',
     '  :host([mode="controls"]) .gtb-matrix-btn, :host([mode="controls"]) .gtb-profile-btn { width: 40px; height: 40px; }',
+    '  :host(:not([mode="controls"])) .gtb-bar { padding: 3px 10px; }',
     '  :host(:not([mode="controls"])) .gtb-trinity { gap: 6px; }',
     '  :host(:not([mode="controls"])) .gtb-btn { min-height: 32px; }',
     '  :host(:not([mode="controls"])) .gtb-matrix-btn { width: 32px; height: 32px; }',
     '  :host(:not([mode="controls"])) .gtb-profile-btn { width: 30px; height: 30px; min-height: 30px; }',
-    '  :host(:not([mode="controls"])) .gtb-btn::after { content: ""; position: absolute; inset: -6px -3px; }',
-    '  :host(:not([mode="controls"])) .gtb-brand::after { content: ""; position: absolute; inset: -8px -4px; }',
+    '  :host(:not([mode="controls"])) .gtb-btn::after { content: ""; position: absolute; inset: -3px; }',
+    '  :host(:not([mode="controls"])) .gtb-brand::after { content: ""; position: absolute; inset: -4px; }',
     '  .gtb-p-chip, .gtb-m-foot-btn, .gtb-theme-opt { min-height: 36px; }',
     '}',
     '@media (max-width: 640px) {',
@@ -1395,8 +1398,8 @@
     '  :host(:not([mode="controls"])) .gtb-ai-dot { top: 4px; right: 4px; width: 5px; height: 5px; }',
     '  :host(:not([mode="controls"])) .gtb-matrix-btn { width: 32px; height: 32px; }',
     '  :host(:not([mode="controls"])) .gtb-profile-btn { width: 30px; height: 30px; }',
-    '  :host(:not([mode="controls"])) .gtb-btn::after { content: ""; position: absolute; inset: -6px -3px; }',
-    '  :host(:not([mode="controls"])) .gtb-brand::after { content: ""; position: absolute; inset: -8px -4px; }',
+    '  :host(:not([mode="controls"])) .gtb-btn::after { content: ""; position: absolute; inset: -3px; }',
+    '  :host(:not([mode="controls"])) .gtb-brand::after { content: ""; position: absolute; inset: -4px; }',
     '}',
     '@media (pointer: coarse) and (max-width: 640px) {',
     '  :host([mode="controls"]) .gtb-ai-btn { width: 40px; height: 40px; }',
@@ -1710,7 +1713,13 @@
           } catch (e) {}
         }
         if (typeof global.MutationObserver === 'function' && doc && doc.documentElement) {
-          this._themeObs = new global.MutationObserver(() => this._syncThemeFromDoc());
+          this._themeObs = new global.MutationObserver((muts) => {
+            var docThemeChanged = !Array.isArray(muts) || muts.some(function(m) {
+              return m && m.attributeName === 'data-theme';
+            });
+            if (docThemeChanged) this._syncThemeFromDoc();
+            else this._syncHostTheme();
+          });
           this._themeObs.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style', 'class'] });
         }
 
@@ -1979,6 +1988,11 @@
         } catch (e) {}
         if (saved === 'dark' || saved === 'light') {
           this._applyShadowTheme(saved);
+          return;
+        }
+        var prefTheme = this._state && this._state.prefs && this._state.prefs.theme;
+        if (prefTheme === 'dark' || prefTheme === 'light') {
+          this._applyShadowTheme(prefTheme);
           return;
         }
         var theme = 'light';

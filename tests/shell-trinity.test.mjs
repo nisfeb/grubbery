@@ -943,7 +943,7 @@ test('trinity-bar.css preserves Shadow DOM dark mode and compact mobile sizing, 
   assert.match(trinityJs, /\.gtb-center\s*\{\s*display:\s*none;/);
   assert.match(trinityJs, /:host\(\[mode="controls"\]\)\s+\.gtb-bar\.has-center\s+\.gtb-center\s*\{\s*display:\s*none;\s*\}/);
   assert.match(trinityJs, /:host\(:not\(\[mode="controls"\]\)\)\s+\.gtb-matrix-btn\[aria-expanded="true"\]/);
-  assert.match(trinityJs, /:host\(:not\(\[mode="controls"\]\)\)\s+\.gtb-btn::after\s*\{\s*content:\s*"";\s*position:\s*absolute;\s*inset:\s*-6px -3px;\s*\}/);
+  assert.match(trinityJs, /:host\(:not\(\[mode="controls"\]\)\)\s+\.gtb-btn::after\s*\{\s*content:\s*"";\s*position:\s*absolute;\s*inset:\s*-3px;\s*\}/);
   assert.match(trinityJs, /@media \(max-width: 640px\)[\s\S]*?\.gtb-ship-sub\s*\{\s*display:\s*none;\s*\}/);
 
   const env = makeWebComponentEnv();
@@ -962,37 +962,46 @@ test('trinity-bar.css preserves Shadow DOM dark mode and compact mobile sizing, 
 
   const assertWcagFloor = (tokens, dark, label) => {
     assert.ok(tokens, `${label}: tokens derived`);
-    const bg = api.parseCssColor(tokens['--_host-bg']);
-    const surf = api.parseCssColor(tokens['--_host-surface']);
+    const surfEntries = [
+      ['bg', tokens['--_host-bg']],
+      ['surface', tokens['--_host-surface']],
+      ['surface-hover', tokens['--_host-surface-hover']],
+      ['surface-muted', tokens['--_host-surface-muted']]
+    ];
     const text = api.parseCssColor(tokens['--_host-text']);
     const muted = api.parseCssColor(tokens['--_host-text-muted']);
     const sec = api.parseCssColor(tokens['--_host-text-secondary']);
-    assert.ok(api.contrastRatio(text, bg) >= 4.5, `${label}: text on bg >= 4.5`);
-    assert.ok(api.contrastRatio(text, surf) >= 4.5, `${label}: text on surface >= 4.5`);
-    assert.ok(api.contrastRatio(muted, bg) >= 4.5, `${label}: muted on bg >= 4.5`);
-    assert.ok(api.contrastRatio(muted, surf) >= 4.5, `${label}: muted on surface >= 4.5`);
-    assert.ok(api.contrastRatio(sec, surf) >= 4.5, `${label}: secondary on surface >= 4.5`);
+    for (const [name, hex] of surfEntries) {
+      const s = api.parseCssColor(hex);
+      assert.ok(api.contrastRatio(text, s) >= 4.5, `${label}: text on ${name} >= 4.5`);
+      assert.ok(api.contrastRatio(muted, s) >= 4.5, `${label}: muted on ${name} >= 4.5`);
+      assert.ok(api.contrastRatio(sec, s) >= 4.5, `${label}: secondary on ${name} >= 4.5`);
+    }
     if (tokens['--_host-accent']) {
       const acc = api.parseCssColor(tokens['--_host-accent']);
       const onAcc = api.parseCssColor(tokens['--_host-on-accent']);
       const accHover = api.parseCssColor(tokens['--_host-accent-hover']);
       const softAlpha = dark ? 0.16 : 0.10;
-      assert.ok(api.contrastRatio(acc, bg) >= 4.5, `${label}: accent on bg >= 4.5`);
-      assert.ok(api.contrastRatio(acc, surf) >= 4.5, `${label}: accent on surface >= 4.5`);
-      assert.ok(api.contrastRatio(acc, composite(tokens['--_host-accent'], softAlpha, tokens['--_host-bg'])) >= 4.5, `${label}: accent on soft bg >= 4.5`);
-      assert.ok(api.contrastRatio(acc, composite(tokens['--_host-accent'], softAlpha, tokens['--_host-surface'])) >= 4.5, `${label}: accent on soft surface >= 4.5`);
+      for (const [name, hex] of surfEntries) {
+        const s = api.parseCssColor(hex);
+        assert.ok(api.contrastRatio(acc, s) >= 4.5, `${label}: accent on ${name} >= 4.5`);
+        assert.ok(api.contrastRatio(acc, composite(tokens['--_host-accent'], softAlpha, hex)) >= 4.5, `${label}: accent on soft ${name} >= 4.5`);
+      }
       assert.ok(api.contrastRatio(onAcc, acc) >= 4.5, `${label}: on-accent on accent >= 4.5`);
       assert.ok(api.contrastRatio(onAcc, accHover) >= 4.5, `${label}: on-accent on accent-hover >= 4.5`);
     }
     if (tokens['--_host-red']) {
       const red = api.parseCssColor(tokens['--_host-red']);
       const errAlpha = dark ? 0.14 : 0.09;
-      assert.ok(api.contrastRatio(red, surf) >= 4.5, `${label}: red on surface >= 4.5`);
-      assert.ok(api.contrastRatio(red, composite(tokens['--_host-red'], errAlpha, tokens['--_host-surface'])) >= 4.5, `${label}: red on red-soft >= 4.5`);
+      for (const [name, hex] of surfEntries) {
+        const s = api.parseCssColor(hex);
+        assert.ok(api.contrastRatio(red, s) >= 4.5, `${label}: red on ${name} >= 4.5`);
+        assert.ok(api.contrastRatio(red, composite(tokens['--_host-red'], errAlpha, hex)) >= 4.5, `${label}: red on red-soft ${name} >= 4.5`);
+      }
     }
   };
 
-  // Lattice default light theme (muted #8a8a8a and green #4a7c59 both meet 4.5:1)
+  // Lattice default light theme (muted #8a8a8a and green #4a7c59 are adjusted to >= 4.5:1)
   const latLight = api.deriveHostThemeTokens({
     bg: '#fafafa',
     text: '#1a1a1a',
@@ -1064,6 +1073,18 @@ test('trinity-bar.css preserves Shadow DOM dark mode and compact mobile sizing, 
     font: 'Inter; } body { color: red }'
   }, false);
   assert.ok(!/[;{}]/.test(dirtyFont['--_host-font']));
+
+  // Host-supplied mid-luminance on-accent (#8fa3c8 on navy #1b2a4a) preserves >= 4.5:1 on hover
+  const navyHost = api.deriveHostThemeTokens({
+    bg: '#fafafa',
+    text: '#1a1a1a',
+    accent: '#1b2a4a',
+    onAccent: '#8fa3c8'
+  }, false);
+  assertWcagFloor(navyHost, false, 'Navy with light-blue on-accent');
+
+  // Mid-gray background (#808080) that cannot reach 4.5:1 returns null to keep built-in palette
+  assert.equal(api.deriveHostThemeTokens({ bg: '#808080', text: '#ffffff' }, true), null);
 
   // Mismatched polarity returns null so light host never poisons dark bar or vice versa
   assert.equal(api.deriveHostThemeTokens({ bg: '#fafafa', text: '#1a1a1a' }, true), null);
@@ -1148,12 +1169,20 @@ test('trinity-bar.css preserves Shadow DOM dark mode and compact mobile sizing, 
     '--accent': '#88c0d0',
     '--font': '"Atkinson Hyperlegible", sans-serif'
   };
-  obsCallback();
+  obsCallback([{ attributeName: 'style' }]);
   assert.match(hostStyleEl.textContent, /--_host-bg:#2e3440/);
   assert.match(hostStyleEl.textContent, /--_host-accent:#[0-9a-f]{6}/);
 
-  // prefers-color-scheme switches bar mode when no explicit theme or stored preference is set
+  // Saved ship theme from launcher.json (prefs.theme) survives html style mutations and light OS preference
   bar.removeAttribute('theme');
+  mqMatches = false;
+  bar.setData({ prefs: { theme: 'dark' } });
+  obsCallback([{ attributeName: 'style' }]);
+  for (const fn of mqListeners.slice()) fn();
+  assert.equal(bar.getAttribute('data-gtb-theme'), 'dark', 'prefs.theme is preserved across style mutations and OS changes');
+
+  // prefers-color-scheme switches bar mode when no explicit theme, stored preference, or prefs.theme is set
+  bar.setData({ prefs: {} });
   mqMatches = true;
   for (const fn of mqListeners.slice()) fn();
   assert.equal(bar.getAttribute('data-gtb-theme'), 'dark');
