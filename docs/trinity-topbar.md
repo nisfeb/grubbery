@@ -7,7 +7,7 @@ Grubbery serves a shared, Shadow DOM-isolated navigation bar component so in-shi
 Grubbery serves both files from the authenticated shell origin (and mirrors them under `/grubbery/tiles/`):
 
 - Script: `/apps/grubbery/trinity-bar.js`
-- Stylesheet (optional host tokens and pre-upgrade sizing): `/apps/grubbery/trinity-bar.css`
+- Stylesheet (optional layout helpers and pre-upgrade sizing): `/apps/grubbery/trinity-bar.css`
 
 ## Three Persistent Upper-Right Controls
 
@@ -40,22 +40,23 @@ Use `<grubbery-topbar>` when the app wants Grubbery to render the entire top chr
 <link rel="stylesheet" href="/apps/grubbery/trinity-bar.css">
 <script src="/apps/grubbery/trinity-bar.js" defer></script>
 
-<grubbery-topbar app="Lattice" active-href="/apps/lattice" sticky>
-  <div slot="center"><!-- optional app search or breadcrumbs --></div>
-</grubbery-topbar>
+<grubbery-topbar app="Lattice" active-href="/apps/lattice" sticky></grubbery-topbar>
 ```
 
-## Attributes, Events, and Theme Sync
+To add center controls (such as search or breadcrumbs), slot an element with `slot="center"`. Omit empty `slot="center"` containers so the bar stays single-row on narrow viewports.
 
+## Sizing, Attributes, Events, and Theme Sync
+
+- Default bar height is `40px` on desktop (`--gtb-height`) and `39px` on mobile (`--gtb-height-mobile`).
 - `app`: Label shown next to the home brand icon in full-bar mode.
 - `app-icon`: Custom icon URL for the left brand slot.
 - `home-href`: Destination for Home links (defaults to `/apps/grubbery`).
 - `active-href`: Path prefix highlighted in the 3x3 App Matrix (defaults to `location.pathname`).
 - `mode`: `"bar"` (default on `<grubbery-topbar>`) or `"controls"` (default on `<grubbery-trinity>`).
 - `sticky`: Sticks the full bar to the top of the viewport.
-- `theme`: Optional `"light"` or `"dark"` override. By default, the bar follows `html[data-theme]`, `localStorage['grubbery-theme']`, and `/apps/grubbery/launcher.json`.
+- `theme`: Optional `"light"` or `"dark"` override. By default, the bar follows `html[data-theme]`, `localStorage['grubbery-theme']`, `/apps/grubbery/launcher.json`, and (in bar mode when none of those are set) `prefers-color-scheme`.
 - `no-document-theme`: Boolean. Prevents the component from toggling `data-theme` on the host document's `<html>` element (useful for light-only or custom-themed host pages).
-- `no-host-theme`: Boolean. Opts `<grubbery-topbar>` out of automatic host CSS theme adoption. By default in bar mode, `<grubbery-topbar>` derives matching background, surface, text, border, accent, and font tokens from standard host CSS variables (`--bg`, `--text`, `--muted`, `--border`, `--border-soft`, `--accent`/`--green`, `--font`) whenever the host palette matches the active light/dark polarity. Explicit `--gtb-*` (or `--gtb-light-*` / `--gtb-dark-*`) custom properties always take priority over auto-adopted tokens.
+- `no-host-theme`: Boolean. Opts `<grubbery-topbar>` out of automatic host CSS theme adoption. By default in bar mode, `<grubbery-topbar>` reads inherited host CSS variables via `getComputedStyle(this)` (`--bg`, `--text`, `--muted`, `--border`, `--border-soft`, `--accent`/`--green`, `--accent-deep`/`--accent-hover`, `--on-accent`, `--err`/`--error`, `--font`), falling back to `document.body`/`document.documentElement` computed background, text, and non-default font when variables are unset or unparseable. Adoption runs whenever the host background matches the active light/dark polarity, enforces WCAG AA `4.5:1` contrast on text, muted text, accents, primary button labels, and errors, and re-syncs on `<html>` style/class mutations and `lattheme` events. Explicit `--gtb-*` (or `--gtb-light-*` / `--gtb-dark-*`) custom properties always take priority.
 - `trinity-theme-change`: Fired on theme toggle with `detail: { theme }`. Host apps can listen to update app-specific styles immediately.
 - `trinity-ai-open`, `trinity-settings`, `trinity-profile`, `trinity-inbox`, `trinity-install`: Cancelable events fired before fallback navigation or standalone modal opening so host apps can wire custom handlers.
 

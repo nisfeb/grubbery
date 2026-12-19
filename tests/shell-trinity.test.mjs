@@ -928,25 +928,71 @@ test('Trinity auto-fetch refresh deduplicates pending permission notes with grub
   bar.disconnectedCallback();
 });
 
-test('trinity-bar.css preserves Shadow DOM dark mode and compact mobile sizing, and <grubbery-topbar> adopts host themes', () => {
+test('trinity-bar.css preserves Shadow DOM dark mode and compact mobile sizing, and <grubbery-topbar> adopts host themes with WCAG contrast', () => {
   // trinity-bar.css must not set --gtb-bg/--gtb-text/--gtb-font-sans on :root,
   // which would override :host([data-gtb-theme="dark"]) in apps using no-document-theme (e.g. Lattice).
   assert.doesNotMatch(trinityCss, /--gtb-bg\s*:/, 'trinity-bar.css must not set --gtb-bg on :root');
   assert.doesNotMatch(trinityCss, /--gtb-surface\s*:/, 'trinity-bar.css must not set --gtb-surface on :root');
   assert.doesNotMatch(trinityCss, /--gtb-text\s*:/, 'trinity-bar.css must not set --gtb-text on :root');
   assert.doesNotMatch(trinityCss, /--gtb-font-sans\s*:/, 'trinity-bar.css must not set --gtb-font-sans on :root');
+  assert.doesNotMatch(trinityCss, /--gtb-radius\s*:/, 'unused --gtb-radius token removed');
   assert.match(trinityCss, /--gtb-height:\s*40px;/);
-  assert.match(trinityCss, /--gtb-height-mobile:\s*38px;/);
+  assert.match(trinityCss, /--gtb-height-mobile:\s*39px;/);
 
-  // Empty center slot does not create a phantom second grid row, and mobile hides ship subtitle
+  // CSS specificity and mobile hit-target invariants
   assert.match(trinityJs, /\.gtb-center\s*\{\s*display:\s*none;/);
-  assert.match(trinityJs, /\.gtb-bar\.has-center\s+\.gtb-center\s*\{\s*display:\s*flex;/);
+  assert.match(trinityJs, /:host\(\[mode="controls"\]\)\s+\.gtb-bar\.has-center\s+\.gtb-center\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(trinityJs, /:host\(:not\(\[mode="controls"\]\)\)\s+\.gtb-matrix-btn\[aria-expanded="true"\]/);
+  assert.match(trinityJs, /:host\(:not\(\[mode="controls"\]\)\)\s+\.gtb-btn::after\s*\{\s*content:\s*"";\s*position:\s*absolute;\s*inset:\s*-6px -3px;\s*\}/);
   assert.match(trinityJs, /@media \(max-width: 640px\)[\s\S]*?\.gtb-ship-sub\s*\{\s*display:\s*none;\s*\}/);
 
   const env = makeWebComponentEnv();
   const api = env.sandbox.grubberyTrinity;
 
-  // Lattice default light theme adoption (uses --green when --accent is unset)
+  const composite = (fgHex, alpha, bgHex) => {
+    const f = api.parseCssColor(fgHex);
+    const b = api.parseCssColor(bgHex);
+    return {
+      r: Math.round(b.r + (f.r - b.r) * alpha),
+      g: Math.round(b.g + (f.g - b.g) * alpha),
+      b: Math.round(b.b + (f.b - b.b) * alpha),
+      a: 1
+    };
+  };
+
+  const assertWcagFloor = (tokens, dark, label) => {
+    assert.ok(tokens, `${label}: tokens derived`);
+    const bg = api.parseCssColor(tokens['--_host-bg']);
+    const surf = api.parseCssColor(tokens['--_host-surface']);
+    const text = api.parseCssColor(tokens['--_host-text']);
+    const muted = api.parseCssColor(tokens['--_host-text-muted']);
+    const sec = api.parseCssColor(tokens['--_host-text-secondary']);
+    assert.ok(api.contrastRatio(text, bg) >= 4.5, `${label}: text on bg >= 4.5`);
+    assert.ok(api.contrastRatio(text, surf) >= 4.5, `${label}: text on surface >= 4.5`);
+    assert.ok(api.contrastRatio(muted, bg) >= 4.5, `${label}: muted on bg >= 4.5`);
+    assert.ok(api.contrastRatio(muted, surf) >= 4.5, `${label}: muted on surface >= 4.5`);
+    assert.ok(api.contrastRatio(sec, surf) >= 4.5, `${label}: secondary on surface >= 4.5`);
+    if (tokens['--_host-accent']) {
+      const acc = api.parseCssColor(tokens['--_host-accent']);
+      const onAcc = api.parseCssColor(tokens['--_host-on-accent']);
+      const accHover = api.parseCssColor(tokens['--_host-accent-hover']);
+      const softAlpha = dark ? 0.16 : 0.10;
+      assert.ok(api.contrastRatio(acc, bg) >= 4.5, `${label}: accent on bg >= 4.5`);
+      assert.ok(api.contrastRatio(acc, surf) >= 4.5, `${label}: accent on surface >= 4.5`);
+      assert.ok(api.contrastRatio(acc, composite(tokens['--_host-accent'], softAlpha, tokens['--_host-bg'])) >= 4.5, `${label}: accent on soft bg >= 4.5`);
+      assert.ok(api.contrastRatio(acc, composite(tokens['--_host-accent'], softAlpha, tokens['--_host-surface'])) >= 4.5, `${label}: accent on soft surface >= 4.5`);
+      assert.ok(api.contrastRatio(onAcc, acc) >= 4.5, `${label}: on-accent on accent >= 4.5`);
+      assert.ok(api.contrastRatio(onAcc, accHover) >= 4.5, `${label}: on-accent on accent-hover >= 4.5`);
+    }
+    if (tokens['--_host-red']) {
+      const red = api.parseCssColor(tokens['--_host-red']);
+      const errAlpha = dark ? 0.14 : 0.09;
+      assert.ok(api.contrastRatio(red, surf) >= 4.5, `${label}: red on surface >= 4.5`);
+      assert.ok(api.contrastRatio(red, composite(tokens['--_host-red'], errAlpha, tokens['--_host-surface'])) >= 4.5, `${label}: red on red-soft >= 4.5`);
+    }
+  };
+
+  // Lattice default light theme (muted #8a8a8a and green #4a7c59 both meet 4.5:1)
   const latLight = api.deriveHostThemeTokens({
     bg: '#fafafa',
     text: '#1a1a1a',
@@ -956,66 +1002,112 @@ test('trinity-bar.css preserves Shadow DOM dark mode and compact mobile sizing, 
     accent: '',
     green: '#4a7c59',
     accentHover: '#3a6347',
+    err: '#c0392b',
     font: 'system-ui, sans-serif'
   }, false);
-  assert.ok(latLight);
+  assertWcagFloor(latLight, false, 'Lattice light');
   assert.equal(latLight['--_host-bg'], '#fafafa');
   assert.equal(latLight['--_host-text'], '#1a1a1a');
-  assert.equal(latLight['--_host-accent'], '#4a7c59');
-  assert.equal(latLight['--_host-accent-hover'], '#3a6347');
   assert.equal(latLight['--_host-font'], 'system-ui, sans-serif');
 
-  // Lattice default dark theme lifts dim --green for legible dark-mode contrast
+  // Lattice default dark theme (lifted green gets dark on-accent, #c0392b error lifted >= 4.5:1)
   const latDark = api.deriveHostThemeTokens({
     bg: '#1a1a1a',
     text: '#e6e6e6',
     muted: '#8a8a8a',
     border: '#8886',
     borderSoft: '#8883',
-    green: '#4a7c59'
+    green: '#4a7c59',
+    err: '#c0392b'
   }, true);
-  assert.ok(latDark);
+  assertWcagFloor(latDark, true, 'Lattice dark');
   assert.equal(latDark['--_host-bg'], '#1a1a1a');
-  assert.equal(latDark['--_host-text'], '#e6e6e6');
+  assert.equal(latDark['--_host-on-accent'], '#14161c', 'lifted light green picks dark ink for primary button contrast');
   assert.notEqual(latDark['--_host-surface'], '#1a1a1a', 'dark popover surface is lifted above bar bg');
-  assert.ok(
-    api.rgbLuminance(api.parseCssColor(latDark['--_host-accent'])) > api.rgbLuminance(api.parseCssColor('#4a7c59')),
-    'dim accent is lifted on dark backgrounds for readability'
-  );
 
-  // Custom dark Talon theme (e.g. Nord) adopts exact palette and custom font
+  // Bright custom coral accent on light theme and Nord dark custom theme both meet 4.5:1
+  const coralLight = api.deriveHostThemeTokens({
+    bg: '#fafafa',
+    text: '#1a1a1a',
+    accent: '#e07a5f'
+  }, false);
+  assertWcagFloor(coralLight, false, 'Coral light');
+
   const nord = api.deriveHostThemeTokens({
     bg: '#2e3440',
     text: '#eceff4',
     muted: '#a3be8c',
     accent: '#88c0d0',
     onAccent: '#1c1917',
+    err: '#bf616a',
     font: '"JetBrains Mono", monospace'
   }, true);
-  assert.ok(nord);
+  assertWcagFloor(nord, true, 'Nord dark');
   assert.equal(nord['--_host-bg'], '#2e3440');
-  assert.equal(nord['--_host-accent'], '#88c0d0');
-  assert.equal(nord['--_host-on-accent'], '#1c1917');
   assert.equal(nord['--_host-font'], '"JetBrains Mono", monospace');
+
+  // High-contrast dark theme keeps host accent and onAccent verbatim when already >= 4.5:1
+  const highContrastDark = api.deriveHostThemeTokens({
+    bg: '#0f1116',
+    text: '#f0f2f7',
+    accent: '#88c0d0',
+    onAccent: '#1c1917'
+  }, true);
+  assertWcagFloor(highContrastDark, true, 'High-contrast dark');
+  assert.equal(highContrastDark['--_host-accent'], '#88c0d0');
+  assert.equal(highContrastDark['--_host-on-accent'], '#1c1917');
+
+  // Font sanitization strips CSS injection characters
+  const dirtyFont = api.deriveHostThemeTokens({
+    bg: '#fafafa',
+    text: '#1a1a1a',
+    font: 'Inter; } body { color: red }'
+  }, false);
+  assert.ok(!/[;{}]/.test(dirtyFont['--_host-font']));
 
   // Mismatched polarity returns null so light host never poisons dark bar or vice versa
   assert.equal(api.deriveHostThemeTokens({ bg: '#fafafa', text: '#1a1a1a' }, true), null);
   assert.equal(api.deriveHostThemeTokens({ bg: '#1a1a1a', text: '#e6e6e6' }, false), null);
 
-  // Live host-theme sync on <grubbery-topbar> via getComputedStyle + lattheme + center slot detection
-  let hostVars = {
+  // Mock MutationObserver and matchMedia to exercise real connect/disconnect/update paths
+  let obsDisconnected = false;
+  let obsCallback = null;
+  env.sandbox.MutationObserver = class {
+    constructor(cb) { obsCallback = cb; }
+    observe() {}
+    disconnect() { obsDisconnected = true; }
+  };
+  let mqMatches = false;
+  const mqListeners = [];
+  env.sandbox.matchMedia = (q) => ({
+    matches: q === '(prefers-color-scheme: dark)' ? mqMatches : false,
+    addEventListener: (_ev, fn) => mqListeners.push(fn),
+    removeEventListener: (_ev, fn) => {
+      const i = mqListeners.indexOf(fn);
+      if (i >= 0) mqListeners.splice(i, 1);
+    }
+  });
+
+  // Live host-theme sync writes into shadow <style id="gtb-host-theme"> (not bar.style)
+  let inheritedVars = {
     '--bg': '#1a1a1a',
     '--text': '#e6e6e6',
     '--muted': '#8a8a8a',
     '--green': '#4a7c59',
     '--font': 'system-ui, sans-serif'
   };
-  env.sandbox.getComputedStyle = (el) => ({
-    getPropertyValue: (k) => (el === env.docEl ? (hostVars[k] || '') : ''),
-    backgroundColor: '',
-    color: '',
-    fontFamily: ''
-  });
+  let bodyStyle = { backgroundColor: 'rgb(26, 26, 26)', color: 'rgb(230, 230, 230)', fontFamily: 'Times New Roman' };
+  env.sandbox.getComputedStyle = (el) => {
+    if (el === env.document.body) {
+      return { getPropertyValue: () => '', ...bodyStyle };
+    }
+    return {
+      getPropertyValue: (k) => (inheritedVars[k] || ''),
+      backgroundColor: '',
+      color: '',
+      fontFamily: ''
+    };
+  };
 
   const bar = env.document.createElement('grubbery-topbar');
   bar.setAttribute('app', 'Lattice');
@@ -1024,9 +1116,10 @@ test('trinity-bar.css preserves Shadow DOM dark mode and compact mobile sizing, 
   bar.setAttribute('no-auto-fetch', '');
   bar.connectedCallback();
 
-  assert.equal(bar.style['--_host-bg'], '#1a1a1a');
-  assert.equal(bar.style['--_host-text'], '#e6e6e6');
-  assert.equal(bar.style['--_host-font'], 'system-ui, sans-serif');
+  const hostStyleEl = bar.$('gtb-host-theme');
+  assert.match(hostStyleEl.textContent, /--_host-bg:#1a1a1a/);
+  assert.match(hostStyleEl.textContent, /--_host-font:system-ui, sans-serif/);
+  assert.equal(Object.keys(bar.style).length, 0, 'host element inline style is not polluted');
   assert.equal(bar.$('gtb-bar').classList.contains('has-center'), false, 'empty center slot stays collapsed');
 
   // Assigning content to center slot toggles .has-center
@@ -1035,29 +1128,56 @@ test('trinity-bar.css preserves Shadow DOM dark mode and compact mobile sizing, 
   bar._syncSlots();
   assert.equal(bar.$('gtb-bar').classList.contains('has-center'), true);
 
-  // Switching custom theme and dispatching lattheme updates --_host-* live
-  hostVars = {
+  // Body fallback (rune.html case and unparseable --bg like oklch()) adopts body rgb() and ignores generic Times New Roman
+  inheritedVars = { '--bg': 'oklch(0.2 0.01 250)' };
+  bodyStyle = { backgroundColor: 'rgb(26, 26, 26)', color: 'rgb(230, 230, 230)', fontFamily: 'Times New Roman' };
+  for (const fn of env.winListeners.lattheme || []) fn();
+  assert.match(hostStyleEl.textContent, /--_host-bg:#1a1a1a/, 'unparseable --bg falls back to body rgb()');
+  assert.doesNotMatch(hostStyleEl.textContent, /Times New Roman/, 'generic default serif body font is not adopted');
+
+  // Real-element polarity mismatch clears shadow host-theme style
+  inheritedVars = { '--bg': '#fafafa', '--text': '#1a1a1a' };
+  bodyStyle = { backgroundColor: 'rgb(250, 250, 250)', color: 'rgb(26, 26, 26)', fontFamily: 'system-ui' };
+  for (const fn of env.winListeners.lattheme || []) fn();
+  assert.equal(hostStyleEl.textContent, '', 'light host clears tokens while bar theme is dark');
+
+  // Switching custom dark theme via MutationObserver updates shadow style
+  inheritedVars = {
     '--bg': '#2e3440',
     '--text': '#eceff4',
     '--accent': '#88c0d0',
     '--font': '"Atkinson Hyperlegible", sans-serif'
   };
-  for (const fn of env.winListeners.lattheme || []) fn();
-  assert.equal(bar.style['--_host-bg'], '#2e3440');
-  assert.equal(bar.style['--_host-accent'], '#88c0d0');
-  assert.equal(bar.style['--_host-font'], '"Atkinson Hyperlegible", sans-serif');
+  obsCallback();
+  assert.match(hostStyleEl.textContent, /--_host-bg:#2e3440/);
+  assert.match(hostStyleEl.textContent, /--_host-accent:#[0-9a-f]{6}/);
 
-  // Opting out via no-host-theme clears adopted tokens
+  // prefers-color-scheme switches bar mode when no explicit theme or stored preference is set
+  bar.removeAttribute('theme');
+  mqMatches = true;
+  for (const fn of mqListeners.slice()) fn();
+  assert.equal(bar.getAttribute('data-gtb-theme'), 'dark');
+  assert.match(hostStyleEl.textContent, /--_host-bg:#2e3440/);
+
+  // Opting out via no-host-theme clears shadow host-theme style
   bar.setAttribute('no-host-theme', '');
-  assert.equal(bar.style['--_host-bg'], undefined);
+  assert.equal(hostStyleEl.textContent, '');
 
   // <grubbery-trinity> (mode="controls") does not adopt host bar tokens
   const tri = env.document.createElement('grubbery-trinity');
   tri.setAttribute('theme', 'dark');
   tri.setAttribute('no-auto-fetch', '');
   tri.connectedCallback();
-  assert.equal(tri.style['--_host-bg'], undefined);
+  assert.equal(tri.$('gtb-host-theme').textContent, '');
 
+  // Disconnecting removes lattheme, matchMedia, slotchange listeners and disconnects MutationObserver
+  const latBefore = (env.winListeners.lattheme || []).length;
+  const mqBefore = mqListeners.length;
+  const slotBefore = (centerSlot._listeners.slotchange || []).length;
   bar.disconnectedCallback();
+  assert.equal(obsDisconnected, true);
+  assert.equal((env.winListeners.lattheme || []).length, latBefore - 1);
+  assert.equal(mqListeners.length, mqBefore - 1);
+  assert.equal((centerSlot._listeners.slotchange || []).length, slotBefore - 1);
   tri.disconnectedCallback();
 });

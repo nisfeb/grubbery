@@ -703,6 +703,81 @@
     };
   }
 
+  function contrastRatio(a, b) {
+    var l1 = rgbLuminance(a);
+    var l2 = rgbLuminance(b);
+    var hi = Math.max(l1, l2);
+    var lo = Math.min(l1, l2);
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
+  function compositeRgb(fg, alpha, bg) {
+    return mixRgb(bg, fg, alpha);
+  }
+
+  function adjustColorForPredicate(fg, toward, predicate) {
+    if (predicate(fg)) return fg;
+    if (!predicate(toward)) return null;
+    var lo = 0;
+    var hi = 1;
+    var best = toward;
+    for (var i = 0; i < 12; i++) {
+      var mid = (lo + hi) / 2;
+      var cand = mixRgb(fg, toward, mid);
+      if (predicate(cand)) {
+        best = cand;
+        hi = mid;
+      } else {
+        lo = mid;
+      }
+    }
+    return best;
+  }
+
+  function ensureContrast(fg, bgs, target, toward) {
+    return adjustColorForPredicate(fg, toward, function(c) {
+      for (var i = 0; i < bgs.length; i++) {
+        if (contrastRatio(c, bgs[i]) < target) return false;
+      }
+      return true;
+    });
+  }
+
+  function ensureTintedContrast(fg, bgs, softAlpha, target, toward) {
+    return adjustColorForPredicate(fg, toward, function(c) {
+      for (var i = 0; i < bgs.length; i++) {
+        if (contrastRatio(c, bgs[i]) < target) return false;
+        if (contrastRatio(c, compositeRgb(c, softAlpha, bgs[i])) < target) return false;
+      }
+      return true;
+    });
+  }
+
+  function pickOnColor(bg, preferred) {
+    var white = { r: 255, g: 255, b: 255, a: 1 };
+    var ink = { r: 20, g: 22, b: 28, a: 1 };
+    var black = { r: 0, g: 0, b: 0, a: 1 };
+    if (preferred && preferred.a >= 0.5 && contrastRatio(preferred, bg) >= 4.5) {
+      return preferred;
+    }
+    var cw = contrastRatio(white, bg);
+    var ci = contrastRatio(ink, bg);
+    if (cw >= ci) {
+      if (cw >= 4.5) return white;
+      return contrastRatio(black, bg) > cw ? black : white;
+    }
+    return ci >= 4.5 ? ink : black;
+  }
+
+  function sanitizeCssFont(raw) {
+    var s = String(raw || '').replace(/[\u0000-\u001f{};<>\\]/g, '').trim();
+    return s;
+  }
+
+  function isGenericDefaultFont(raw) {
+    return /^["']?(?:times|times new roman|serif)["']?$/i.test(String(raw || '').trim());
+  }
+
   function rgbaStr(c, alpha) {
     var a = Math.round(Math.min(1, Math.max(0, alpha)) * 1000) / 1000;
     return 'rgba(' + Math.round(c.r) + ', ' + Math.round(c.g) + ', ' + Math.round(c.b) + ', ' + a + ')';
@@ -731,6 +806,8 @@
 
   // Derive Shadow DOM fallback tokens from a host app's CSS palette (such as
   // Lattice or custom Talon themes) when the host's polarity matches `dark`.
+  // Enforces a WCAG AA 4.5:1 contrast floor on text, muted text, accents,
+  // primary button labels, and error states.
   function deriveHostThemeTokens(palette, dark) {
     if (!palette || typeof palette !== 'object') return null;
     var bg = parseCssColor(palette.bg);
@@ -739,23 +816,26 @@
     var hostDark = bgLum < 0.45;
     if (hostDark !== !!dark) return null;
 
+    var white = { r: 255, g: 255, b: 255, a: 1 };
+    var black = { r: 0, g: 0, b: 0, a: 1 };
     var defaultText = dark ? { r: 230, g: 230, b: 230, a: 1 } : { r: 20, g: 22, b: 28, a: 1 };
     var text = parseCssColor(palette.text);
     if (!text || text.a < 0.5 || (rgbLuminance(text) < 0.45) === hostDark) {
       text = defaultText;
     }
 
-    var white = { r: 255, g: 255, b: 255, a: 1 };
-    var black = { r: 0, g: 0, b: 0, a: 1 };
     var surface = dark
       ? mixRgb(bg, text, 0.055)
       : (bgLum > 0.92 ? white : mixRgb(bg, white, 0.55));
     var surfaceHover = mixRgb(bg, text, dark ? 0.095 : 0.045);
     var surfaceMuted = mixRgb(bg, text, dark ? 0.12 : 0.07);
+    var surfaces = [bg, surface];
+    text = ensureContrast(text, surfaces, 4.5, dark ? white : black) || defaultText;
 
     var mutedC = parseCssColor(palette.muted);
-    var muted = (mutedC && mutedC.a >= 0.4) ? mutedC : mixRgb(text, bg, 0.42);
-    var secondary = mixRgb(text, muted, 0.52);
+    var rawMuted = (mutedC && mutedC.a >= 0.4) ? mutedC : mixRgb(text, bg, 0.42);
+    var muted = ensureContrast(rawMuted, surfaces, 4.5, text) || text;
+    var secondary = ensureContrast(mixRgb(text, muted, 0.52), surfaces, 4.5, text) || text;
 
     var borderSoftC = parseCssColor(palette.borderSoft);
     var borderC = parseCssColor(palette.border);
@@ -780,33 +860,36 @@
 
     var rawAccent = parseCssColor(palette.accent) || parseCssColor(palette.green);
     if (rawAccent && rawAccent.a >= 0.5) {
-      var accent = rawAccent;
-      var aLum = rgbLuminance(accent);
-      if (dark && aLum < 0.22) accent = mixRgb(accent, white, 0.28);
-      else if (!dark && aLum > 0.48) accent = mixRgb(accent, black, 0.24);
-      var hoverC = parseCssColor(palette.accentHover);
-      var hover = (hoverC && hoverC.a >= 0.5 && accent === rawAccent)
-        ? hoverC
-        : mixRgb(accent, dark ? white : black, 0.14);
-      var onAccC = parseCssColor(palette.onAccent);
-      var onAcc = (onAccC && onAccC.a >= 0.5 && accent === rawAccent)
-        ? rgbToHex(onAccC)
-        : (rgbLuminance(accent) > 0.45 ? '#14161c' : '#ffffff');
-      out['--_host-accent'] = rgbToHex(accent);
-      out['--_host-accent-hover'] = rgbToHex(hover);
-      out['--_host-on-accent'] = onAcc;
-      out['--_host-accent-soft'] = rgbaStr(accent, dark ? 0.16 : 0.10);
-      out['--_host-accent-border'] = rgbaStr(accent, dark ? 0.34 : 0.26);
+      var softAlpha = dark ? 0.16 : 0.10;
+      var accent = ensureTintedContrast(rawAccent, surfaces, softAlpha, 4.5, dark ? white : black);
+      if (accent) {
+        var onAccC = parseCssColor(palette.onAccent);
+        var onAccRgb = pickOnColor(accent, accent === rawAccent ? onAccC : null);
+        var hoverC = parseCssColor(palette.accentHover);
+        var hoverToward = rgbLuminance(onAccRgb) > 0.45 ? black : white;
+        var hover = (hoverC && hoverC.a >= 0.5 && accent === rawAccent && contrastRatio(hoverC, onAccRgb) >= 4.5)
+          ? hoverC
+          : mixRgb(accent, hoverToward, 0.14);
+        out['--_host-accent'] = rgbToHex(accent);
+        out['--_host-accent-hover'] = rgbToHex(hover);
+        out['--_host-on-accent'] = rgbToHex(onAccRgb);
+        out['--_host-accent-soft'] = rgbaStr(accent, softAlpha);
+        out['--_host-accent-border'] = rgbaStr(accent, dark ? 0.34 : 0.26);
+      }
     }
 
     var errC = parseCssColor(palette.err);
     if (errC && errC.a >= 0.5) {
-      out['--_host-red'] = rgbToHex(errC);
-      out['--_host-red-soft'] = rgbaStr(errC, dark ? 0.14 : 0.09);
-      out['--_host-red-border'] = rgbaStr(errC, dark ? 0.34 : 0.28);
+      var errSoftAlpha = dark ? 0.14 : 0.09;
+      var safeErr = ensureTintedContrast(errC, surfaces, errSoftAlpha, 4.5, dark ? white : black);
+      if (safeErr) {
+        out['--_host-red'] = rgbToHex(safeErr);
+        out['--_host-red-soft'] = rgbaStr(safeErr, errSoftAlpha);
+        out['--_host-red-border'] = rgbaStr(safeErr, dark ? 0.34 : 0.28);
+      }
     }
 
-    var font = typeof palette.font === 'string' ? palette.font.trim() : '';
+    var font = sanitizeCssFont(palette.font);
     if (font) out['--_host-font'] = font;
 
     return out;
@@ -941,7 +1024,8 @@
     '  border-bottom: none;',
     '}',
     ':host([mode="controls"]) .gtb-left,',
-    ':host([mode="controls"]) .gtb-center { display: none; }',
+    ':host([mode="controls"]) .gtb-center,',
+    ':host([mode="controls"]) .gtb-bar.has-center .gtb-center { display: none; }',
     '.gtb-left { display: flex; align-items: center; gap: 8px; min-width: 0; }',
     '.gtb-center { display: none; align-items: center; min-width: 0; width: 100%; }',
     '.gtb-bar.has-center .gtb-center { display: flex; }',
@@ -949,7 +1033,7 @@
 
     /* Default left brand for external apps (Lattice, Calendar, etc.) */
     '.gtb-brand {',
-    '  display: inline-flex; align-items: center; gap: 7px;',
+    '  position: relative; display: inline-flex; align-items: center; gap: 7px;',
     '  text-decoration: none; color: var(--_text); min-width: 0;',
     '  padding: 2px 6px 2px 2px; border-radius: 7px;',
     '  transition: background 0.12s ease;',
@@ -1019,6 +1103,9 @@
     '}',
     ':host(:not([mode="controls"])) .gtb-matrix-btn svg { width: 16px; height: 16px; }',
     ':host(:not([mode="controls"])) .gtb-matrix-btn:hover { background: var(--_surface-hover); border-color: var(--_border); }',
+    ':host(:not([mode="controls"])) .gtb-matrix-btn[aria-expanded="true"] {',
+    '  background: var(--_accent-soft); color: var(--_accent); border-color: var(--_accent-border);',
+    '}',
     ':host(:not([mode="controls"])) .gtb-profile-btn { width: 28px; height: 28px; border-width: 1px; }',
     ':host(:not([mode="controls"])) .gtb-avatar-wrap { font-size: 11.5px; }',
     ':host(:not([mode="controls"])) .gtb-pip { width: 8px; height: 8px; top: -1px; right: -1px; }',
@@ -1282,14 +1369,17 @@
     '@media (pointer: coarse) {',
     '  :host([mode="controls"]) .gtb-btn, :host([mode="controls"]) .gtb-matrix-btn, :host([mode="controls"]) .gtb-profile-btn { min-height: 40px; }',
     '  :host([mode="controls"]) .gtb-matrix-btn, :host([mode="controls"]) .gtb-profile-btn { width: 40px; height: 40px; }',
+    '  :host(:not([mode="controls"])) .gtb-trinity { gap: 6px; }',
     '  :host(:not([mode="controls"])) .gtb-btn { min-height: 32px; }',
     '  :host(:not([mode="controls"])) .gtb-matrix-btn { width: 32px; height: 32px; }',
     '  :host(:not([mode="controls"])) .gtb-profile-btn { width: 30px; height: 30px; min-height: 30px; }',
+    '  :host(:not([mode="controls"])) .gtb-btn::after { content: ""; position: absolute; inset: -6px -3px; }',
+    '  :host(:not([mode="controls"])) .gtb-brand::after { content: ""; position: absolute; inset: -8px -4px; }',
     '  .gtb-p-chip, .gtb-m-foot-btn, .gtb-theme-opt { min-height: 36px; }',
     '}',
     '@media (max-width: 640px) {',
     '  :host(:not([mode="controls"])) .gtb-bar {',
-    '    min-height: var(--gtb-height-mobile, 38px);',
+    '    min-height: var(--gtb-height-mobile, 39px);',
     '    padding: 3px max(8px, env(safe-area-inset-right)) 3px max(8px, env(safe-area-inset-left));',
     '    gap: 8px;',
     '  }',
@@ -1300,10 +1390,13 @@
     '  .gtb-ai-label { display: none; }',
     '  .gtb-ai-btn { width: 36px; padding: 0; }',
     '  .gtb-ai-dot { position: absolute; top: 5px; right: 5px; }',
+    '  :host(:not([mode="controls"])) .gtb-trinity { gap: 6px; }',
     '  :host(:not([mode="controls"])) .gtb-ai-btn { width: 32px; height: 32px; padding: 0; }',
     '  :host(:not([mode="controls"])) .gtb-ai-dot { top: 4px; right: 4px; width: 5px; height: 5px; }',
     '  :host(:not([mode="controls"])) .gtb-matrix-btn { width: 32px; height: 32px; }',
     '  :host(:not([mode="controls"])) .gtb-profile-btn { width: 30px; height: 30px; }',
+    '  :host(:not([mode="controls"])) .gtb-btn::after { content: ""; position: absolute; inset: -6px -3px; }',
+    '  :host(:not([mode="controls"])) .gtb-brand::after { content: ""; position: absolute; inset: -8px -4px; }',
     '}',
     '@media (pointer: coarse) and (max-width: 640px) {',
     '  :host([mode="controls"]) .gtb-ai-btn { width: 40px; height: 40px; }',
@@ -1313,6 +1406,7 @@
   function buildTemplateHtml() {
     return (
       '<style>' + SHADOW_CSS + '</style>' +
+      '<style id="gtb-host-theme"></style>' +
       '<div id="gtb-bar" class="gtb-bar" part="bar">' +
         '<div class="gtb-left" part="left">' +
           '<slot name="left">' +
@@ -1610,7 +1704,7 @@
             var mq = global.matchMedia('(prefers-color-scheme: dark)');
             if (mq && mq.addEventListener) {
               this._themeMq = mq;
-              this._onMqChange = () => this._syncHostTheme();
+              this._onMqChange = () => this._syncThemeFromDoc();
               mq.addEventListener('change', this._onMqChange);
             }
           } catch (e) {}
@@ -1708,22 +1802,24 @@
         bar.classList.toggle('has-center', hasCenter);
       }
 
-      _setHostProp(k, v) {
-        if (!this.style) return;
-        if (typeof this.style.setProperty === 'function') {
-          if (v) this.style.setProperty(k, v);
-          else if (typeof this.style.removeProperty === 'function') this.style.removeProperty(k);
-        } else {
-          if (v) this.style[k] = v;
-          else delete this.style[k];
+      _applyHostThemeStyle(tokens) {
+        var styleEl = this.$('gtb-host-theme');
+        if (!styleEl) return;
+        if (!tokens) {
+          styleEl.textContent = '';
+          return;
         }
+        var decls = [];
+        for (var i = 0; i < HOST_THEME_KEYS.length; i++) {
+          var key = HOST_THEME_KEYS[i];
+          if (tokens[key]) decls.push(key + ':' + tokens[key]);
+        }
+        styleEl.textContent = decls.length ? (':host{' + decls.join(';') + '}') : '';
       }
 
       _clearHostTheme() {
         if (!this._hostThemeSig) return;
-        for (var i = 0; i < HOST_THEME_KEYS.length; i++) {
-          this._setHostProp(HOST_THEME_KEYS[i], '');
-        }
+        this._applyHostThemeStyle(null);
         this._hostThemeSig = '';
       }
 
@@ -1738,32 +1834,51 @@
           this._clearHostTheme();
           return;
         }
-        var cs;
-        try { cs = global.getComputedStyle(rootEl); } catch (e) { cs = null; }
-        if (!cs || typeof cs.getPropertyValue !== 'function') {
-          this._clearHostTheme();
-          return;
-        }
+        // Read inherited CSS variables from `this` so variables scoped to body
+        // or an ancestor wrapper are picked up, falling back to rootEl.
+        var hostCs = null;
+        try { hostCs = global.getComputedStyle(this); } catch (e) { hostCs = null; }
+        var rootCs = null;
+        try { rootCs = global.getComputedStyle(rootEl); } catch (e) { rootCs = null; }
         var getVar = function(name) {
-          try { return String(cs.getPropertyValue(name) || '').trim(); } catch (e) { return ''; }
+          var v = '';
+          if (hostCs && typeof hostCs.getPropertyValue === 'function') {
+            try { v = String(hostCs.getPropertyValue(name) || '').trim(); } catch (e) {}
+          }
+          if (!v && rootCs && typeof rootCs.getPropertyValue === 'function') {
+            try { v = String(rootCs.getPropertyValue(name) || '').trim(); } catch (e) {}
+          }
+          return v;
         };
+
         var bg = getVar('--bg');
+        var bgParsed = parseCssColor(bg);
         var text = getVar('--text');
+        var textParsed = parseCssColor(text);
         var font = getVar('--font');
         var bodyCs = null;
-        if ((!bg || !text || !font) && doc.body) {
+        if ((!bgParsed || bgParsed.a < 0.5 || !textParsed || textParsed.a < 0.5 || !font) && doc.body) {
           try { bodyCs = global.getComputedStyle(doc.body); } catch (e) { bodyCs = null; }
         }
-        if (!bg && bodyCs && bodyCs.backgroundColor) {
-          var bbg = parseCssColor(bodyCs.backgroundColor);
-          if (bbg && bbg.a >= 0.5) bg = String(bodyCs.backgroundColor).trim();
+        if (!bgParsed || bgParsed.a < 0.5) {
+          var bbg = bodyCs && bodyCs.backgroundColor ? parseCssColor(bodyCs.backgroundColor) : null;
+          if (bbg && bbg.a >= 0.5) {
+            bg = String(bodyCs.backgroundColor).trim();
+            bgParsed = bbg;
+          }
         }
-        if (!bg && cs.backgroundColor) {
-          var rbg = parseCssColor(cs.backgroundColor);
-          if (rbg && rbg.a >= 0.5) bg = String(cs.backgroundColor).trim();
+        if (!bgParsed || bgParsed.a < 0.5) {
+          var rbg = rootCs && rootCs.backgroundColor ? parseCssColor(rootCs.backgroundColor) : null;
+          if (rbg && rbg.a >= 0.5) {
+            bg = String(rootCs.backgroundColor).trim();
+          }
         }
-        if (!text && bodyCs && bodyCs.color) text = String(bodyCs.color).trim();
-        if (!font && bodyCs && bodyCs.fontFamily) font = String(bodyCs.fontFamily).trim();
+        if ((!textParsed || textParsed.a < 0.5) && bodyCs && bodyCs.color) {
+          text = String(bodyCs.color).trim();
+        }
+        if (!font && bodyCs && bodyCs.fontFamily && !isGenericDefaultFont(bodyCs.fontFamily)) {
+          font = String(bodyCs.fontFamily).trim();
+        }
 
         var palette = {
           bg: bg,
@@ -1786,10 +1901,7 @@
         }
         var sig = JSON.stringify(tokens);
         if (sig === this._hostThemeSig) return;
-        for (var i = 0; i < HOST_THEME_KEYS.length; i++) {
-          var key = HOST_THEME_KEYS[i];
-          this._setHostProp(key, tokens[key] || '');
-        }
+        this._applyHostThemeStyle(tokens);
         this._hostThemeSig = sig;
       }
 
@@ -1851,7 +1963,32 @@
 
       _syncThemeFromDoc() {
         var explicit = this.getAttribute('theme');
-        var theme = (explicit === 'dark' || explicit === 'light') ? explicit : getStoredTheme();
+        if (explicit === 'dark' || explicit === 'light') {
+          this._applyShadowTheme(explicit);
+          return;
+        }
+        var doc = global.document;
+        var docAttr = doc && doc.documentElement && doc.documentElement.getAttribute('data-theme');
+        if (docAttr === 'dark' || docAttr === 'light') {
+          this._applyShadowTheme(docAttr);
+          return;
+        }
+        var saved = '';
+        try {
+          if (global.localStorage) saved = global.localStorage.getItem('grubbery-theme') || '';
+        } catch (e) {}
+        if (saved === 'dark' || saved === 'light') {
+          this._applyShadowTheme(saved);
+          return;
+        }
+        var theme = 'light';
+        if (this.getAttribute('mode') !== 'controls' && !this.hasAttribute('no-host-theme')) {
+          try {
+            if (typeof global.matchMedia === 'function' && global.matchMedia('(prefers-color-scheme: dark)').matches) {
+              theme = 'dark';
+            }
+          } catch (e) {}
+        }
         this._applyShadowTheme(theme);
       }
 
@@ -3011,6 +3148,7 @@
     applyDocumentTheme: applyDocumentTheme,
     parseCssColor: parseCssColor,
     rgbLuminance: rgbLuminance,
+    contrastRatio: contrastRatio,
     deriveHostThemeTokens: deriveHostThemeTokens,
     GrubberyTopbar: classes ? classes.GrubberyTopbar : null,
     GrubberyTrinity: classes ? classes.GrubberyTrinity : null

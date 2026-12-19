@@ -13,8 +13,7 @@
 
 :root {
   --gtb-height: 40px;
-  --gtb-height-mobile: 38px;
-  --gtb-radius: 14px;
+  --gtb-height-mobile: 39px;
 }
 
 grubbery-topbar {
@@ -42,7 +41,7 @@ html[data-theme="dark"] grubbery-topbar:not(:defined) {
 
 @media (max-width: 640px) {
   grubbery-topbar:not(:defined) {
-    min-height: var(--gtb-height-mobile, 38px);
+    min-height: var(--gtb-height-mobile, 39px);
   }
 }
 
