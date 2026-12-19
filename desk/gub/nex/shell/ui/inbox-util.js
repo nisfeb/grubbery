@@ -34,8 +34,8 @@
 
   // Remote-safe navigation URL: http(s), mailto, or clean relative path (rejects // and \)
   function safeUrl(u) {
-    var s = String(u || '').replace(/[\u0000-\u0020]/g, '');
-    if (!s || s.slice(0, 2) === '//' || s.indexOf('\\') >= 0) return false;
+    var s = String(u || '').trim();
+    if (!s || /[\u0000-\u0020\u007f"<>\\]/.test(s) || s.slice(0, 2) === '//') return false;
     return !/^[a-z][a-z0-9+.\-]*:/i.test(s) || /^(https?|mailto):/i.test(s);
   }
 

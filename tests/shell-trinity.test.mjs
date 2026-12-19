@@ -688,9 +688,13 @@ test('<grubbery-topbar> renders App Drawer + Profile controls (no AI icon), pinn
   unguardedBar.$('gtb-matrix-btn').click();
   assert.equal(unguardedBar.$('gtb-matrix-body').querySelectorAll('.gtb-m-pin').length, 0,
     'pin buttons stay hidden until prefs.pinned array has loaded');
-  const callsBeforeGuardedPin = fetchCalls.length;
-  unguardedBar._toggleMatrixPin('calendar');
-  assert.equal(fetchCalls.length, callsBeforeGuardedPin, '_toggleMatrixPin refuses to overwrite missing prefs.pinned');
+  const prevFetchForGuard = env.sandbox.fetch;
+  let guardedPinPosts = 0;
+  env.sandbox.fetch = () => { guardedPinPosts++; return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) }); };
+  unguardedBar._toggleMatrixPin({ name: 'calendar', title: 'Calendar', kind: 'app' });
+  assert.equal(guardedPinPosts, 0, '_toggleMatrixPin refuses to overwrite missing prefs.pinned');
+  assert.equal(unguardedBar._state.prefs.pinned, undefined, 'prefs.pinned stays undefined when guarded');
+  env.sandbox.fetch = prevFetchForGuard;
   unguardedBar.disconnectedCallback();
 
   // Failed pin or unhide POST rolls back optimistic UI state, restores focus on toggle, and omits pin buttons on hidden search rows
@@ -722,13 +726,102 @@ test('<grubbery-topbar> renders App Drawer + Profile controls (no AI icon), pinn
   await new Promise((r) => setTimeout(r, 15));
   assert.deepEqual(Array.from(rbBar._state.prefs.pinned), [], 'failed pin POST rolls back prefs.pinned');
 
+  // Overlapping pin toggles: a stale earlier failure must not roll back a newer succeeding toggle
+  const pinResolvers = [];
+  env.sandbox.fetch = () => new Promise((resolve) => { pinResolvers.push(resolve); });
+  rbBar._toggleMatrixPin({ name: 'calendar', title: 'Calendar', kind: 'app' }); // seq 1 -> ['calendar']
+  rbBar._toggleMatrixPin({ name: 'calendar', title: 'Calendar', kind: 'app' }); // seq 2 -> []
+  rbBar._toggleMatrixPin({ name: 'calendar', title: 'Calendar', kind: 'app' }); // seq 3 -> ['calendar']
+  pinResolvers[2]({ ok: true, status: 200, json: () => Promise.resolve({}) });
+  pinResolvers[1]({ ok: false, status: 500, json: () => Promise.resolve({}) });
+  pinResolvers[0]({ ok: false, status: 500, json: () => Promise.resolve({}) });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(Array.from(rbBar._state.prefs.pinned), ['calendar'], 'stale pin failures do not roll back newer succeeding pin');
+
+  // Multi-tile overlapping pin rollbacks always converge to the last server-confirmed list
+  rbBar.setData({
+    tiles: [
+      { name: 'a', title: 'A', kind: 'app', href: '/apps/a' },
+      { name: 'b', title: 'B', kind: 'app', href: '/apps/b' },
+      { name: 'h1', title: 'H1', kind: 'app', hidden: true, href: '/apps/h1' },
+      { name: 'h2', title: 'H2', kind: 'app', hidden: true, href: '/apps/h2' }
+    ],
+    prefs: { pinned: [] }
+  });
+  // Case 1: pin A, pin B, A fails then B fails -> UI restores [] (confirmed)
+  const mp1 = [];
+  env.sandbox.fetch = () => new Promise((resolve) => { mp1.push(resolve); });
+  rbBar._toggleMatrixPin({ name: 'a', title: 'A', kind: 'app' });
+  rbBar._toggleMatrixPin({ name: 'b', title: 'B', kind: 'app' });
+  mp1[0]({ ok: false, status: 500, json: () => Promise.resolve({}) });
+  mp1[1]({ ok: false, status: 500, json: () => Promise.resolve({}) });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(Array.from(rbBar._state.prefs.pinned), [], 'pin A + pin B both failing restores confirmed []');
+  // Case 2: pin A, pin B, A fails while B is still in flight -> UI stays ['a', 'b'] (no premature flash), then B succeeds -> ['a', 'b']
+  const mp2 = [];
+  env.sandbox.fetch = () => new Promise((resolve) => { mp2.push(resolve); });
+  rbBar._toggleMatrixPin({ name: 'a', title: 'A', kind: 'app' });
+  rbBar._toggleMatrixPin({ name: 'b', title: 'B', kind: 'app' });
+  mp2[0]({ ok: false, status: 500, json: () => Promise.resolve({}) });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(Array.from(rbBar._state.prefs.pinned), ['a', 'b'], 'older failure while newer pin is in flight does not revert optimistic list');
+  mp2[1]({ ok: true, status: 200, json: () => Promise.resolve({}) });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(Array.from(rbBar._state.prefs.pinned), ['a', 'b'], 'newer full-list success confirms [a, b]');
+  // Case 3: unpin A, pin A, both fail -> restores confirmed ['a', 'b']
+  const mp3 = [];
+  env.sandbox.fetch = () => new Promise((resolve) => { mp3.push(resolve); });
+  rbBar._toggleMatrixPin({ name: 'a', title: 'A', kind: 'app' });
+  rbBar._toggleMatrixPin({ name: 'a', title: 'A', kind: 'app' });
+  mp3[0]({ ok: false, status: 500, json: () => Promise.resolve({}) });
+  mp3[1]({ ok: false, status: 500, json: () => Promise.resolve({}) });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(Array.from(rbBar._state.prefs.pinned), ['a', 'b'], 'overlapping toggle pair both failing restores last confirmed list');
+
+  // Case 4: unhide h1, unhide h2, both fail -> BOTH revert to hidden: true
+  const mu1 = [];
+  env.sandbox.fetch = () => new Promise((resolve) => { mu1.push(resolve); });
+  rbBar._unhideMatrixTile(rbBar._state.tiles.find((t) => t.name === 'h1'));
+  rbBar._unhideMatrixTile(rbBar._state.tiles.find((t) => t.name === 'h2'));
+  mu1[0]({ ok: false, status: 500, json: () => Promise.resolve({}) });
+  mu1[1]({ ok: false, status: 500, json: () => Promise.resolve({}) });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(rbBar._state.tiles.find((t) => t.name === 'h1').hidden, true, 'h1 reverts to hidden on failure');
+  assert.equal(rbBar._state.tiles.find((t) => t.name === 'h2').hidden, true, 'h2 reverts to hidden on failure');
+
+  // Restore secret tile for single-tile unhide tests
+  rbBar.setData({
+    tiles: [
+      { name: 'calendar', title: 'Calendar', kind: 'app', href: '/apps/calendar' },
+      { name: 'secret', title: 'Secret', kind: 'app', hidden: true, href: '/apps/secret' }
+    ],
+    prefs: { pinned: [] }
+  });
+  env.sandbox.fetch = () => Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) });
   rbBar.$('gtb-m-hidden').click();
   rbBar.$('gtb-matrix-body').querySelector('.gtb-m-unhide').click();
   assert.equal(rbBar._state.tiles.find((t) => t.name === 'secret').hidden, false, 'optimistically unhidden');
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(rbBar._state.tiles.find((t) => t.name === 'secret').hidden, true, 'failed unhide POST rolls back hidden state');
+
+  // Overlapping unhide toggles: stale failure does not revert newer succeeding unhide
+  const unhideResolvers = [];
+  env.sandbox.fetch = () => new Promise((resolve) => { unhideResolvers.push(resolve); });
+  rbBar._unhideMatrixTile(rbBar._state.tiles.find((t) => t.name === 'secret')); // seq 1
+  rbBar._state.tiles.find((t) => t.name === 'secret').hidden = true;
+  rbBar._unhideMatrixTile(rbBar._state.tiles.find((t) => t.name === 'secret')); // seq 2
+  unhideResolvers[1]({ ok: true, status: 200, json: () => Promise.resolve({}) });
+  unhideResolvers[0]({ ok: false, status: 500, json: () => Promise.resolve({}) });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(rbBar._state.tiles.find((t) => t.name === 'secret').hidden, false, 'stale unhide failure does not roll back newer unhide');
   env.sandbox.fetch = savedFetch;
   rbBar.disconnectedCallback();
+
+  // safeUrl rejects double-quotes, angle brackets, and embedded whitespace while allowing RFC-3986 apostrophes
+  assert.equal(env.sandbox.grubberyTrinity.safeUrl('https://evil.com" onclick="alert(1)'), false);
+  assert.equal(env.sandbox.grubberyTrinity.safeUrl('https://evil.com/<svg>'), false);
+  assert.equal(env.sandbox.grubberyTrinity.safeUrl("https://cdn.example/o'brien.png"), true);
+  assert.equal(env.sandbox.grubberyTrinity.safeUrl('https://example.com/ok?a=1&b=2#top'), true);
 
   bar.disconnectedCallback();
   tri.disconnectedCallback();
@@ -835,6 +928,7 @@ test('Home surface renders Pinned Apps above Today, wires App Drawer pin/unhide 
   const storage = new Map();
   const clipboardWrites = [];
   const launcherPosts = [];
+  let tlonAllFetches = 0;
   const sandbox = {
     document,
     localStorage: {
@@ -869,12 +963,35 @@ test('Home surface renders Pinned Apps above Today, wires App Drawer pin/unhide 
           })
         });
       }
-      if (url === '/~/scry/contacts/v1/all.json') {
+      if (url === '/~/scry/contacts/v1/book.json') {
         return Promise.resolve({
           ok: true,
           json: () => Promise.resolve({
-            '~zod': { nickname: { type: 'text', value: 'Tlon Zod' }, avatar: { type: 'look', value: 'https://cdn.example/zod.png' } },
-            '~stranger-ship': { nickname: { type: 'text', value: 'Random Group Member' } }
+            '~lodpel-bonhut': [
+              { nickname: { type: 'text', value: 'Alpen Konig' } },
+              { nickname: { type: 'text', value: 'Andrea' } }
+            ]
+          })
+        });
+      }
+      if (url === '/~/scry/pals/json.json') {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({
+            outgoing: { 'finned-palmer': { lists: ['catholic', 'patrick'], ack: true } },
+            incoming: { 'tirlux-ragnum': true }
+          })
+        });
+      }
+      if (url === '/~/scry/contacts/all.json') {
+        tlonAllFetches++;
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({
+            '~zod': { nickname: 'Tlon Zod', avatar: 'https://cdn.example/zod.png' },
+            '~finned-palmer': { nickname: 'Patrick' },
+            '~stranger-ship': { nickname: 'Random Group Member' },
+            '~fipbur-ripnel': { nickname: 'Sammy' }
           })
         });
       }
@@ -953,11 +1070,66 @@ test('Home surface renders Pinned Apps above Today, wires App Drawer pin/unhide 
   vm.runInContext('openQuickDialer();', sandbox);
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(byId.get('dialer-backdrop').classList.contains('open'), true);
+  // Unfiltered browse mode hides Tlon directory strangers (~stranger-ship) and incoming-only %pals (~tirlux-ragnum)
+  // while showing saved Grubbery + Tlon book + outgoing %pals contacts
+  assert.doesNotMatch(byId.get('dialer-contacts').textContent, /~stranger-ship/, 'unfiltered Contacts hides Tlon directory strangers');
+  assert.doesNotMatch(byId.get('dialer-contacts').textContent, /~tirlux-ragnum/, 'unfiltered Contacts hides incoming-only %pals');
+  assert.match(byId.get('dialer-contacts').textContent, /Andrea/, 'Tlon v1/book.json overlay pet name loads as saved contact');
+  assert.match(byId.get('dialer-contacts').textContent, /Patrick/, 'outgoing %pals ship enriched from Tlon all.json loads as saved contact');
+
+  // Re-opening dialer reuses cached /~/scry/contacts/all.json instead of hammering the ship again
+  assert.equal(tlonAllFetches, 1, 'all.json fetched once on first dialer open');
+  vm.runInContext('openQuickDialer();', sandbox);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(tlonAllFetches, 1, 'all.json reused from module cache on subsequent dialer open');
+
   // Fuzzy find by @p ignoring ~ and - ("ricbil" -> ~ricsul-bilwyt / pet name "My Boss")
   byId.get('dialer-input').value = 'ricbil';
   byId.get('dialer-input').oninput();
   assert.match(byId.get('dialer-contacts').textContent, /My Boss/);
   assert.match(byId.get('dialer-contacts').textContent, /~ricsul-bilwyt/);
+  // Partial @p without leading ~ ("lodpel" -> ~lodpel-bonhut) and with leading ~ ("~finned" -> ~finned-palmer)
+  byId.get('dialer-input').value = 'lodpel';
+  byId.get('dialer-input').oninput();
+  assert.match(byId.get('dialer-contacts').textContent, /~lodpel-bonhut/);
+  byId.get('dialer-input').value = '~finned';
+  byId.get('dialer-input').oninput();
+  assert.match(byId.get('dialer-contacts').textContent, /~finned-palmer/);
+  // Transposition typo ("lodple" -> ~lodpel-bonhut, which ONLY editDistanceAtMost1 matches) and pal list tag ("catholic")
+  byId.get('dialer-input').value = 'lodple';
+  byId.get('dialer-input').oninput();
+  assert.match(byId.get('dialer-contacts').textContent, /~lodpel-bonhut/);
+  byId.get('dialer-input').value = 'catholic';
+  byId.get('dialer-input').oninput();
+  assert.match(byId.get('dialer-contacts').textContent, /~finned-palmer/);
+  // Saved contact ("Sammy Published") strictly outranks exact-match unsaved Tlon directory stranger ("Sammy")
+  const matchSammy = vm.runInContext(
+    `dialerUtil.pickBestDialMatch([], dialerContacts, 'sammy', isValidShipPatp)`,
+    sandbox
+  );
+  assert.equal(matchSammy.ship, '~sampel-palnet', 'saved contact always outranks exact-match unsaved Tlon directory ship');
+  // Searching explicitly finds Tlon directory ships (~stranger-ship) for click, but Enter will NOT auto-dial an unsaved stranger
+  byId.get('dialer-input').value = 'stranger';
+  byId.get('dialer-input').oninput();
+  assert.match(byId.get('dialer-contacts').textContent, /~stranger-ship/);
+  const enterStranger = vm.runInContext(
+    `dialerUtil.pickBestDialMatch([], dialerContacts, 'stranger', isValidShipPatp)`,
+    sandbox
+  );
+  assert.equal(enterStranger, null, 'Enter never auto-dials an unsaved Tlon directory stranger');
+  // Bare 3- or 6-letter words without ~ (like "ben" or "marzod") never auto-dial a galaxy or star when no contact matches
+  assert.equal(vm.runInContext(`dialerUtil.pickBestDialMatch([], [], 'ben', isValidShipPatp)`, sandbox), null);
+  assert.equal(vm.runInContext(`dialerUtil.pickBestDialMatch([], [], 'marzod', isValidShipPatp)`, sandbox), null);
+  // Typing a valid planet @p WITHOUT a leading ~ offers a Direct @p suggestion and pickBestDialMatch resolves it
+  byId.get('dialer-input').value = 'marzod-waclux';
+  byId.get('dialer-input').oninput();
+  assert.match(byId.get('dialer-contacts').textContent, /~marzod-waclux/);
+  assert.match(byId.get('dialer-contacts').textContent, /Direct @p/);
+  const directNoTilde = vm.runInContext(
+    `dialerUtil.pickBestDialMatch([], dialerContacts, 'marzod-waclux', isValidShipPatp)`,
+    sandbox
+  );
+  assert.equal(directNoTilde.ship, '~marzod-waclux', 'valid planet @p without leading ~ resolves directly');
   // Fuzzy find by published nickname ("smypub" -> Sammy Published / ~sampel-palnet)
   byId.get('dialer-input').value = 'smypub';
   byId.get('dialer-input').oninput();
@@ -969,10 +1141,16 @@ test('Home surface renders Pinned Apps above Today, wires App Drawer pin/unhide 
   assert.match(byId.get('dialer-contacts').textContent, /Bestie/);
   assert.match(byId.get('dialer-contacts').textContent, /Galactic Zod/);
 
-  // Unknown Tlon group strangers are NOT added to dialer contacts, while existing Grubbery contacts are enriched
-  assert.doesNotMatch(byId.get('dialer-contacts').textContent, /~stranger-ship/);
+  // Known contact is enriched from Tlon all.json metadata; Tlon stranger and incoming pal stay saved=false
   const mergedZod = vm.runInContext(`dialerContacts.find(function(c){ return c.ship === '~zod'; })`, sandbox);
-  assert.equal(mergedZod.avatar, 'https://cdn.example/zod.png', 'known contact enriched from Tlon self/all metadata');
+  assert.equal(mergedZod.avatar, 'https://cdn.example/zod.png', 'known contact enriched from Tlon all.json metadata');
+  const mergedStranger = vm.runInContext(`dialerContacts.find(function(c){ return c.ship === '~stranger-ship'; })`, sandbox);
+  assert.equal(mergedStranger.saved, false, 'Tlon directory stranger is marked saved=false');
+  const mergedIncoming = vm.runInContext(`dialerContacts.find(function(c){ return c.ship === '~tirlux-ragnum'; })`, sandbox);
+  assert.equal(mergedIncoming.saved, false, 'incoming-only %pal is marked saved=false');
+  byId.get('dialer-input').value = '';
+  byId.get('dialer-input').oninput();
+  assert.doesNotMatch(byId.get('dialer-contacts').textContent, /~stranger-ship/, 'clearing filter hides saved=false directory strangers again');
 
   // pickBestDialMatch: unprefixed "ben" matches contact instead of dialing ~ben; leading ~ forces literal @p; exact contact beats loose recent
   const matchBen = vm.runInContext(
@@ -998,7 +1176,7 @@ test('Home surface renders Pinned Apps above Today, wires App Drawer pin/unhide 
   // Rendered filtered Matches list puts the exact same top row first as Enter calls
   vm.runInContext(`
     recordCallRecent({ ship: '~dannyb-ritfel', petName: '', nick: '' });
-    dialerContacts.push({ ship: '~sampel-palnet', petName: 'Anna', nick: '' });
+    dialerContacts.push({ ship: '~annabel-sampel', petName: 'Anna', nick: '', saved: true });
     renderDialerContacts('an');
   `, sandbox);
   const matchRows = byId.get('dialer-contacts').children.filter((c) => c.classList.contains('dialer-row'));
@@ -1562,6 +1740,8 @@ test('Voice call dialer initiates %trunk WebRTC call with DTLS verification, dev
       this.iceConnectionState = 'new';
       this.localDescription = null;
       this.remoteDescription = null;
+      this.remoteDescCalls = 0;
+      this.deferRemoteDesc = false;
       this.closed = false;
       this.senders = [];
       pcInstances.push(this);
@@ -1590,11 +1770,18 @@ test('Voice call dialer initiates %trunk WebRTC call with DTLS verification, dev
       return Promise.resolve();
     }
     setRemoteDescription(desc) {
+      this.remoteDescCalls++;
       if (this.signalingState !== 'have-local-offer') {
         return Promise.reject(new Error('InvalidStateError: already stable'));
       }
-      this.remoteDescription = desc;
-      this.signalingState = 'stable';
+      const apply = () => {
+        this.remoteDescription = desc;
+        this.signalingState = 'stable';
+      };
+      if (this.deferRemoteDesc) {
+        return new Promise((resolve) => setTimeout(() => { apply(); resolve(); }, 10));
+      }
+      apply();
       return Promise.resolve();
     }
     close() { this.closed = true; }
@@ -1868,4 +2055,74 @@ test('Voice call dialer initiates %trunk WebRTC call with DTLS verification, dev
   await new Promise((r) => setTimeout(r, 25));
   assert.match(byId.get('call-notice').textContent, /Trunk is not installed/);
   assert.ok(byId.get('call-notice').children.some((c) => c.tagName === 'button' && c.textContent === 'Copy ~zod'));
+
+  // 13. Concurrent duplicate accept while setRemoteDescription is still in-flight (signalingState === 'have-local-offer')
+  // is blocked by callState.answerApplied guard alone
+  iceResponse = {
+    ok: true,
+    status: 200,
+    json: () => Promise.resolve([{ url: 'stun:stun.example.org:3478' }])
+  };
+  vm.runInContext(`startVoiceCall('~zod', 'Bestie');`, sandbox);
+  await new Promise((r) => setTimeout(r, 40));
+  const pcInFlight = pcInstances[pcInstances.length - 1];
+  const esInFlight = esInstances[esInstances.length - 1];
+  const cidInFlight = vm.runInContext(`callState.callId`, sandbox);
+  pcInFlight.deferRemoteDesc = true;
+  esInFlight.emit({ id: 1, response: 'diff', json: { recv: { from: '~zod', sig: { accept: { id: cidInFlight, sdp: ANSWER_SDP, fpr: ANSWER_FPR } } } } }, 580);
+  esInFlight.emit({ id: 1, response: 'diff', json: { recv: { from: '~zod', sig: { accept: { id: cidInFlight, sdp: ANSWER_SDP, fpr: ANSWER_FPR } } } } }, 581);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(pcInFlight.remoteDescCalls, 1, 'answerApplied guard blocks second accept while first setRemoteDescription is still in-flight');
+  vm.runInContext(`hangupVoiceCall();`, sandbox);
+
+  // 14. signalingState !== 'have-local-offer' guard independently blocks accept even when answerApplied is false
+  vm.runInContext(`startVoiceCall('~zod', 'Bestie');`, sandbox);
+  await new Promise((r) => setTimeout(r, 40));
+  const pcStable = pcInstances[pcInstances.length - 1];
+  const esStable = esInstances[esInstances.length - 1];
+  const cidStable = vm.runInContext(`callState.callId`, sandbox);
+  pcStable.signalingState = 'stable';
+  vm.runInContext(`callState.answerApplied = false;`, sandbox);
+  esStable.emit({ id: 1, response: 'diff', json: { recv: { from: '~zod', sig: { accept: { id: cidStable, sdp: ANSWER_SDP, fpr: ANSWER_FPR } } } } }, 582);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(pcStable.remoteDescCalls, 0, 'signalingState guard ignores accept when PC is already stable');
+  vm.runInContext(`hangupVoiceCall();`, sandbox);
+
+  // 15. Eyre subscribe rejection ({ response: 'subscribe', ok: false }) ends call cleanly
+  vm.runInContext(`startVoiceCall('~zod', 'Bestie');`, sandbox);
+  await new Promise((r) => setTimeout(r, 40));
+  const esSubFail = esInstances[esInstances.length - 1];
+  esSubFail.emit({ id: 1, response: 'subscribe', ok: false }, 583);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(vm.runInContext(`callState.active`, sandbox), false, 'failed Eyre subscribe ends active call');
+  assert.match(byId.get('call-notice').textContent, /Trunk|subscribe/i);
+
+  // 16. Switching microphone during call setup (before RTCPeerConnection is created) wires the switched stream into the PC
+  vm.runInContext(`callState.micId = 'mic-1';`, sandbox);
+  let holdNextPoke = true;
+  const origChannelFetch = sandbox.fetch;
+  sandbox.fetch = (url, init) => {
+    if (holdNextPoke && typeof url === 'string' && url.startsWith('/~/channel/') && init && init.method === 'PUT') {
+      const body = JSON.parse(init.body);
+      const ringPoke = body.find((a) => a.action === 'poke' && a.json && a.json.send && a.json.send.sig && a.json.send.sig.ring);
+      if (ringPoke) {
+        holdNextPoke = false;
+        channelPuts.push({ url, body, keepalive: !!init.keepalive });
+        const es = esInstances[esInstances.length - 1];
+        setTimeout(() => {
+          vm.runInContext(`switchCallMic('mic-2')`, sandbox).then(() => {
+            if (es) es.emit({ id: ringPoke.id, response: 'poke', ok: 'ok' });
+          });
+        }, 5);
+        return Promise.resolve({ ok: true, status: 204, text: () => Promise.resolve('') });
+      }
+    }
+    return origChannelFetch(url, init);
+  };
+  vm.runInContext(`startVoiceCall('~zod', 'Bestie');`, sandbox);
+  await new Promise((r) => setTimeout(r, 60));
+  sandbox.fetch = origChannelFetch;
+  const pcEarlySwitch = pcInstances[pcInstances.length - 1];
+  assert.equal(pcEarlySwitch.senders[0].track.getSettings().deviceId, 'mic-2', 'early mic switch before PC creation binds the switched mic track to RTCPeerConnection');
+  vm.runInContext(`hangupVoiceCall();`, sandbox);
 });

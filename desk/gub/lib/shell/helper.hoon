@@ -396,18 +396,18 @@
 ++  sanitize-upstream-error
   |=  raw=@t
   ^-  @t
-  =/  maybe=(unit (list @c))  (mole |.((tuba (trip raw))))
-  ?~  maybe  (trim-utf8 raw 240)
-  =/  cleaned=(list @c)
-    %+  murn  u.maybe
-    |=  c=@c
-    ^-  (unit @c)
-    ?:  |(=(10 c) =(13 c) =(9 c))  ``@c`32
-    ?:  (lth c 32)  ~
+  =/  pre=tape
+    %+  murn  (trip raw)
+    |=  c=@tD
+    ^-  (unit @tD)
+    ?:  |(=(10 c) =(13 c) =(9 c))  ``@tD`32
+    ?:  |((lth c 32) =(127 c))  ~
     `c
+  =/  maybe=(unit (list @c))  (mole |.((tuba pre)))
+  ?~  maybe  (trim-utf8 (crip pre) 240)
   =/  clipped=(list @c)
-    ?:  (lte (lent cleaned) 240)  cleaned
-    (scag 240 cleaned)
+    ?:  (lte (lent u.maybe) 240)  u.maybe
+    (scag 240 u.maybe)
   (crip (tufa clipped))
 ::  +is-truncated-finish: whether a finish_reason means incomplete output
 ::
@@ -471,19 +471,19 @@
 ++  clean-field
   |=  [txt=@t max=@ud]
   ^-  @t
-  =/  maybe=(unit (list @c))  (mole |.((tuba (trip txt))))
-  ?~  maybe  (end [3 max] txt)
-  =/  cleaned=(list @c)
-    %+  murn  u.maybe
-    |=  c=@c
-    ^-  (unit @c)
-    ?:  |(=(10 c) =(13 c) =(9 c))  ``@c`32
-    ?:  (lth c 32)  ~
+  =/  pre=tape
+    %+  murn  (trip txt)
+    |=  c=@tD
+    ^-  (unit @tD)
+    ?:  |(=(10 c) =(13 c) =(9 c))  ``@tD`32
+    ?:  |((lth c 32) =(127 c))  ~
     ?:  |(=(91 c) =(93 c) =(40 c) =(41 c) =(96 c) =(123 c) =(125 c))  ~
     `c
+  =/  maybe=(unit (list @c))  (mole |.((tuba pre)))
+  ?~  maybe  (end [3 max] (crip pre))
   =/  clipped=(list @c)
-    ?:  (lte (lent cleaned) max)  cleaned
-    (scag max cleaned)
+    ?:  (lte (lent u.maybe) max)  u.maybe
+    (scag max u.maybe)
   (crip (tufa clipped))
 ::  +clean-assistant-name: normalize user-configured assistant name,
 ::  stripping control/markdown chars and falling back to 'Assistant'.
@@ -545,6 +545,7 @@
   ?&  ?=(^ t)
       =('/' i.t)
       |(?=(~ t.t) !=('/' i.t.t))
+      ?=(~ (find ~[`@tD`92] `tape`t))
       ?=(~ (find " " `tape`t))
       ?=(~ (find "\0a" `tape`t))
       ?=(~ (find "\0d" `tape`t))

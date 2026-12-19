@@ -689,6 +689,21 @@ test('installed desk app tile menu includes Hide app and Uninstall app', async (
   assert.equal(h.doc.getElementById('tile-menu'), null);
   assert.equal(tile.classList.contains('menu-open'), false);
   assert.equal(btn.getAttribute('aria-expanded'), 'false');
+
+  // Clicking "Unpin from Home" invokes togglePinTile and persists updated pinned list
+  btn.click();
+  const unpinItem = h.doc.getElementById('tile-menu').querySelector('[data-action="pin"]');
+  assert.ok(unpinItem);
+  unpinItem.click();
+  await h.flush();
+  assert.equal(h.doc.querySelector('[data-tile="calendar"]'), null, 'unpinning removes tile from Home pinned grid');
+  const launcherPost = h.requests.find((r) => r.url === '/grubbery/tiles/launcher' && r.method === 'POST');
+  assert.ok(launcherPost, 'clicking Unpin from Home persists via /grubbery/tiles/launcher');
+  assert.ok(!launcherPost.body.pinned.includes('calendar'));
+
+  // Hidden tiles omit the Pin/Unpin action in tileMenuItems
+  const hiddenActions = h.sandbox.tileMenuItems({ name: 'secret', title: 'Secret', kind: 'app', hidden: true, href: '/apps/secret' }).map((it) => it.action);
+  assert.ok(!hiddenActions.includes('pin'), 'hidden tiles must not offer Pin/Unpin action');
 });
 
 test('right-clicking an app tile opens its context menu at pointer coordinates', async () => {

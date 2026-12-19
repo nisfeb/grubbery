@@ -28,7 +28,16 @@
   =/  used=(set @ta)  (sy ~[%alice-smith %alice-smith-2])
   =/  f1=(map @t json)  (~(gas by *(map @t json)) ~[['nickname' s+'Alice Smith']])
   =/  f2=(map @t json)  (~(gas by *(map @t json)) ~[['email' s+'bob.jones@example.com']])
+  =/  id64=@t  (crip (reap 64 'a'))
+  =/  id65=@t  (crip (reap 65 'a'))
+  =/  slug48=@t  (crip (reap 48 'z'))
+  =/  slug49=@t  (crip (reap 49 'z'))
   ;:  weld
+    (expect-eq:test !>(%.y) !>((valid-book-id:cimp 'az-09')))
+    (expect-eq:test !>(%.y) !>((valid-book-id:cimp id64)))
+    (expect-eq:test !>(%.n) !>((valid-book-id:cimp id65)))
+    (expect-eq:test !>(%.n) !>((valid-book-id:cimp 'a~b')))
+    (expect-eq:test !>(%.n) !>((valid-book-id:cimp 'a:b')))
     (expect-eq:test !>(%.y) !>((valid-book-id:cimp 'alice-smith-2')))
     (expect-eq:test !>(%.n) !>((valid-book-id:cimp '')))
     (expect-eq:test !>(%.n) !>((valid-book-id:cimp 'Alice')))
@@ -37,10 +46,14 @@
     (expect-eq:test !>(%.n) !>((valid-book-id:cimp 'trailing-')))
     (expect-eq:test !>(%.n) !>((valid-book-id:cimp 'has space')))
     (expect-eq:test !>(%alice-smith) !>((slugify:cimp '  Alice, Smith! ')))
+    (expect-eq:test !>(%az-09) !>((slugify:cimp 'az 09~:')))
+    (expect-eq:test !>(`@ta`slug48) !>((slugify:cimp slug48)))
+    (expect-eq:test !>(`@ta`slug48) !>((slugify:cimp slug49)))
     (expect-eq:test !>(%contact) !>((slugify:cimp '!!!')))
     (expect-eq:test !>(%alice-smith-3) !>((next-book-id:cimp f1 ~ used)))
     (expect-eq:test !>(%custom-hint) !>((next-book-id:cimp f1 `%custom-hint used)))
     (expect-eq:test !>(%alice-smith-3) !>((next-book-id:cimp f1 `%alice-smith used)))
+    (expect-eq:test !>(%alice-smith-3) !>((next-book-id:cimp f1 `'-bad' used)))
     (expect-eq:test !>(%bob-jones) !>((next-book-id:cimp f2 ~ used)))
   ==
 ::  +test-sanitize-contact: normalizes fields, promotes name, blocks junk
@@ -65,6 +78,12 @@
     (sanitize-contact:cimp (jobj ~[['notes' s+'no identity']]))
   =/  valid-book=(unit clean-contact:cimp)
     (sanitize-contact:cimp (jobj ~[['email' s+'  Alice@Example.com '] ['labels' a+~[s+'VIP' s+'vip']]]))
+  =/  phone-only=(unit clean-contact:cimp)
+    (sanitize-contact:cimp (jobj ~[['phone' s+'012-3459']]))
+  =/  ship-only=(unit clean-contact:cimp)
+    (sanitize-contact:cimp (jobj ~[['ship' s+'~zod'] ['id' s+'ignored-id']]))
+  =/  both-names=(unit clean-contact:cimp)
+    (sanitize-contact:cimp (jobj ~[['nickname' s+'KeepNick'] ['name' s+'Full Name'] ['note' s+(crip (reap 600 'n'))] ['notes' s+(crip (reap 600 'm'))]]))
   ::  more than max-fields (32) extra keys must not crowd out priority nickname/email
   =/  extra-pairs=(list [@t json])
     %+  turn  (gulf 1 40)
@@ -89,9 +108,17 @@
     (expect-eq:test !>(`(unit @p)`~) !>((parse-ship:cimp '~abcdef')))
     ::  non-ship contact without nickname/email/phone is rejected
     (expect-eq:test !>(`(unit clean-contact:cimp)`~) !>(empty-book))
-    ::  valid non-ship contact with email passes
+    ::  valid non-ship contact with email or phone passes; ship-only passes and strips ship/id from fields
     (expect:test !>(?=(^ valid-book)))
     (expect-eq:test !>('Alice@Example.com') !>(?~(valid-book '' (map-gs:cimp fields.u.valid-book 'email'))))
+    (expect:test !>(?=(^ phone-only)))
+    (expect:test !>(?=(^ ship-only)))
+    (expect-eq:test !>(%.n) !>(?~(ship-only %.y (~(has by fields.u.ship-only) 'ship'))))
+    (expect-eq:test !>(%.n) !>(?~(ship-only %.y (~(has by fields.u.ship-only) 'id'))))
+    (expect:test !>(?=(^ both-names)))
+    (expect-eq:test !>('KeepNick') !>(?~(both-names '' (map-gs:cimp fields.u.both-names 'nickname'))))
+    (expect-eq:test !>(`@ud`600) !>(?~(both-names 0 (met 3 (map-gs:cimp fields.u.both-names 'note')))))
+    (expect-eq:test !>(`@ud`600) !>(?~(both-names 0 (met 3 (map-gs:cimp fields.u.both-names 'notes')))))
     ::  wide objects preserve priority identifying keys and enforce max-fields cap
     (expect:test !>(?=(^ wide-clean)))
     (expect-eq:test !>('Priority Person') !>(?~(wide-clean '' (map-gs:cimp fields.u.wide-clean 'nickname'))))
@@ -106,15 +133,34 @@
   =/  two=@t  (crip (tufa ~[`@c`'a' `@c`0x2014]))
   ::  0xff is invalid utf-8; trim-utf8 drops it rather than byte-slicing
   =/  bad-utf8=@t  `@t`0xff
+  =/  k64=@t  (crip (reap 64 'k'))
+  =/  k65=@t  (crip (reap 65 'k'))
+  =/  labs51=(list @t)
+    (turn (gulf 1 51) |=(n=@ud (rap 3 'l' (crip (a-co:co n)) ~)))
+  =/  dup-f=(map @t json)
+    (~(gas by *(map @t json)) ~[['email' s+'a@b.co'] ['other_emails' s+'A@B.CO, c@d.co'] ['phone' s+'012-3459'] ['other_phones' s+'0123459, 987-6543']])
   ;:  weld
     (expect-eq:test !>(two) !>((trim-utf8:cimp em 2)))
     (expect-eq:test !>(em) !>((trim-utf8:cimp em 3)))
     (expect-eq:test !>('') !>((trim-utf8:cimp bad-utf8 4)))
+    (expect-eq:test !>(%.n) !>((safe-key:cimp '')))
+    (expect-eq:test !>(%.y) !>((safe-key:cimp k64)))
+    (expect-eq:test !>(%.n) !>((safe-key:cimp k65)))
+    (expect-eq:test !>(%.y) !>((safe-key:cimp 'a b')))
+    (expect-eq:test !>(%.n) !>((safe-key:cimp (rap 3 'bad' `@t`0x7f ~))))
     (expect-eq:test !>(%.n) !>((safe-key:cimp 'constructor')))
     (expect-eq:test !>(%.n) !>((safe-key:cimp 'prototype')))
     (expect-eq:test !>(%.n) !>((safe-key:cimp (crip "bad\0akey"))))
     (expect-eq:test !>(%.y) !>((safe-key:cimp 'other_emails')))
     (expect-eq:test !>(~['a' 'b' 'c']) !>((split-comma:cimp ' a , , b , c ')))
+    (expect-eq:test !>('hi') !>((trim-ws:cimp (crip "\09\0a\0dhi\0d\0a\09"))))
+    (expect-eq:test !>('a@b') !>((norm-email:cimp 'A@B')))
+    (expect-eq:test !>('') !>((norm-email:cimp 'a@')))
+    (expect-eq:test !>('0123459') !>((norm-phone:cimp '012-3459:/')))
+    (expect-eq:test !>('') !>((norm-phone:cimp '012345')))
+    (expect-eq:test !>(~['a@b.co' 'c@d.co']) !>((all-emails:cimp dup-f)))
+    (expect-eq:test !>(~['0123459' '9876543']) !>((all-phones:cimp dup-f)))
+    (expect-eq:test !>(`@ud`50) !>((lent (union-labels:cimp ~ labs51))))
   ==
 ::  +test-merge-fields: fills missing values and unions labels without clobbering
 ::
@@ -236,10 +282,20 @@
   =/  over-name=import-plan:cimp
     (plan-import:cimp ~mun %overwrite ~ cur-bk ~[(jobj ~[['nickname' s+'John Smith'] ['org' s+'New Co']])])
   =/  over-map=(map @ta json)  (~(gas by *(map @ta json)) book.over-name)
-  ::  id-hint match in %overwrite mode replaces email cleanly
+  ::  id-hint match in %overwrite mode replaces email cleanly; missing id-hint creates new contact
   =/  hint-over=import-plan:cimp
     (plan-import:cimp ~mun %overwrite ~ cur-bk ~[(jobj ~[['id' s+'bob-jones'] ['nickname' s+'Bob Updated'] ['email' s+'newbob@example.com']])])
   =/  hint-map=(map @ta json)  (~(gas by *(map @ta json)) book.hint-over)
+  =/  ghost-hint=import-plan:cimp
+    (plan-import:cimp ~mun %merge ~ cur-bk ~[(jobj ~[['id' s+'ghost-id'] ['nickname' s+'Ghost Person']])])
+  ::  conflicting email against email-only doc blocks weak name match; conflicting phone against phone-only doc blocks weak name match
+  =/  conflict-email=import-plan:cimp
+    (plan-import:cimp ~mun %merge ~ cur-bk ~[(jobj ~[['nickname' s+'Alice Smith'] ['phone' s+'555-777-8888']])])
+  =/  conflict-phone=import-plan:cimp
+    (plan-import:cimp ~mun %merge ~ cur-bk ~[(jobj ~[['nickname' s+'Bob Jones'] ['email' s+'bob@other.example']])])
+  ::  name-only match in %skip mode still skips (unlike %overwrite downgrade)
+  =/  skip-name=import-plan:cimp
+    (plan-import:cimp ~mun %skip ~ cur-bk ~[(jobj ~[['nickname' s+'John Smith'] ['org' s+'Skip Co']])])
   ;:  weld
     ::  alice@other, john-2, carol created (3); alice-work, bob, carol-2 updated (3)
     (expect-eq:test !>(`@ud`3) !>(created.p-merge))
@@ -257,9 +313,13 @@
     (expect-eq:test !>(`@ud`1) !>(updated.over-name))
     (expect-eq:test !>('john@a.example') !>((map-gs:cimp (json-map:cimp (~(got by over-map) %john-smith)) 'email')))
     (expect-eq:test !>('New Co') !>((map-gs:cimp (json-map:cimp (~(got by over-map) %john-smith)) 'org')))
-    ::  ID hint matched bob-jones directly
+    ::  ID hint matched bob-jones directly; missing id hint creates new entry
     (expect-eq:test !>(`@ud`1) !>(updated.hint-over))
     (expect-eq:test !>('Bob Updated') !>((map-gs:cimp (json-map:cimp (~(got by hint-map) %bob-jones)) 'nickname')))
+    (expect-eq:test !>(`@ud`1) !>(created.ghost-hint))
+    (expect-eq:test !>(`@ud`1) !>(created.conflict-email))
+    (expect-eq:test !>(`@ud`1) !>(created.conflict-phone))
+    (expect-eq:test !>(`@ud`1) !>(skipped.skip-name))
   ==
 ::  +test-parse-import-request: validates payload structure, batch cap, summary
 ::
@@ -271,6 +331,10 @@
     (parse-import-request:cimp (jobj ~[['mode' s+'nope'] ['contacts' a+~]]))
   =/  no-arr=(each [mode=dup-mode:cimp contacts=(list json)] @t)
     (parse-import-request:cimp (jobj ~[['mode' s+'skip'] ['contacts' s+'bad']]))
+  =/  exact-cap=(list json)
+    (reap 1.000 (jobj ~[['nickname' s+'X']]))
+  =/  at-cap=(each [mode=dup-mode:cimp contacts=(list json)] @t)
+    (parse-import-request:cimp (jobj ~[['mode' s+'skip'] ['contacts' a+exact-cap]]))
   =/  too-many=(list json)
     (reap 1.001 (jobj ~[['nickname' s+'X']]))
   =/  over-cap=(each [mode=dup-mode:cimp contacts=(list json)] @t)
@@ -279,6 +343,7 @@
   =/  sum=json  (encode-summary:cimp plan)
   ;:  weld
     (expect:test !>(?=(%& -.ok-req)))
+    (expect:test !>(?=(%& -.at-cap)))
     (expect:test !>(?=(%| -.bad-mode)))
     (expect:test !>(?=(%| -.no-arr)))
     (expect:test !>(?=(%| -.over-cap)))
@@ -292,12 +357,15 @@
 ++  test-merge-preserves-name-over-nickname
   |.  ^-  tang
   =/  old=(map @t json)  (~(gas by *(map @t json)) ~[['name' s+'My Custom Name']])
+  =/  old-empty=(map @t json)  (~(gas by *(map @t json)) ~[['name' s+'']])
   =/  inc=(map @t json)  (~(gas by *(map @t json)) ~[['nickname' s+'Imported Nick'] ['email' s+'a@b.co']])
   =/  res=[merged=(map @t json) changed=?]  (merge-fields:cimp old inc)
+  =/  res-empty=[merged=(map @t json) changed=?]  (merge-fields:cimp old-empty inc)
   ;:  weld
     (expect:test !>(changed.res))
     (expect:test !>(!(~(has by merged.res) 'nickname')))
     (expect-eq:test !>('My Custom Name') !>((map-gs:cimp merged.res 'name')))
     (expect-eq:test !>('a@b.co') !>((map-gs:cimp merged.res 'email')))
+    (expect-eq:test !>('Imported Nick') !>((map-gs:cimp merged.res-empty 'nickname')))
   ==
 --

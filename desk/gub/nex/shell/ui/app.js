@@ -35,8 +35,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var inboxUtil = window.grubberyInboxUtil || {
     SVGS: { inbox: '', check: '', clear: '', close: '', app: '', dm: '', permission: '', system: '' },
     safeUrl: function(u) {
-      var s = String(u || '').replace(/[\u0000-\u0020]/g, '');
-      if (!s || s.slice(0, 2) === '//' || s.indexOf('\\') >= 0) return false;
+      var s = String(u || '').trim();
+      if (!s || /[\u0000-\u0020\u007f"<>\\]/.test(s) || s.slice(0, 2) === '//') return false;
       return !/^[a-z][a-z0-9+.\-]*:/i.test(s) || /^(https?|mailto):/i.test(s);
     },
     safeLocalUrl: function(u) {
@@ -5398,7 +5398,42 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       return ch === ' ' || ch === '-' || ch === '_' || ch === '~' || ch === '.' || ch === '/';
     }
 
-    function fuzzyScore(rawQuery, rawText) {
+    function editDistanceAtMost1(a, b) {
+      var la = a.length;
+      var lb = b.length;
+      if (Math.abs(la - lb) > 1) return false;
+      if (a === b) return true;
+      var i = 0;
+      var j = 0;
+      var diffs = 0;
+      while (i < la && j < lb) {
+        if (a.charAt(i) === b.charAt(j)) {
+          i++;
+          j++;
+          continue;
+        }
+        diffs++;
+        if (diffs > 1) return false;
+        if (la === lb) {
+          // Adjacent transposition (e.g., lodple <-> lodpel)
+          if (i + 1 < la && a.charAt(i) === b.charAt(j + 1) && a.charAt(i + 1) === b.charAt(j)) {
+            i += 2;
+            j += 2;
+            continue;
+          }
+          i++;
+          j++;
+        } else if (la > lb) {
+          i++;
+        } else {
+          j++;
+        }
+      }
+      if (i < la || j < lb) diffs++;
+      return diffs <= 1;
+    }
+
+    function fuzzyScore(rawQuery, rawText, allowTypo, allowSubseq) {
       var q = String(rawQuery || '').trim().toLowerCase();
       var t = String(rawText || '').trim().toLowerCase();
       if (!q || !t) return -1;
@@ -5409,81 +5444,161 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         if (isSep(t.charAt(subIdx - 1))) return Math.max(520, 680 - subIdx * 2);
         return Math.max(360, 520 - subIdx * 2);
       }
-      var qi = 0;
-      var score = 0;
-      var streak = 0;
-      var prevIdx = -2;
-      for (var ti = 0; ti < t.length && qi < q.length; ti++) {
-        if (t.charAt(ti) === q.charAt(qi)) {
-          if (ti === 0 || isSep(t.charAt(ti - 1))) score += 26;
-          if (ti === prevIdx + 1) {
-            streak++;
-            score += 18 + Math.min(streak * 4, 24);
-          } else {
-            streak = 0;
-            score += 8;
-            if (prevIdx >= 0) score -= Math.min(ti - prevIdx - 1, 8);
+      if (allowSubseq !== false) {
+        var qi = 0;
+        var score = 0;
+        var streak = 0;
+        var prevIdx = -2;
+        for (var ti = 0; ti < t.length && qi < q.length; ti++) {
+          if (t.charAt(ti) === q.charAt(qi)) {
+            if (ti === 0 || isSep(t.charAt(ti - 1))) score += 26;
+            if (ti === prevIdx + 1) {
+              streak++;
+              score += 18 + Math.min(streak * 4, 24);
+            } else {
+              streak = 0;
+              score += 8;
+              if (prevIdx >= 0) score -= Math.min(ti - prevIdx - 1, 8);
+            }
+            prevIdx = ti;
+            qi++;
           }
-          prevIdx = ti;
-          qi++;
+        }
+        if (qi === q.length) {
+          return Math.max(10, Math.min(450, 120 + score - Math.min(t.length, 40)));
         }
       }
-      if (qi !== q.length) return -1;
-      return Math.max(10, Math.min(450, 120 + score - Math.min(t.length, 40)));
+      if (allowTypo && q.length >= 4) {
+        var words = t.split(/[\s\-_~./]+/);
+        for (var wi = 0; wi < words.length; wi++) {
+          var w = words[wi];
+          if (!w || Math.abs(w.length - q.length) > 1) continue;
+          if (editDistanceAtMost1(q, w)) return 180;
+        }
+      }
+      return -1;
+    }
+
+    function scoreSingleQuery(contact, q, allowTypo, allowSubseq) {
+      var qNoTilde = q.replace(/^~+/, '');
+      var qBare = q.replace(/[~_\-\s]+/g, '');
+      var best = -1;
+      var check = function(query, val, boost) {
+        if (!query || !val) return;
+        var s = fuzzyScore(query, val, allowTypo, allowSubseq);
+        if (s >= 0 && s + boost > best) best = s + boost;
+      };
+      check(q, contact.petName, 25);
+      check(q, contact.nick, 15);
+      check(q, contact.ship, 5);
+      if (contact.ship) {
+        var shipNoTilde = contact.ship.replace(/^~/, '');
+        check(q, shipNoTilde, 10);
+        if (qNoTilde && qNoTilde !== q) {
+          check(qNoTilde, shipNoTilde, 10);
+        }
+        if (qBare) {
+          var shipCompact = shipNoTilde.replace(/-/g, '');
+          check(qBare, shipCompact, 0);
+        }
+      }
+      if (qBare) {
+        if (contact.petName) check(qBare, contact.petName.replace(/[\s\-_.'~]+/g, ''), 10);
+        if (contact.nick) check(qBare, contact.nick.replace(/[\s\-_.'~]+/g, ''), 5);
+      }
+      if (contact.phone) check(q, contact.phone, 0);
+      if (Array.isArray(contact.tags) && contact.tags.length) {
+        for (var ti = 0; ti < contact.tags.length; ti++) {
+          check(q, contact.tags[ti], 5);
+        }
+      }
+      return best;
     }
 
     function scoreContact(contact, rawQuery) {
       var q = String(rawQuery || '').trim().toLowerCase();
       if (!q) return 0;
-      var qBare = q.replace(/[~-]/g, '');
-      var best = -1;
-      var check = function(val, boost) {
-        if (!val) return;
-        var s = fuzzyScore(q, val);
-        if (s >= 0 && s + boost > best) best = s + boost;
-      };
-      check(contact.petName, 20);
-      check(contact.nick, 10);
-      check(contact.ship, 0);
-      if (contact.ship) {
-        var shipNoTilde = contact.ship.replace(/^~/, '');
-        check(shipNoTilde, 5);
-        if (qBare) {
-          var shipCompact = shipNoTilde.replace(/-/g, '');
-          var sc = fuzzyScore(qBare, shipCompact);
-          if (sc >= 0 && sc > best) best = sc;
+      var isSaved = contact.saved !== false;
+      var best = scoreSingleQuery(contact, q, isSaved, isSaved);
+      if (q.indexOf(' ') >= 0) {
+        var parts = q.split(/\s+/).filter(Boolean);
+        if (parts.length > 1) {
+          var sum = 0;
+          var allOk = true;
+          for (var i = 0; i < parts.length; i++) {
+            var ps = scoreSingleQuery(contact, parts[i], isSaved, isSaved);
+            if (ps < 0) {
+              allOk = false;
+              break;
+            }
+            sum += ps;
+          }
+          if (allOk) {
+            var avg = Math.round(sum / parts.length) + 20;
+            if (avg > best) best = avg;
+          }
         }
       }
-      if (contact.phone) check(contact.phone, 0);
       return best;
+    }
+
+    function addTag(contact, tag) {
+      var t = String(tag || '').trim();
+      if (!t) return;
+      if (!Array.isArray(contact.tags)) contact.tags = [];
+      var low = t.toLowerCase();
+      for (var i = 0; i < contact.tags.length; i++) {
+        if (contact.tags[i].toLowerCase() === low) return;
+      }
+      contact.tags.push(t);
+    }
+
+    function looksLikeShipKey(raw) {
+      var s = String(raw || '').trim().toLowerCase().replace(/^~/, '');
+      if (!s || s === '__proto__' || s === 'constructor' || s === 'prototype') return false;
+      return /^[a-z][a-z0-9-]*$/.test(s);
     }
 
     function mergeContacts(sources) {
       sources = sources || {};
       var byShip = Object.create(null);
-      var ensure = function(rawShip) {
+      var ensure = function(rawShip, isSaved) {
         var ship = normalizeShipKey(rawShip);
-        if (!ship) return null;
+        if (!ship || !looksLikeShipKey(ship)) return null;
         if (!byShip[ship]) {
-          byShip[ship] = { ship: ship, petName: '', nick: '', avatar: '', color: '', phone: '' };
+          byShip[ship] = {
+            ship: ship,
+            petName: '',
+            nick: '',
+            avatar: '',
+            color: '',
+            phone: '',
+            tags: [],
+            saved: !!isSaved
+          };
+        } else if (isSaved) {
+          byShip[ship].saved = true;
         }
         return byShip[ship];
       };
 
       var overlays = sources.overlays && typeof sources.overlays === 'object' ? sources.overlays : {};
       Object.keys(overlays).forEach(function(k) {
-        var c = ensure(k);
+        var c = ensure(k, true);
         if (!c) return;
         var f = overlays[k] || {};
         c.petName = contactField(f, ['nickname', 'petname', 'petName', 'name']) || c.petName;
         c.phone = contactField(f, ['phone', 'tel']) || c.phone;
         c.avatar = contactField(f, ['avatar', 'image', 'picture']) || c.avatar;
         c.color = contactField(f, ['color']) || c.color;
+        if (Array.isArray(f.labels)) {
+          f.labels.forEach(function(lbl) { addTag(c, lbl); });
+        }
       });
 
       var profiles = sources.profiles && typeof sources.profiles === 'object' ? sources.profiles : {};
       Object.keys(profiles).forEach(function(k) {
-        var c = ensure(k);
+        var c = ensure(k, true);
         if (!c) return;
         var f = profiles[k] || {};
         c.nick = contactField(f, ['nickname', 'name']) || c.nick;
@@ -5497,27 +5612,66 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         var f = book[id] || {};
         var ship = contactField(f, ['ship', 'patp']);
         if (!ship) return;
-        var c = ensure(ship);
+        var c = ensure(ship, true);
         if (!c) return;
         c.petName = c.petName || contactField(f, ['nickname', 'name']);
         c.phone = c.phone || contactField(f, ['phone', 'tel']);
+        if (Array.isArray(f.labels)) {
+          f.labels.forEach(function(lbl) { addTag(c, lbl); });
+        }
       });
 
-      // Only enrich ships already known in Grubbery contacts so Tlon group strangers do not flood the dialer
+      // Tlon v1 explicit contact book (/~/scry/contacts/v1/book.json):
+      // values are [profileObj, overlayObj] tuples or plain profile objects.
+      var tlonBook = sources.tlonBook && typeof sources.tlonBook === 'object' ? sources.tlonBook : {};
+      Object.keys(tlonBook).forEach(function(k) {
+        var c = ensure(k, true);
+        if (!c) return;
+        var raw = tlonBook[k];
+        var prof = Array.isArray(raw) ? (raw[0] || {}) : (raw || {});
+        var ov = Array.isArray(raw) ? (raw[1] || {}) : {};
+        c.petName = c.petName || contactField(ov, ['nickname', 'petname', 'petName', 'name']);
+        c.nick = c.nick || contactField(prof, ['nickname', 'name']);
+        c.avatar = c.avatar || contactField(ov, ['avatar', 'image', 'picture']) || contactField(prof, ['avatar', 'image', 'picture']);
+        c.color = c.color || contactField(ov, ['color']) || contactField(prof, ['color']);
+      });
+
+      // %pals (/~/scry/pals/json.json): outgoing pals are user-chosen saved contacts;
+      // incoming pal requests are stranger-initiated so they stay saved=false.
+      var pals = sources.pals && typeof sources.pals === 'object' ? sources.pals : {};
+      if (pals.outgoing && typeof pals.outgoing === 'object') {
+        Object.keys(pals.outgoing).forEach(function(k) {
+          var c = ensure(k, true);
+          if (!c) return;
+          var info = pals.outgoing[k];
+          if (info && typeof info === 'object' && Array.isArray(info.lists)) {
+            info.lists.forEach(function(lbl) { addTag(c, lbl); });
+          }
+        });
+      }
+      if (pals.incoming && typeof pals.incoming === 'object') {
+        Object.keys(pals.incoming).forEach(function(k) {
+          ensure(k, false);
+        });
+      }
+
+      // Full Tlon directory (/~/scry/contacts/all.json): enriches saved contacts
+      // and adds other known ships with saved=false so they stay out of the
+      // default browse list yet show up when searching by partial @p or nick.
       var tlon = sources.tlon && typeof sources.tlon === 'object' ? sources.tlon : {};
       Object.keys(tlon).forEach(function(k) {
-        var ship = normalizeShipKey(k);
-        var c = ship && byShip[ship];
+        var c = ensure(k, false);
         if (!c) return;
-        var f = tlon[k] || {};
+        var f = (tlon[k] && typeof tlon[k] === 'object') ? tlon[k] : {};
         c.nick = c.nick || contactField(f, ['nickname', 'name']);
-        c.avatar = c.avatar || contactField(f, ['avatar', 'image']);
+        c.avatar = c.avatar || contactField(f, ['avatar', 'image', 'picture']);
         c.color = c.color || contactField(f, ['color']);
       });
 
       return Object.keys(byShip).map(function(ship) {
         return byShip[ship];
       }).sort(function(a, b) {
+        if (a.saved !== b.saved) return a.saved ? -1 : 1;
         return (a.petName || a.nick || a.ship).localeCompare(b.petName || b.nick || b.ship);
       });
     }
@@ -5525,14 +5679,19 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     function filterContacts(contacts, query) {
       var list = Array.isArray(contacts) ? contacts : [];
       var q = String(query || '').trim();
-      if (!q) return list.slice();
+      if (!q) {
+        return list.filter(function(c) { return c && c.saved !== false; });
+      }
       var scored = [];
       for (var i = 0; i < list.length; i++) {
         var c = list[i];
         var sc = scoreContact(c, q);
-        if (sc >= 0) scored.push({ contact: c, score: sc });
+        if (sc >= 0) {
+          scored.push({ contact: c, score: sc, saved: c.saved !== false });
+        }
       }
       scored.sort(function(a, b) {
+        if (a.saved !== b.saved) return a.saved ? -1 : 1;
         if (b.score !== a.score) return b.score - a.score;
         var la = a.contact.petName || a.contact.nick || a.contact.ship;
         var lb = b.contact.petName || b.contact.nick || b.contact.ship;
@@ -5559,6 +5718,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           avatar: live.avatar || r.avatar || '',
           color: live.color || r.color || '',
           phone: live.phone || '',
+          tags: Array.isArray(live.tags) ? live.tags : [],
+          saved: true,
           ts: Number(r.ts) || 0,
           kind: r.kind || 'outgoing'
         };
@@ -5574,15 +5735,16 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       filterRecents(recents, contacts, q).forEach(function(r) {
         var sc = scoreContact(r, q);
         if (sc < 0) return;
-        byShip[r.ship] = { item: r, score: sc, isRecent: true, ts: Number(r.ts) || 0 };
+        byShip[r.ship] = { item: r, score: sc, saved: true, isRecent: true, ts: Number(r.ts) || 0 };
       });
-      filterContacts(contacts, q).forEach(function(c) {
-        if (byShip[c.ship]) return;
+      (Array.isArray(contacts) ? contacts : []).forEach(function(c) {
+        if (!c || !c.ship || byShip[c.ship]) return;
         var sc = scoreContact(c, q);
         if (sc < 0) return;
-        byShip[c.ship] = { item: c, score: sc, isRecent: false, ts: 0 };
+        byShip[c.ship] = { item: c, score: sc, saved: c.saved !== false, isRecent: false, ts: 0 };
       });
       return Object.keys(byShip).map(function(k) { return byShip[k]; }).sort(function(a, b) {
+        if (a.saved !== b.saved) return a.saved ? -1 : 1;
         if (b.score !== a.score) return b.score - a.score;
         if (a.isRecent !== b.isRecent) return a.isRecent ? -1 : 1;
         if (b.ts !== a.ts) return b.ts - a.ts;
@@ -5592,16 +5754,52 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }).map(function(x) { return x.item; });
     }
 
-    function pickBestDialMatch(recents, contacts, rawInput, isValidPatp) {
+    function buildDialSuggestions(recents, contacts, rawInput, isValidPatp) {
       var raw = String(rawInput || '').trim();
-      if (!raw) return null;
-      if (raw.charAt(0) === '~' && isValidPatp(raw)) {
-        var ship = raw.toLowerCase();
-        var known = (Array.isArray(contacts) ? contacts : []).filter(function(c) { return c.ship === ship; })[0] || null;
-        return known || { ship: ship, petName: '', nick: '', avatar: '', color: '' };
-      }
+      if (!raw) return [];
+      var low = raw.toLowerCase();
       var ranked = rankMatches(recents, contacts, raw);
-      return ranked.length ? ranked[0] : null;
+      var hasTilde = low.charAt(0) === '~';
+      var candidatePatp = hasTilde ? low : ('~' + low);
+      var validPatp = typeof isValidPatp === 'function' && isValidPatp(candidatePatp);
+
+      if (validPatp) {
+        var exactIdx = -1;
+        for (var i = 0; i < ranked.length; i++) {
+          if (ranked[i].ship === candidatePatp) {
+            exactIdx = i;
+            break;
+          }
+        }
+        if (hasTilde) {
+          var known = exactIdx >= 0
+            ? Object.assign({}, ranked[exactIdx], { direct: true })
+            : ((Array.isArray(contacts) ? contacts : []).filter(function(c) { return c && c.ship === candidatePatp; }).map(function(c) { return Object.assign({}, c, { direct: true }); })[0] ||
+               { ship: candidatePatp, petName: '', nick: '', avatar: '', color: '', direct: true });
+          var rest = ranked.filter(function(item) { return item.ship !== candidatePatp; });
+          return [known].concat(rest);
+        }
+        if (low.indexOf('-') >= 0) {
+          if (exactIdx >= 0) {
+            var exactItem = Object.assign({}, ranked[exactIdx], { direct: true });
+            var others = ranked.filter(function(item) { return item.ship !== candidatePatp; });
+            return [exactItem].concat(others);
+          }
+          var directItem = { ship: candidatePatp, petName: '', nick: '', avatar: '', color: '', direct: true };
+          return [directItem].concat(ranked);
+        }
+      }
+      return ranked;
+    }
+
+    function pickBestDialMatch(recents, contacts, rawInput, isValidPatp) {
+      var suggestions = buildDialSuggestions(recents, contacts, rawInput, isValidPatp);
+      if (!suggestions.length) return null;
+      var top = suggestions[0];
+      // Enter only dials saved/recent contacts or explicit/planet direct @p entries;
+      // unsaved Tlon directory entries must be clicked deliberately.
+      if (top.direct || top.ts || top.saved !== false) return top;
+      return null;
     }
 
     function sdpFingerprint(sdp) {
@@ -5659,6 +5857,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       filterContacts: filterContacts,
       filterRecents: filterRecents,
       rankMatches: rankMatches,
+      buildDialSuggestions: buildDialSuggestions,
       pickBestDialMatch: pickBestDialMatch,
       sdpFingerprint: sdpFingerprint,
       normalizeIceServers: normalizeIceServers,
@@ -5671,6 +5870,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var dialerContactsLoaded = false;
   var dialerOpener = null;
   var dialerFetchSeq = 0;
+  var dialerTlonAllCache = null;
+  var dialerTlonAllPending = null;
 
   var callState = {
     active: false,
@@ -5840,18 +6041,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (recBox) recBox.innerHTML = '';
       if (!box) return;
       box.innerHTML = '';
-      if (!dialerContactsLoaded && !recents.length) {
-        var ldq = document.createElement('div');
-        ldq.className = 'dialer-empty';
-        ldq.textContent = 'Loading contacts\u2026';
-        box.appendChild(ldq);
-        return;
-      }
-      var ranked = dialerUtil.rankMatches(recents, dialerContacts, q).slice(0, 12);
+      var ranked = dialerUtil.buildDialSuggestions(recents, dialerContacts, q, isValidShipPatp).slice(0, 12);
       if (!ranked.length) {
         var empq = document.createElement('div');
         empq.className = 'dialer-empty';
-        empq.textContent = 'No matching contacts. Start with ~ for a direct ship @p.';
+        empq.textContent = !dialerContactsLoaded
+          ? 'Loading contacts\u2026'
+          : 'No matching contacts. Type a full @p (like sampel-palnet or ~sampel-palnet) to call directly.';
         box.appendChild(empq);
         return;
       }
@@ -5863,7 +6059,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       mHead.appendChild(mLbl);
       box.appendChild(mHead);
       ranked.forEach(function(item) {
-        box.appendChild(buildDialerRow(item, item.ts ? dialerUtil.formatRecentAge(item.ts) : ''));
+        var meta = item.ts ? dialerUtil.formatRecentAge(item.ts) : (item.direct ? 'Direct @p' : (item.saved === false ? 'Tlon' : ''));
+        box.appendChild(buildDialerRow(item, meta));
       });
       return;
     }
@@ -6668,7 +6865,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       startVoiceCall(match.ship, match.petName || match.nick, match);
       return;
     }
-    setDialerStatus('No matching contact. Start with ~ for a direct ship @p (for example, ~sampel-palnet).', true);
+    setDialerStatus('No matching contact. Type a full @p (like sampel-palnet or ~sampel-palnet) to call directly.', true);
   }
 
   if (typeof window !== 'undefined' && window.addEventListener) {
@@ -6711,27 +6908,62 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         .then(function(r) { return r && r.ok ? r.json() : {}; })
         .catch(function() { return {}; });
     };
-    Promise.all([
-      fJson('/grubbery/contacts/api/overlays'),
-      fJson('/grubbery/contacts/api/profiles'),
-      fJson('/~/scry/contacts/v1/all.json'),
-      fJson('/grubbery/contacts/api/book')
-    ]).then(function(res) {
+    var fastSources = null;
+    var tlonAll = dialerTlonAllCache;
+    var applyDialerMerge = function() {
       if (seq !== dialerFetchSeq) return;
+      var base = fastSources || {};
       dialerContacts = dialerUtil.mergeContacts({
-        overlays: res[0],
-        profiles: res[1],
-        tlon: res[2],
-        book: res[3]
+        overlays: base.overlays,
+        profiles: base.profiles,
+        book: base.book,
+        tlonBook: base.tlonBook,
+        pals: base.pals,
+        tlon: tlonAll || {}
       });
       dialerContactsLoaded = true;
       renderDialerContacts(inp ? inp.value : '');
+    };
+    Promise.all([
+      fJson('/grubbery/contacts/api/overlays'),
+      fJson('/grubbery/contacts/api/profiles'),
+      fJson('/grubbery/contacts/api/book'),
+      fJson('/~/scry/contacts/v1/book.json'),
+      fJson('/~/scry/pals/json.json')
+    ]).then(function(res) {
+      if (seq !== dialerFetchSeq) return;
+      fastSources = {
+        overlays: res[0],
+        profiles: res[1],
+        book: res[2],
+        tlonBook: res[3],
+        pals: res[4]
+      };
+      applyDialerMerge();
     }).catch(function() {
       if (seq !== dialerFetchSeq) return;
-      dialerContacts = [];
-      dialerContactsLoaded = true;
-      renderDialerContacts(inp ? inp.value : '');
+      fastSources = {};
+      applyDialerMerge();
     });
+    if (!dialerTlonAllCache) {
+      if (!dialerTlonAllPending) {
+        dialerTlonAllPending = fJson('/~/scry/contacts/all.json').then(function(allData) {
+          if (allData && typeof allData === 'object' && Object.keys(allData).length) {
+            dialerTlonAllCache = allData;
+          }
+          dialerTlonAllPending = null;
+          return allData || {};
+        }).catch(function() {
+          dialerTlonAllPending = null;
+          return {};
+        });
+      }
+      dialerTlonAllPending.then(function(allData) {
+        if (seq !== dialerFetchSeq) return;
+        tlonAll = allData;
+        if (fastSources) applyDialerMerge();
+      });
+    }
   }
   function closeDialer(e) {
     if (callState.active) return;
