@@ -366,6 +366,26 @@
     border: 1px solid var(--accent-border);
     color: var(--accent);
   }
+  .cmd-res-ico.is-cmd {
+    background: var(--surface-muted);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+  }
+  .cmd-res-ico.is-calc {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+  }
+  .cmd-res-ico.is-person {
+    background: var(--green-soft);
+    border-color: var(--green-border);
+    color: var(--green);
+  }
+  .cmd-res-ico.is-lattice {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+  }
   .cmd-res-body {
     flex: 1;
     min-width: 0;
@@ -431,6 +451,11 @@
     background: var(--accent);
     color: var(--on-accent);
     border-color: var(--accent);
+  }
+  .cmd-res-tag.ok {
+    background: var(--green-soft);
+    color: var(--green);
+    border-color: var(--green-border);
   }
   .cmd-res-kbd {
     font-family: var(--font-mono);

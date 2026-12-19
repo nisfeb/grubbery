@@ -942,15 +942,17 @@ test('command bar renders matching apps, utilities, and Ask Jake directly under 
   assert.equal(cmdResults.style.display, '');
   assert.equal(cmdInput.getAttribute('aria-expanded'), 'true');
   const opts = cmdResults.querySelectorAll('[data-cmd-idx]');
-  assert.equal(opts.length, 4); // Calendar, Local Notes, Bad Link, Ask Jake
+  assert.equal(opts.length, 5); // Calendar, Local Notes, Bad Link, Call someone (command), Ask Jake
   assert.equal(opts[0].dataset.tile, 'calendar');
   assert.equal(opts[0].classList.contains('is-active'), true);
   assert.equal(opts[1].dataset.tile, 'local-notes');
   assert.equal(opts[2].dataset.tile, 'bad');
   assert.equal(opts[2].tagName, 'div', 'unsafe href must not render as an anchor');
   assert.equal(opts[2].getAttribute('aria-disabled'), 'true');
-  assert.equal(opts[3].classList.contains('cmd-res-helper'), true);
-  assert.match(opts[3].textContent, /Ask about .cal./);
+  assert.equal(opts[3].dataset.cmdKind, 'command');
+  assert.match(opts[3].textContent, /Call someone/);
+  assert.equal(opts[4].classList.contains('cmd-res-helper'), true);
+  assert.match(opts[4].textContent, /Ask about .cal./);
   assert.ok(opts.every((o) => o.tabIndex === -1), 'all combobox options stay out of Tab order');
   assert.ok(cmdResults.children.some((c) => c.classList.contains('cmd-res-footer') && c.classList.contains('has-list')));
 
@@ -977,8 +979,8 @@ test('command bar renders matching apps, utilities, and Ask Jake directly under 
 
   // ArrowUp from 0 wraps to last item (Ask Jake); ArrowDown wraps back to 0
   cmdInput.dispatch('keydown', { key: 'ArrowUp', preventDefault: () => {} });
-  assert.equal(opts[3].classList.contains('is-active'), true);
-  assert.equal(cmdInput.getAttribute('aria-activedescendant'), 'cmd-opt-3');
+  assert.equal(opts[4].classList.contains('is-active'), true);
+  assert.equal(cmdInput.getAttribute('aria-activedescendant'), 'cmd-opt-4');
   cmdInput.dispatch('keydown', { key: 'ArrowDown', preventDefault: () => {} });
   assert.equal(opts[0].classList.contains('is-active'), true);
 
@@ -1075,7 +1077,7 @@ test('command bar renders matching apps, utilities, and Ask Jake directly under 
   assert.equal(cmdResults.style.display, 'none');
   cmdInput.dispatch('focus');
 
-  // Searching excludes hidden tiles from quick launch while matching visible apps
+  // Searching surfaces hidden tiles by name with a Hidden badge, ranked after visible apps
   vm.runInContext(`
     renderTiles([
       { name: 'secret-app', title: 'Secret App', kind: 'app', hidden: true, href: '/apps/secret' },
@@ -1084,7 +1086,9 @@ test('command bar renders matching apps, utilities, and Ask Jake directly under 
   `, sb);
   cmdInput.value = 'secret';
   cmdInput.dispatch('input');
-  assert.equal(cmdResults.querySelectorAll('[data-cmd-idx]').filter((el) => el.dataset.tile === 'secret-app').length, 0);
+  const secretRows = cmdResults.querySelectorAll('[data-cmd-idx]').filter((el) => el.dataset.tile === 'secret-app');
+  assert.equal(secretRows.length, 1);
+  assert.match(secretRows[0].textContent, /Hidden/);
   cmdInput.value = 'cal';
   cmdInput.dispatch('input');
   assert.equal(cmdResults.querySelectorAll('[data-cmd-idx]')[0].dataset.tile, 'calendar');
@@ -1118,7 +1122,7 @@ test('command bar renders matching apps, utilities, and Ask Jake directly under 
   cmdInput.dispatch('input');
   assert.equal(cmdResults.querySelectorAll('[data-cmd-idx]').length, 0);
   assert.equal(cmdResults.children[0].getAttribute('role'), 'status');
-  assert.match(cmdResults.textContent, /No matching apps or utilities/);
+  assert.match(cmdResults.textContent, /No matches for/);
 
   // Result list caps at 50 tiles on broad queries
   vm.runInContext(`
