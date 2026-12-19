@@ -263,7 +263,6 @@
       </div>
     </div>
     <main id="home-main">
-      <div class="home-spacer-top" aria-hidden="true"></div>
       <section id="home-hero" class="home-hero" aria-label="Search and AI">
         <div id="home-greeting" class="home-greeting">
           <div id="home-date" class="home-date"></div>
@@ -285,10 +284,9 @@
           </div>
         </div>
         <div id="pinned-empty" class="pinned-empty" style="display:none">
-          <button id="pinned-add-btn" class="pinned-empty-btn" type="button" onclick="openAppDrawer()">+ Pin apps</button>
+          <button id="pinned-add-btn" class="pinned-empty-btn" type="button" onclick="openAppDrawer()" aria-label="Pin favorite apps to Home"><span aria-hidden="true">+</span> Pin apps</button>
         </div>
       </section>
-      <div class="home-spacer-mid" aria-hidden="true"></div>
       <section id="bento-section" class="is-hidden" aria-label="Today on your ship">
         <div class="bento-section-head">
           <span class="eyebrow">Today</span>

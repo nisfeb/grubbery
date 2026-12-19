@@ -1183,17 +1183,26 @@ function extractMediaBlock(css, query) {
 }
 
 test('home dashboard B1 layout centers hero composer above pinned launchpad dock and Today, with live greeting', () => {
-  // B1 markup hierarchy: whisper-quiet corners -> centered hero composer -> pinned dock -> Today
+  // B1 markup hierarchy: whisper-quiet corners -> centered hero composer -> pinned dock -> Today (no flex spacers that jump)
   assert.match(homeHtml, /id="header"[\s\S]*?id="call-btn"[\s\S]*?id="trinity-bar"[\s\S]*?<\/header>/);
   assert.doesNotMatch(homeHtml, /<header id="header">[\s\S]*?id="cmd-bar"[\s\S]*?<\/header>/);
+  assert.doesNotMatch(homeHtml, /home-spacer-top|home-spacer-mid/);
+  assert.match(homeHtml, /id="pinned-add-btn"[^>]*aria-label="Pin favorite apps to Home"><span aria-hidden="true">\+<\/span>/);
   assert.ok(homeHtml.indexOf('id="home-hero"') < homeHtml.indexOf('id="pinned-section"'),
     'Centered hero composer sits above Pinned apps');
   assert.ok(homeHtml.indexOf('id="pinned-section"') < homeHtml.indexOf('id="bento-section"'),
     'Pinned apps sit above Today');
 
-  // Centered flex launchpad dock proportions and circular corner buttons
+  // Centered flex launchpad dock proportions, WCAG contrast tokens, static Ask usage dock, and trinity theme sync
+  assert.match(styleCss, /--green:\s*#047857;/);
+  assert.match(styleCss, /--red:\s*#b91c1c;/);
+  assert.match(styleCss, /--surface-composer:\s*#171920;/);
+  assert.match(styleCss, /#trinity-bar\s*\{[^}]*--gtb-bg:\s*var\(--bg\);/);
+  assert.match(styleCss, /\.ask-usage-dock\s*\{[^}]*position:\s*static;/);
+  assert.match(styleCss, /\.bento-card\.col-4,\s*\.bento-card\.col-5,\s*\.bento-card\.col-6,\s*\.bento-card\.col-7\s*\{\s*grid-column:\s*span 6;\s*\}/);
   assert.match(styleCss, /#tiles\s*\{[^}]*display:\s*flex;[^}]*justify-content:\s*center;/);
-  assert.match(styleCss, /\.tile\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*center;[^}]*min-height:\s*102px;/);
+  assert.match(styleCss, /\.tile\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*center;[^}]*min-height:\s*112px;/);
+  assert.match(styleCss, /\.tile:focus-within::after\s*\{\s*box-shadow:\s*inset 0 0 0 2px var\(--accent\);\s*\}/);
   assert.match(styleCss, /\.tile-icon\s*\{[^}]*width:\s*50px;[^}]*height:\s*50px;[^}]*border-radius:\s*14px;/);
   assert.match(styleCss, /\.tile-actions\s*\{[^}]*position:\s*absolute;/);
   assert.match(styleCss, /\.tile-pin-btn\s*\{\s*margin-right:\s*auto;\s*\}/);
@@ -1203,17 +1212,28 @@ test('home dashboard B1 layout centers hero composer above pinned launchpad dock
   assert.ok(mq1024.length > 0, '1024px breakpoint should exist');
   assert.doesNotMatch(mq1024, /#tiles\b/, '1024px breakpoint must not revert #tiles to wide 2-column bars');
 
+  // Touch breakpoint removes .tile-pin-btn completely (no invisible accidental Unpin tap zone)
   const mqTouch = extractMediaBlock(styleCss, '@media (hover: none), (max-width: 720px)');
-  assert.match(mqTouch, /\.tile:not\(\.is-pinned\) \.tile-pin-btn\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(mqTouch, /\.tile-pin-btn\s*\{\s*display:\s*none;\s*\}/);
+  assert.doesNotMatch(mqTouch, /\.tile\.is-pinned\s+\.tile-pin-btn\s*\{\s*opacity:\s*0;\s*\}/);
 
   const mq640 = extractMediaBlock(styleCss, '@media (max-width: 640px)');
   assert.match(mq640, /\.tile-icon\s*\{\s*width:\s*46px;\s*height:\s*46px;/);
   assert.match(mq640, /#cmd-input\s*\{\s*font-size:\s*16px;\s*\}/);
 
+  // trinity-bar.css pre-upgrade placeholder matches 87x40 circular controls
+  const trinityCss = fs.readFileSync(path.join(SHELL_UI, 'trinity-bar.css'), 'utf8');
+  assert.match(trinityCss, /min-width:\s*87px;\s*min-height:\s*40px;/);
+
   const { sandbox, byId } = makeDom();
   const NodeCtor = byId.get('tiles').constructor;
   const dateEl = new NodeCtor('div'); dateEl.id = 'home-date'; byId.set('home-date', dateEl);
   const greetEl = new NodeCtor('h1'); greetEl.id = 'home-greeting-text'; byId.set('home-greeting-text', greetEl);
+  const cmdBar = new NodeCtor('div'); cmdBar.id = 'cmd-bar'; cmdBar.getBoundingClientRect = () => ({ bottom: 260 }); byId.set('cmd-bar', cmdBar);
+  const cmdRes = new NodeCtor('div'); cmdRes.id = 'cmd-results'; cmdRes.style.display = ''; byId.set('cmd-results', cmdRes);
+  sandbox.window.visualViewport = { height: 480 };
+  vm.runInContext(`positionCmdResults();`, sandbox);
+  assert.equal(cmdRes.style.maxHeight, '204px', 'positionCmdResults clamps dropdown maxHeight to remaining visualViewport height');
 
   vm.runInContext(`updateHomeGreeting(new Date(2026, 11, 19, 9, 15, 0));`, sandbox);
   assert.equal(dateEl.textContent, 'Saturday, Dec 19');

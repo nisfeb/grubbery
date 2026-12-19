@@ -676,12 +676,13 @@ test('installed desk app tile menu includes Hide app and Uninstall app', async (
     items.map((el) => ({ action: el.dataset.action, label: el.textContent })),
     [
       { action: 'details', label: 'View details' },
+      { action: 'pin', label: 'Unpin from Home' },
       { action: 'move', label: 'Move to Utilities' },
       { action: 'hide', label: 'Hide app' },
       { action: 'uninstall', label: 'Uninstall app' },
     ]
   );
-  assert.equal(items[3].classList.contains('danger'), true);
+  assert.equal(items[4].classList.contains('danger'), true);
 
   // Clicking the trigger button a second time toggles the menu closed
   btn.click();
@@ -704,7 +705,7 @@ test('right-clicking an app tile opens its context menu at pointer coordinates',
   assert.equal(menu.style.top, '240px');
   assert.deepEqual(
     menu.querySelectorAll('.tile-menu-item').map((el) => el.textContent),
-    ['View details', 'Move to Utilities', 'Hide app', 'Uninstall app']
+    ['View details', 'Unpin from Home', 'Move to Utilities', 'Hide app', 'Uninstall app']
   );
 
   // Escape closes menu and restores focus to the trigger button
@@ -739,28 +740,28 @@ test('built-in, docket, pinned-link, and /apps/shell tiles expose only valid act
   const h = createHarness({ tiles: SAMPLE_TILES });
   await h.flush();
 
-  // Built-in grubbery tile (Forge): Hide app, no Uninstall
+  // Built-in grubbery tile (Forge): Unpin + Hide app, no Uninstall
   const forgeTile = h.doc.querySelector('[data-tile="forge"]');
   forgeTile.querySelector('.tile-menu-btn').click();
   assert.deepEqual(
     h.doc.getElementById('tile-menu').querySelectorAll('.tile-menu-item').map((el) => el.textContent),
-    ['View details', 'Move to Utilities', 'Hide app']
+    ['View details', 'Unpin from Home', 'Move to Utilities', 'Hide app']
   );
 
-  // Classic docket tile (Groups): Hide app, no Uninstall
+  // Classic docket tile (Groups): Unpin + Hide app, no Uninstall
   const docketTile = h.doc.querySelector('[data-tile="groups"]');
   docketTile.querySelector('.tile-menu-btn').click();
   assert.deepEqual(
     h.doc.getElementById('tile-menu').querySelectorAll('.tile-menu-item').map((el) => el.textContent),
-    ['View details', 'Move to Utilities', 'Hide app']
+    ['View details', 'Unpin from Home', 'Move to Utilities', 'Hide app']
   );
 
-  // Pinned link tile: View details, Edit, Hide tile, Delete tile
+  // Pinned link tile: View details, Unpin from Home, Edit, Move, Hide tile, Delete tile
   const linkTile = h.doc.querySelector('[data-tile="tile-docs"]');
   linkTile.querySelector('.tile-menu-btn').click();
   assert.deepEqual(
     h.doc.getElementById('tile-menu').querySelectorAll('.tile-menu-item').map((el) => el.textContent),
-    ['View details', 'Edit', 'Move to Utilities', 'Hide tile', 'Delete tile']
+    ['View details', 'Unpin from Home', 'Edit', 'Move to Utilities', 'Hide tile', 'Delete tile']
   );
 
   // Guardrail: /apps/shell root is never uninstallable

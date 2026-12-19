@@ -1293,8 +1293,6 @@
     '  :host(:not([mode="controls"])) .gtb-bar.has-center .gtb-center { grid-column: 1 / -1; order: 3; }',
     '}',
     '@media (pointer: coarse) {',
-    '  :host([mode="controls"]) .gtb-btn, :host([mode="controls"]) .gtb-matrix-btn, :host([mode="controls"]) .gtb-profile-btn { min-height: 40px; }',
-    '  :host([mode="controls"]) .gtb-matrix-btn, :host([mode="controls"]) .gtb-profile-btn { width: 40px; height: 40px; }',
     '  :host(:not([mode="controls"])) .gtb-bar { padding: 3px 10px; }',
     '  :host(:not([mode="controls"])) .gtb-trinity { gap: 6px; }',
     '  :host(:not([mode="controls"])) .gtb-btn { min-height: 32px; }',
