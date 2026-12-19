@@ -1238,8 +1238,16 @@ test('home dashboard B1 layout centers hero composer above pinned launchpad dock
   vm.runInContext(`updateHomeGreeting(new Date(2026, 11, 19, 9, 15, 0));`, sandbox);
   assert.equal(dateEl.textContent, 'Saturday, Dec 19');
   assert.equal(greetEl.textContent, 'Good morning');
+  vm.runInContext(`updateHomeGreeting(new Date(2026, 11, 19, 11, 59, 0));`, sandbox);
+  assert.equal(greetEl.textContent, 'Good morning');
+  vm.runInContext(`updateHomeGreeting(new Date(2026, 11, 19, 12, 0, 0));`, sandbox);
+  assert.equal(greetEl.textContent, 'Good afternoon');
   vm.runInContext(`updateHomeGreeting(new Date(2026, 11, 19, 14, 0, 0));`, sandbox);
   assert.equal(greetEl.textContent, 'Good afternoon');
+  vm.runInContext(`updateHomeGreeting(new Date(2026, 11, 19, 16, 59, 0));`, sandbox);
+  assert.equal(greetEl.textContent, 'Good afternoon');
+  vm.runInContext(`updateHomeGreeting(new Date(2026, 11, 19, 17, 0, 0));`, sandbox);
+  assert.equal(greetEl.textContent, 'Good evening');
   vm.runInContext(`updateHomeGreeting(new Date(2026, 11, 19, 20, 30, 0));`, sandbox);
   assert.equal(greetEl.textContent, 'Good evening');
 

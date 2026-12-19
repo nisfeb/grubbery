@@ -86,8 +86,8 @@
   }
 
   function safeUrl(u) {
-    var s = String(u || '').replace(/[\u0000-\u0020]/g, '');
-    if (!s || s.slice(0, 2) === '//' || s.indexOf('\\') >= 0) return false;
+    var s = String(u || '').trim();
+    if (!s || /[\u0000-\u0020\u007f"'<>\\]/.test(s) || s.slice(0, 2) === '//') return false;
     return !/^[a-z][a-z0-9+.\-]*:/i.test(s) || /^(https?|mailto):/i.test(s);
   }
 
@@ -2363,6 +2363,8 @@
         // Guard against wiping pins if launcher.json has not loaded yet
         if (!this._state.prefs || !Array.isArray(this._state.prefs.pinned)) return;
         var opSeq = (this._pinOpSeq = (this._pinOpSeq || 0) + 1);
+        if (!this._pinTileSeq) this._pinTileSeq = Object.create(null);
+        this._pinTileSeq[tile.name] = opSeq;
         var prevPinned = this._state.prefs.pinned.slice();
         var cur = cleanNames(prevPinned);
         var idx = cur.indexOf(tile.name);
@@ -2393,12 +2395,14 @@
             // Roll back optimistic pin state on failed POST without clobbering newer operations
             if (self._pinOpSeq === opSeq) {
               self._state.prefs = Object.assign({}, self._state.prefs || {}, { pinned: prevPinned });
-            } else if (self._state.prefs && Array.isArray(self._state.prefs.pinned)) {
+            } else if (self._pinTileSeq && self._pinTileSeq[tile.name] === opSeq && self._state.prefs && Array.isArray(self._state.prefs.pinned)) {
               var latest = cleanNames(self._state.prefs.pinned);
               var reverted = nextPinned
                 ? latest.filter(function(n) { return n !== tile.name; })
                 : (latest.indexOf(tile.name) >= 0 ? latest : latest.concat([tile.name]));
               self._state.prefs = Object.assign({}, self._state.prefs, { pinned: reverted });
+            } else {
+              return;
             }
             self._matrixSig = '';
             self._renderMatrix();
@@ -2421,6 +2425,8 @@
       _unhideMatrixTile(tile) {
         if (!tile || !tile.name) return;
         var opSeq = (this._unhideOpSeq = (this._unhideOpSeq || 0) + 1);
+        if (!this._unhideTileSeq) this._unhideTileSeq = Object.create(null);
+        this._unhideTileSeq[tile.name] = opSeq;
         var prevTiles = Array.isArray(this._state.tiles) ? this._state.tiles.slice() : [];
         var prevShowHidden = this._matrixShowHidden;
         this._state.tiles = prevTiles.map(function(t) {
@@ -2452,11 +2458,13 @@
             if (self._unhideOpSeq === opSeq) {
               self._state.tiles = prevTiles;
               self._matrixShowHidden = prevShowHidden;
-            } else if (Array.isArray(self._state.tiles)) {
+            } else if (self._unhideTileSeq && self._unhideTileSeq[tile.name] === opSeq && Array.isArray(self._state.tiles)) {
               self._state.tiles = self._state.tiles.map(function(t) {
                 if (t && t.name === tile.name) return Object.assign({}, t, { hidden: true });
                 return t;
               });
+            } else {
+              return;
             }
             self._matrixSig = '';
             self._renderMatrix();

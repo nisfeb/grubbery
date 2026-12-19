@@ -34,7 +34,9 @@
     (expect-eq:test !>('$0.00') !>((format-usd:helper --0 |)))
     (expect-eq:test !>('<$0.01') !>((format-usd:helper --250 |)))
     (expect-eq:test !>('-<$0.01') !>((format-usd:helper -250 |)))
+    (expect-eq:test !>('$0.01') !>((format-usd:helper --10.000 |)))
     (expect-eq:test !>('$0.05') !>((format-usd:helper --50.000 |)))
+    (expect-eq:test !>('$0.10') !>((format-usd:helper --100.000 |)))
     (expect-eq:test !>('$4.82') !>((format-usd:helper --4.820.000 |)))
     (expect-eq:test !>('$4.83') !>((format-usd:helper --4.826.000 |)))
     (expect-eq:test !>('-$0.12') !>((format-usd:helper -120.000 |)))
@@ -68,19 +70,23 @@
         ==
     ==
   =/  lease-j=json
-    (jobj ~[['models' a+~[s+'lease/model-a' s+'lease/model-b']]])
+    (jobj ~[['models' a+~[s+'' s+'lease/model-a' s+'lease/model-b']]])
   =/  cat-j=json
     :-  %a
     :~  (jobj ~[['id' s+'whisper-1'] ['enabled' b+&] ['tags' a+~[s+'transcription']]])
         (jobj ~[['id' s+'disabled-m'] ['enabled' b+|] ['tags' a+~]])
+        (jobj ~[['id' s+''] ['enabled' b+&] ['tags' a+~]])
         (jobj ~[['id' s+'stub/alpha'] ['enabled' b+&] ['tags' a+~[s+'zdr']]])
     ==
+  =/  cat-default-on=json
+    [%a ~[(jobj ~[['id' s+'implicit/on'] ['tags' a+~]])]]
   ;:  weld
     (expect-eq:test !>('anthropic/claude-sonnet') !>((pick-model:helper sug-full ~ ~)))
     (expect-eq:test !>('openai/gpt-4o') !>((pick-model:helper sug-default ~ ~)))
     (expect-eq:test !>('google/gemini-pro') !>((pick-model:helper sug-tier ~ ~)))
     (expect-eq:test !>('lease/model-a') !>((pick-model:helper (jobj ~) `lease-j `cat-j)))
     (expect-eq:test !>('stub/alpha') !>((pick-model:helper (jobj ~) ~ `cat-j)))
+    (expect-eq:test !>('implicit/on') !>((pick-model:helper (jobj ~) ~ `cat-default-on)))
     (expect-eq:test !>('') !>((pick-model:helper (jobj ~) ~ ~)))
   ==
 ::  +test-eval-armillary: ready only when configured AND funded (or free)
@@ -113,9 +119,23 @@
     (eval-armillary:helper inf-ok view-closed vend ~ ~ ~ ~)
   =/  s-free=armillary-state:helper   (eval-armillary:helper inf-free view-empty vend ~ ~ ~ ~)
   =/  s-none=armillary-state:helper   (eval-armillary:helper (jobj ~) (jobj ~) (jobj ~) ~ ~ ~ ~)
-  ::  self-vendor live account balance overrides stale view balance
-  =/  acct-live=json  (jobj ~[['balance' n+'999000']])
-  =/  s-live=armillary-state:helper   (eval-armillary:helper inf-ok view-empty vend `acct-live ~ ~ ~)
+  ::  self-vendor live account balance overrides stale view balance; account-level closed blocks funding
+  =/  acct-live=json    (jobj ~[['balance' n+'999000']])
+  =/  acct-closed=json  (jobj ~[['balance' n+'4820000'] ['closed' b+&]])
+  =/  view-neg=json     (jobj ~[['balance' n+'-500'] ['closed' b+|]])
+  =/  view-exact1=json  (jobj ~[['balance' n+'1000000'] ['closed' b+|]])
+  =/  s-live=armillary-state:helper        (eval-armillary:helper inf-ok view-empty vend `acct-live ~ ~ ~)
+  =/  s-live-noview=armillary-state:helper  (eval-armillary:helper inf-ok (jobj ~) vend `acct-live ~ ~ ~)
+  =/  s-acct-closed=armillary-state:helper  (eval-armillary:helper inf-ok view-funded vend `acct-closed ~ ~ ~)
+  =/  s-neg=armillary-state:helper         (eval-armillary:helper inf-ok view-neg vend ~ ~ ~ ~)
+  =/  s-exact1=armillary-state:helper      (eval-armillary:helper inf-ok view-exact1 vend ~ ~ ~ ~)
+  =/  s-free-nobal=armillary-state:helper  (eval-armillary:helper inf-free (jobj ~) vend ~ ~ ~ ~)
+  =/  inf-bad-mode=json  (jobj ~[['mode' s+'other'] ['base_url' s+'https://x/v1'] ['key' s+'k'] ['suggested' (jobj ~[['models' (jobj ~[['default' s+'m1']])]])]])
+  =/  inf-no-key=json    (jobj ~[['mode' s+'proxy'] ['base_url' s+'https://x/v1'] ['key' s+''] ['suggested' (jobj ~[['models' (jobj ~[['default' s+'m1']])]])]])
+  =/  inf-no-model=json  (jobj ~[['mode' s+'proxy'] ['base_url' s+'https://x/v1'] ['key' s+'k']])
+  =/  s-bad-mode=armillary-state:helper    (eval-armillary:helper inf-bad-mode view-funded vend ~ ~ ~ ~)
+  =/  s-no-key=armillary-state:helper      (eval-armillary:helper inf-no-key view-funded vend ~ ~ ~ ~)
+  =/  s-no-model=armillary-state:helper    (eval-armillary:helper inf-no-model view-funded vend ~ ~ ~ ~)
   ::  self-vendor live own_free overrides stale app-inference.json free flag
   =/  s-live-free-on=armillary-state:helper
     (eval-armillary:helper inf-ok view-empty vend ~ ~ ~ `&)
@@ -143,15 +163,25 @@
     ::  cleartext non-localhost URL is refused so Bearer keys stay over TLS
     (expect-eq:test !>(%.n) !>(configured.s-http))
     (expect-eq:test !>(%.n) !>(ready.s-http))
-    ::  zero and negative balances count as low balance when configured and paid
+    ::  zero and negative balances count as low balance when configured and paid; $1.00 exact is not low
     (expect-eq:test !>(%.y) !>((is-low-balance:helper s-empty)))
     (expect-eq:test !>(%.y) !>((is-low-balance:helper s-empty(balance -500))))
+    (expect-eq:test !>(%.y) !>((is-low-balance:helper s-live)))
+    (expect-eq:test !>(%.n) !>((is-low-balance:helper s-exact1)))
     (expect-eq:test !>(%.n) !>((is-low-balance:helper s-free)))
     (expect-eq:test !>(%.n) !>((is-low-balance:helper s-none)))
-    ::  unfunded => configured=y, funded=n, ready=n
+    ::  unfunded / negative / acct-closed / missing-config guards
     (expect-eq:test !>(%.y) !>(configured.s-empty))
     (expect-eq:test !>(%.n) !>(funded.s-empty))
     (expect-eq:test !>(%.n) !>(ready.s-empty))
+    (expect-eq:test !>(%.n) !>(funded.s-neg))
+    (expect-eq:test !>(%.n) !>(funded.s-acct-closed))
+    (expect-eq:test !>(%.y) !>(ready.s-live-noview))
+    (expect-eq:test !>(%.y) !>(ready.s-free-nobal))
+    (expect-eq:test !>('Free (self-hosted)') !>(balance-text.s-free-nobal))
+    (expect-eq:test !>(%.n) !>(configured.s-bad-mode))
+    (expect-eq:test !>(%.n) !>(configured.s-no-key))
+    (expect-eq:test !>(%.n) !>(configured.s-no-model))
     ::  closed => funded=n, ready=n
     (expect-eq:test !>(%.n) !>(funded.s-closed))
     (expect-eq:test !>(%.n) !>(ready.s-closed))
@@ -177,6 +207,7 @@
   ;:  weld
     (expect-eq:test !>('https://openrouter.ai/api/v1/chat/completions') !>((chat-url:helper 'https://openrouter.ai/api/v1')))
     (expect-eq:test !>('https://openrouter.ai/api/v1/chat/completions') !>((chat-url:helper 'https://openrouter.ai/api/v1/')))
+    (expect-eq:test !>('/chat/completions') !>((chat-url:helper '')))
   ==
 ::  +test-build-system-prompt: injects ship snapshot cleanly
 ::
@@ -233,15 +264,25 @@
 ++  test-chat-body-and-reply
   |.  ^-  tang
   =/  hist=(list chat-turn:helper)
-    (parse-history:helper (jobj ~[['history' a+~[(jobj ~[['role' s+'user'] ['content' s+'hi']]) (jobj ~[['role' s+'system'] ['content' s+'inject']]) (jobj ~[['role' s+'assistant'] ['content' s+'hello']])]]]))
+    (parse-history:helper (jobj ~[['history' a+~[(jobj ~[['role' s+'user'] ['content' s+'hi']]) (jobj ~[['role' s+'user'] ['content' s+'']]) (jobj ~[['role' s+'system'] ['content' s+'inject']]) (jobj ~[['role' s+'assistant'] ['content' s+'hello']])]]]))
+  =/  nine-turns=(list json)
+    %+  turn  (gulf 1 9)
+    |=(n=@ud (jobj ~[['role' s+'user'] ['content' s+(crip (a-co:co n))]]))
+  =/  hist9=(list chat-turn:helper)
+    (parse-history:helper (jobj ~[['history' a+nine-turns]]))
+  =/  hist8=(list chat-turn:helper)
+    (parse-history:helper (jobj ~[['history' a+(scag 8 nine-turns)]]))
   =/  body=json  (build-chat-body:helper 'stub/alpha' 'sys' hist 'how do I install apps?')
   =/  ok-raw=@t  '{"model":"stub/alpha","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Click Install (+)."}}]}'
   =/  cut-raw=@t  '{"model":"stub/alpha","choices":[{"finish_reason":"length","message":{"role":"assistant","content":"Partial..."}}]}'
   =/  arr-raw=@t  '{"model":"stub/alpha","choices":[{"message":{"content":[{"type":"text","text":"Line 1"},{"type":"text","text":"Line 2"}]}}]}'
   =/  err-raw=@t  '{"error":{"message":"balance: empty"}}'
   ;:  weld
-    ::  system role in history is stripped; only user/assistant kept
+    ::  system role and empty content in history are stripped; max 8 turns kept
     (expect-eq:test !>(2) !>((lent hist)))
+    (expect-eq:test !>(8) !>((lent hist8)))
+    (expect-eq:test !>(8) !>((lent hist9)))
+    (expect-eq:test !>('2') !>(?~(hist9 '' content.i.hist9)))
     (expect-eq:test !>(`json`b+|) !>((gj:helper body 'stream')))
     (expect-eq:test !>(`json`~) !>((gj:helper body 'temperature')))
     (expect-eq:test !>(`json`s+'stub/alpha') !>((gj:helper body 'model')))
@@ -345,6 +386,16 @@
     (expect-eq:test !>(`(list sse-delta:helper)`~[[%text ab-em] [%error 'provider error'] [%finish 'content_filter']]) !>(split-ds))
     (expect-eq:test !>(`(list sse-delta:helper)`~[[%text 'Hi']]) !>(deltas.pr))
     (expect-eq:test !>(`(list sse-delta:helper)`~[[%text ' there'] [%usage [3 2 5]] [%done ~]]) !>(tail-ds))
+    (expect-eq:test !>(`(list sse-delta:helper)`~) !>((sse-finished-deltas:helper '' 10 10 '0123456789')))
+    (expect-eq:test !>(`(list sse-delta:helper)`~) !>((parse-sse-line:helper "")))
+    (expect-eq:test !>(`(list sse-delta:helper)`~[[%text 'x']]) !>((parse-sse-line:helper (trip 'data:{"choices":[{"delta":{"content":"x"}}]}'))))
+    (expect-eq:test !>(`(unit chat-usage:helper)`~) !>((parse-usage:helper (jobj ~[['usage' (jobj ~[['prompt_tokens' n+'0'] ['completion_tokens' n+'0'] ['total_tokens' n+'0']])]]))))
+    (expect-eq:test !>(`(unit chat-usage:helper)`[~ [1 0 0]]) !>((parse-usage:helper (jobj ~[['usage' (jobj ~[['prompt_tokens' n+'1'] ['completion_tokens' n+'0'] ['total_tokens' n+'0']])]]))))
+    (expect-eq:test !>(`(unit chat-usage:helper)`[~ [0 1 0]]) !>((parse-usage:helper (jobj ~[['usage' (jobj ~[['prompt_tokens' n+'0'] ['completion_tokens' n+'1'] ['total_tokens' n+'0']])]]))))
+    (expect-eq:test !>(`(unit chat-usage:helper)`[~ [0 0 1]]) !>((parse-usage:helper (jobj ~[['usage' (jobj ~[['prompt_tokens' n+'0'] ['completion_tokens' n+'0'] ['total_tokens' n+'1']])]]))))
+    (expect-eq:test !>(`(list @t)`~['abcd']) !>((chunk-text-utf8:helper 'abcd' 4)))
+    (expect-eq:test !>(`(list @t)`~[(crip "abcdef\0a") 'ghij']) !>((chunk-text-utf8:helper (crip "abcdef\0aghij") 4)))
+    (expect-eq:test !>(`(list @t)`~['abcd ' 'efgh']) !>((chunk-text-utf8:helper 'abcd efgh' 4)))
     (expect-eq:test !>(`(list @t)`~[bad-utf8]) !>((chunk-text-utf8:helper bad-utf8 4)))
     (expect-eq:test !>(%.y) !>((is-truncated-finish:helper 'length')))
     (expect-eq:test !>(%.y) !>((is-truncated-finish:helper 'content_filter')))
@@ -355,11 +406,19 @@
 ::
 ++  test-security-guards
   |.  ^-  tang
+  =/  long240=@t  (crip (reap 240 'x'))
+  =/  long241=@t  (crip (reap 241 'x'))
   ;:  weld
     (expect-eq:test !>(%.y) !>((safe-upstream-url:helper 'https://openrouter.ai/api/v1')))
+    (expect-eq:test !>(%.y) !>((safe-upstream-url:helper 'HTTPS://AZ.EXAMPLE/v1')))
     (expect-eq:test !>(%.y) !>((safe-upstream-url:helper 'http://localhost:8080/v1')))
+    (expect-eq:test !>(%.y) !>((safe-upstream-url:helper 'http://localhost:9/v1')))
     (expect-eq:test !>(%.y) !>((safe-upstream-url:helper 'http://127.0.0.1:8080/v1')))
     (expect-eq:test !>(%.y) !>((safe-upstream-url:helper 'http://[::1]:8080/v1')))
+    (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'https://')))
+    (expect-eq:test !>(%.n) !>((safe-upstream-url:helper (rap 3 'https://ok.example/' `@t`127 ~))))
+    (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'http://localhost:/v1')))
+    (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'http://localhost:8080evil')))
     (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'http://evil.example/v1')))
     (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'http://localhost.evil.example/v1')))
     (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'http://localhost:1@evil.example/v1')))
@@ -367,16 +426,38 @@
     (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'https://user@openrouter.ai/v1')))
     (expect-eq:test !>(%.n) !>((safe-upstream-url:helper 'https://openrouter.ai/v1 bad')))
     (expect-eq:test !>(%.n) !>((safe-upstream-url:helper '')))
+    ::  safe-ship-href: root-relative only, no //, \, whitespace, or CR/LF
+    (expect-eq:test !>(%.y) !>((safe-ship-href:helper '/apps/orrery')))
+    (expect-eq:test !>(%.n) !>((safe-ship-href:helper '')))
+    (expect-eq:test !>(%.n) !>((safe-ship-href:helper 'javascript:alert(1)')))
+    (expect-eq:test !>(%.n) !>((safe-ship-href:helper '//evil.example')))
+    (expect-eq:test !>(%.n) !>((safe-ship-href:helper (rap 3 '/' `@t`92 'evil.example' ~))))
+    (expect-eq:test !>(%.n) !>((safe-ship-href:helper '/apps/bad path')))
+    (expect-eq:test !>(%.n) !>((safe-ship-href:helper (crip "/apps/bad\0apath"))))
+    (expect-eq:test !>(%.n) !>((safe-ship-href:helper (crip "/apps/bad\0dpath"))))
+    ::  is-json-content-type with leading/trailing spaces and tabs
     (expect-eq:test !>(%.y) !>((is-json-content-type:helper ~[['Content-Type' 'application/json; charset=utf-8']])))
+    (expect-eq:test !>(%.y) !>((is-json-content-type:helper ~[['content-type' '  application/json ; charset=utf-8']])))
+    (expect-eq:test !>(%.y) !>((is-json-content-type:helper ~[['content-type' (crip "\09application/json\09;charset=utf-8")]])))
     (expect-eq:test !>(%.y) !>((is-json-content-type:helper ~[['content-type' 'application/json']])))
     (expect-eq:test !>(%.n) !>((is-json-content-type:helper ~[['content-type' 'text/plain']])))
     (expect-eq:test !>(%.n) !>((is-json-content-type:helper ~)))
+    ::  check-same-origin with uppercase hosts and x-forwarded-host whitespace/tabs
     (expect-eq:test !>(%.y) !>((check-same-origin:helper ~[['host' 'ship.local:8080']])))
-    (expect-eq:test !>(%.y) !>((check-same-origin:helper ~[['host' 'ship.local:8080'] ['origin' 'https://ship.local:8080']])))
-    (expect-eq:test !>(%.y) !>((check-same-origin:helper ~[['host' '127.0.0.1:8080'] ['x-forwarded-host' 'ship.example, proxy.internal'] ['origin' 'https://ship.example']])))
+    (expect-eq:test !>(%.y) !>((check-same-origin:helper ~[['host' 'AZ.LOCAL:8080'] ['origin' 'https://az.local:8080']])))
+    (expect-eq:test !>(%.y) !>((check-same-origin:helper ~[['host' '127.0.0.1:8080'] ['x-forwarded-host' '  ship.example, proxy.internal'] ['origin' 'https://ship.example']])))
+    (expect-eq:test !>(%.y) !>((check-same-origin:helper ~[['host' '127.0.0.1:8080'] ['x-forwarded-host' (crip "\09ship.example")] ['origin' 'https://ship.example']])))
     (expect-eq:test !>(%.n) !>((check-same-origin:helper ~[['host' 'ship.local:8080'] ['origin' 'https://evil.example']])))
     (expect-eq:test !>(%.n) !>((check-same-origin:helper ~[['host' 'ship.local:8080'] ['origin' 'null']])))
     (expect-eq:test !>(%.n) !>((check-same-origin:helper ~[['origin' 'https://ship.local']])))
+    ::  sanitize-upstream-error and clean-field normalize CR/LF/TAB, drop NUL/DEL, and strip markdown chars even with invalid UTF-8
+    (expect-eq:test !>('a b c d') !>((sanitize-upstream-error:helper (crip "a\0ab\0dc\09d"))))
+    (expect-eq:test !>('ab') !>((sanitize-upstream-error:helper (rap 3 'a' `@t`1 `@t`127 'b' ~))))
+    (expect-eq:test !>(long240) !>((sanitize-upstream-error:helper long240)))
+    (expect-eq:test !>(long240) !>((sanitize-upstream-error:helper long241)))
+    (expect-eq:test !>('a b c dx') !>((clean-field:helper (crip "a\0ab\0dc\09d(`x`)") 20)))
+    (expect-eq:test !>('ax') !>((clean-field:helper (rap 3 'a' `@t`1 `@t`127 '[x]' ~) 20)))
+    (expect-eq:test !>('abcd') !>((clean-field:helper 'abcd' 4)))
     (expect-eq:test !>(`@ud`4) !>((met 3 (trim-utf8:helper (rap 3 ~['abc' `@t`0xff 'defgh']) 4))))
   ==
 --
