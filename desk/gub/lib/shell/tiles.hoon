@@ -157,4 +157,69 @@
   ?:  =(%trunk (bare-slug dk))
     `['#0f766e' '/grubbery/tiles/icon/apps/shell/ui/trunk']
   ~
+::  +docket-entry: cached representation of a classic Clay docket tile.
+::  Stored under /cache/docket-tiles.json with a 2-minute TTL so GET
+::  /grubbery/tiles/tiles.json avoids 40+ sequential Clay scries per load.
+::
++$  docket-entry
+  $:  name=@ta
+      title=@t
+      info=@t
+      color=@t
+      image=@t
+      href=@t
+      kind=@t
+      suspended=?
+  ==
+::
+++  jstr-or-empty
+  |=  [jon=json key=@t]
+  ^-  @t
+  ?.  ?=([%o *] jon)  ''
+  =/  v=(unit json)  (~(get by p.jon) key)
+  ?.(?=([~ %s *] v) '' p.u.v)
+::
+++  docket-entry-to-json
+  |=  e=docket-entry
+  ^-  json
+  %-  pairs:enjs:format
+  :~  name+s+name.e
+      title+s+title.e
+      info+s+info.e
+      color+s+color.e
+      image+s+image.e
+      href+s+href.e
+      kind+s+kind.e
+      suspended+b+suspended.e
+  ==
+::
+++  docket-entry-from-json
+  |=  jon=json
+  ^-  (unit docket-entry)
+  ?.  ?=([%o *] jon)  ~
+  =/  nm=@t  (jstr-or-empty jon 'name')
+  ?:  =('' nm)  ~
+  =/  sn=(unit @ta)  ((sand %ta) nm)
+  ?~  sn  ~
+  =/  susp=?  =([~ %b %.y] (~(get by p.jon) 'suspended'))
+  `[u.sn (jstr-or-empty jon 'title') (jstr-or-empty jon 'info') (jstr-or-empty jon 'color') (jstr-or-empty jon 'image') (jstr-or-empty jon 'href') (jstr-or-empty jon 'kind') susp]
+::
+++  encode-docket-cache
+  |=  [now=@da entries=(list docket-entry)]
+  ^-  json
+  %-  pairs:enjs:format
+  :~  ['ts' s+(scot %da now)]
+      ['tiles' [%a (turn entries docket-entry-to-json)]]
+  ==
+::
+++  parse-docket-cache
+  |=  [jon=json now=@da ttl=@dr]
+  ^-  (unit (list docket-entry))
+  ?.  ?=([%o *] jon)  ~
+  =/  ts=(unit @da)  (slaw %da (jstr-or-empty jon 'ts'))
+  ?~  ts  ~
+  ?.  ?&((lte u.ts now) (lth (sub now u.ts) ttl))  ~
+  =/  arr=(unit json)  (~(get by p.jon) 'tiles')
+  ?.  ?=([~ %a *] arr)  ~
+  `(murn p.u.arr docket-entry-from-json)
 --

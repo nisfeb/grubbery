@@ -1204,12 +1204,24 @@
   .tile.drop-before { box-shadow: inset 4px 0 0 var(--accent), -6px 0 0 -2px var(--accent); }
   .tile.drop-after { box-shadow: inset -4px 0 0 var(--accent), 6px 0 0 -2px var(--accent); }
 
+  @keyframes homeFadeIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .tile.tile-enter {
+    animation: homeFadeIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .home-fade-in {
+    animation: homeFadeIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
   #loading-tile {
     display: none;
     width: 104px;
     height: 112px;
     border-radius: 18px;
     background: var(--surface-muted);
+    animation: homeFadeIn 0.2s ease both;
     align-items: center;
     justify-content: center;
   }
@@ -2849,7 +2861,10 @@
     outline-offset: 2px;
   }
   @media (prefers-reduced-motion: reduce) {
-    .ask-cursor { animation: none; }
+    .ask-cursor,
+    .tile.tile-enter,
+    .home-fade-in,
+    #loading-tile { animation: none; }
     .ask-starter-card:hover,
     .ask-send-btn:hover:not(:disabled) { transform: none; }
   }

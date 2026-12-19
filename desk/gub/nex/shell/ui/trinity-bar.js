@@ -1987,6 +1987,27 @@
         if (typeof global.fetch !== 'function') return Promise.resolve();
         var self = this;
         var reqSeq = ++this._refreshSeq;
+        // Seed App Drawer immediately from Home's localStorage snapshot while live tiles.json loads
+        if (!this._state.tiles.length && typeof global.localStorage !== 'undefined' && global.localStorage) {
+          try {
+            var rawSnap = global.localStorage.getItem('grubbery-home-cache-v1');
+            if (rawSnap) {
+              var snap = JSON.parse(rawSnap);
+              if (snap && snap.v === 1 && typeof snap.ts === 'number' && isFinite(snap.ts) &&
+                  snap.ts <= Date.now() + 60000 &&
+                  Date.now() - snap.ts < 7 * 24 * 60 * 60 * 1000 &&
+                  Array.isArray(snap.tiles) && snap.tiles.length) {
+                var cleanTiles = snap.tiles.filter(function(t) {
+                  return t && typeof t === 'object' && typeof t.name === 'string' && t.name;
+                });
+                if (cleanTiles.length) {
+                  // Seed only tiles (not stale prefs) so _confirmedPinned stays grounded in live launcher.json
+                  this.setData({ tiles: cleanTiles });
+                }
+              }
+            }
+          } catch (e) {}
+        }
         var fJson = function(url, fallback) {
           return global.fetch(url)
             .then(function(r) { return r && r.ok ? r.json() : fallback; })

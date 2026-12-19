@@ -153,4 +153,46 @@
     (expect-eq:test !>(`(unit [color=@t image=@t])`~) !>((docket-icon-override:tiles %talk)))
     (expect-eq:test !>(`(unit [color=@t image=@t])`~) !>((docket-icon-override:tiles '')))
   ==
+::  +test-docket-cache-codec: round-trip, TTL expiry, clock skew, bad @ta, malformed JSON
+::
+++  test-docket-cache-codec
+  |.  ^-  tang
+  =/  t0=@da  ~2026.12.19..12.00.00
+  =/  t-fresh=@da  (add t0 ~m1)
+  =/  t-expired=@da  (add t0 ~m2)
+  =/  t-past=@da  (sub t0 ~s1)
+  =/  e1=docket-entry:tiles
+    [%groups 'Groups' 'Chat and spaces' '#111111' '/img.png' '/apps/groups/' 'app' %.n]
+  =/  e2=docket-entry:tiles
+    [%talk 'Talk' 'Old chat' '#222222' '' '/apps/talk/' 'utility' %.y]
+  =/  encoded=json  (encode-docket-cache:tiles t0 ~[e1 e2])
+  =/  encoded-empty=json  (encode-docket-cache:tiles t0 ~)
+  =/  bad-entry=json
+    %-  pairs:enjs:format
+    :~  ['ts' s+(scot %da t0)]
+        :-  'tiles'
+        :-  %a
+        :~  (docket-entry-to-json:tiles e1)
+            (pairs:enjs:format ~[['name' s+'Bad Name!'] ['title' s+'Bad']])
+            (pairs:enjs:format ~[['name' s+''] ['title' s+'Empty']])
+            s+'not-an-object'
+        ==
+    ==
+  =/  bad-tiles-field=json
+    (pairs:enjs:format ~[['ts' s+(scot %da t0)] ['tiles' s+'not-an-array']])
+  ;:  weld
+    ::  valid hit within TTL preserves all fields including suspended flag
+    (expect-eq:test !>(`(unit (list docket-entry:tiles))``~[e1 e2]) !>((parse-docket-cache:tiles encoded t-fresh ~m2)))
+    ::  empty tile list is a valid cache hit
+    (expect-eq:test !>(`(unit (list docket-entry:tiles))``~) !>((parse-docket-cache:tiles encoded-empty t-fresh ~m2)))
+    ::  exact TTL boundary or older is a miss
+    (expect-eq:test !>(`(unit (list docket-entry:tiles))`~) !>((parse-docket-cache:tiles encoded t-expired ~m2)))
+    ::  future timestamp (clock skew) is a miss, no underflow
+    (expect-eq:test !>(`(unit (list docket-entry:tiles))`~) !>((parse-docket-cache:tiles encoded t-past ~m2)))
+    ::  invalid @ta names and non-object items are dropped while valid entries survive
+    (expect-eq:test !>(`(unit (list docket-entry:tiles))``~[e1]) !>((parse-docket-cache:tiles bad-entry t-fresh ~m2)))
+    ::  non-array tiles field or empty object is a miss
+    (expect-eq:test !>(`(unit (list docket-entry:tiles))`~) !>((parse-docket-cache:tiles bad-tiles-field t-fresh ~m2)))
+    (expect-eq:test !>(`(unit (list docket-entry:tiles))`~) !>((parse-docket-cache:tiles [%o ~] t-fresh ~m2)))
+  ==
 --
