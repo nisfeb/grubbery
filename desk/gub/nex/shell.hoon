@@ -820,8 +820,9 @@
           ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[200 ~] `(as-octs:mimes:html 'ok')])
           (pure:m ~)
         ::  POST /launcher {<pref>: <value>}: set launcher preferences. The
-        ::  keys sent are merged into what is there, so a page that knows
-        ::  one preference never clobbers another.
+        ::  keys sent are merged into the stored map (never baking defaults
+        ::  onto disk), so a page that knows one preference never clobbers
+        ::  another and future default changes reach existing ships.
         ?:  &(=('POST' method.request.req) ?=([%launcher ~] suffix))
           =/  jon=json
             %+  fall  (de:json:html ?~(body.request.req '' q.u.body.request.req))
@@ -829,12 +830,27 @@
           ?.  ?=([%o *] jon)
             ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'object required')])
             (pure:m ~)
-          ;<  cur=json  bind:m  (read-launcher rail)
-          =/  base=(map @t json)  ?.(?=([%o *] cur) ~ p.cur)
-          =/  next=json  (clean-launcher (~(uni by base) p.jon))
+          ;<  raw=(unit json)  bind:m
+            (peek-as:io (nex-road:io rail [%& / %'launcher.json']) ,json)
+          =/  base=(map @t json)  ?.(?=([~ %o *] raw) ~ p.u.raw)
+          ::  Drop legacy auto-persisted 'Jake' default so existing ships
+          ::  pick up the new default cleanly on next save too.
+          =?  base  =('Jake' (gs:helper [%o base] 'assistant-name'))
+            (~(del by base) 'assistant-name')
+          =/  merged=(map @t json)  (~(uni by base) p.jon)
+          =?  merged  (~(has by merged) 'pinned')
+            (~(put by merged) 'pinned' (clean-name-list (~(got by merged) 'pinned')))
+          =?  merged  (~(has by merged) 'order')
+            (~(put by merged) 'order' (clean-name-list (~(got by merged) 'order')))
+          =?  merged  (~(has by merged) 'assistant-name')
+            =/  raw-nm=@t  (gs:helper [%o merged] 'assistant-name')
+            =/  cln-nm=@t  (clean-assistant-name:helper raw-nm)
+            ?:  |(=('' raw-nm) =('Assistant' cln-nm))
+              (~(del by merged) 'assistant-name')
+            (~(put by merged) 'assistant-name' s+cln-nm)
           ;<  ~  bind:m
             %+  over:io  (nex-road:io rail [%& / %'launcher.json'])
-            [[/ %json] next]
+            [[/ %json] [%o merged]]
           ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[200 ~] `(as-octs:mimes:html 'ok')])
           (pure:m ~)
         ::  POST /desks/peers {add|del: ship}: forward to our own peers.json
@@ -5121,8 +5137,11 @@
     %+  ~(put by merged)  'order'
     (clean-name-list (fall (~(get by merged) 'order') a+~))
   =.  merged
-    %+  ~(put by merged)  'assistant-name'
-    s+(clean-assistant-name:helper (gs:helper [%o merged] 'assistant-name'))
+    =/  raw-nm=@t  (gs:helper [%o merged] 'assistant-name')
+    =/  cln-nm=@t
+      ?:  =('Jake' raw-nm)  'Assistant'
+      (clean-assistant-name:helper raw-nm)
+    (~(put by merged) 'assistant-name' s+cln-nm)
   [%o merged]
 ::  +read-launcher: the launcher's preferences, defaults filled in.
 ::

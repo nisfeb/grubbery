@@ -372,6 +372,12 @@ test('trinity-bar.js compiles cleanly and shell.hoon serves trinity-bar.{js,css}
   assert.match(helperPrompt, /3x3 App Drawer/);
   assert.match(helperPrompt, /Pinned Apps/);
 
+  // shell.hoon migrates legacy 'Jake' default to 'Assistant' and keeps POST /launcher from baking defaults
+  assert.match(shellHoon, /\?:\s+=\('Jake' raw-nm\)\s+'Assistant'/);
+  assert.match(shellHoon, /POST \/launcher[\s\S]*?peek-as:io \(nex-road:io rail \[%& \/ %'launcher\.json'\]\) ,json/);
+  assert.match(shellHoon, /=\('Jake' \(gs:helper \[%o base\] 'assistant-name'\)\)/);
+  assert.match(shellHoon, /~\|=\(raw-nm=@t|\?:\s+\|\(=\('' raw-nm\) =\('Assistant' cln-nm\)\)/);
+
   // Prose/comment convention: no em-dashes in new Trinity files or docs
   assert.doesNotMatch(trinityJs, /\u2014/);
   assert.doesNotMatch(trinityCss, /\u2014/);
@@ -690,6 +696,49 @@ test('<grubbery-topbar> renders App Drawer + Profile controls (no AI icon), pinn
   assert.equal(fakeTab.closed, true, 'failed checkout closes pre-opened blank tab');
   assert.match(bar.$('gtb-tu-status').textContent, /boom/);
 
+  // Pinning without loaded prefs.pinned is guarded so external apps never wipe saved pins
+  const unguardedBar = env.document.createElement('grubbery-topbar');
+  unguardedBar.setAttribute('no-auto-fetch', '');
+  unguardedBar.connectedCallback();
+  unguardedBar.setData({
+    tiles: [{ name: 'calendar', title: 'Calendar', kind: 'app', href: '/apps/calendar' }],
+    prefs: {}
+  });
+  unguardedBar.$('gtb-matrix-btn').click();
+  assert.equal(unguardedBar.$('gtb-matrix-body').querySelectorAll('.gtb-m-pin').length, 0,
+    'pin buttons stay hidden until prefs.pinned array has loaded');
+  const callsBeforeGuardedPin = fetchCalls.length;
+  unguardedBar._toggleMatrixPin('calendar');
+  assert.equal(fetchCalls.length, callsBeforeGuardedPin, '_toggleMatrixPin refuses to overwrite missing prefs.pinned');
+  unguardedBar.disconnectedCallback();
+
+  // Failed pin or unhide POST rolls back optimistic UI state
+  const rbBar = env.document.createElement('grubbery-topbar');
+  rbBar.setAttribute('no-auto-fetch', '');
+  rbBar.connectedCallback();
+  rbBar.setData({
+    tiles: [
+      { name: 'calendar', title: 'Calendar', kind: 'app', href: '/apps/calendar' },
+      { name: 'secret', title: 'Secret', kind: 'app', hidden: true, href: '/apps/secret' }
+    ],
+    prefs: { pinned: [] }
+  });
+  const savedFetch = env.sandbox.fetch;
+  env.sandbox.fetch = () => Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) });
+  rbBar.$('gtb-matrix-btn').click();
+  rbBar.$('gtb-matrix-body').querySelectorAll('.gtb-m-pin')[0].click();
+  assert.deepEqual(Array.from(rbBar._state.prefs.pinned), ['calendar'], 'optimistically pinned');
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(Array.from(rbBar._state.prefs.pinned), [], 'failed pin POST rolls back prefs.pinned');
+
+  rbBar.$('gtb-m-hidden').click();
+  rbBar.$('gtb-matrix-body').querySelector('.gtb-m-unhide').click();
+  assert.equal(rbBar._state.tiles.find((t) => t.name === 'secret').hidden, false, 'optimistically unhidden');
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(rbBar._state.tiles.find((t) => t.name === 'secret').hidden, true, 'failed unhide POST rolls back hidden state');
+  env.sandbox.fetch = savedFetch;
+  rbBar.disconnectedCallback();
+
   bar.disconnectedCallback();
   tri.disconnectedCallback();
 });
@@ -762,7 +811,11 @@ test('Home surface renders Pinned Apps above Today, wires App Drawer pin/unhide 
     'helper-title', 'helper-body', 'helper-balance', 'helper-meta', 'pref-assistant-name',
     'helper-topup', 'helper-topup-btn', 'helper-topup-presets', 'helper-topup-input', 'helper-topup-go', 'helper-topup-status',
     'helper-followup', 'helper-send',
-    'dialer-backdrop', 'dialer-panel', 'dialer-input', 'dialer-status', 'dialer-recents', 'dialer-contacts',
+    'dialer-backdrop', 'dialer-panel', 'dialer-picker', 'dialer-input', 'dialer-status', 'dialer-recents', 'dialer-contacts',
+    'call-stage', 'call-peer-av', 'call-peer-name', 'call-peer-ship', 'call-state', 'call-timer',
+    'call-notice', 'call-io', 'call-mic-select', 'call-spk-select', 'call-spk-wrap',
+    'call-mute-btn', 'call-mute-lbl', 'call-hangup-btn', 'call-copy-btn', 'call-retry-btn', 'call-back-btn',
+    'call-remote-audio',
     'edit-backdrop', 'edit-title', 'edit-json', 'edit-status', 'edit-close', 'edit-save',
     'edit-raw', 'edit-edit', 'edit-uninstall', 'edit-hide', 'edit-preview', 'edit-preview-title',
     'edit-fields', 'edit-form', 'f-title', 'f-href', 'f-info', 'f-color', 'f-color-pick', 'f-image', 'f-kind'
@@ -825,8 +878,20 @@ test('Home surface renders Pinned Apps above Today, wires App Drawer pin/unhide 
           })
         });
       }
-      if (url === '/~/scry/contacts/v1/all.json' || url === '/grubbery/contacts/api/book') {
+      if (url === '/~/scry/contacts/v1/all.json') {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({
+            '~zod': { nickname: { type: 'text', value: 'Tlon Zod' }, avatar: { type: 'look', value: 'https://cdn.example/zod.png' } },
+            '~stranger-ship': { nickname: { type: 'text', value: 'Random Group Member' } }
+          })
+        });
+      }
+      if (url === '/grubbery/contacts/api/book') {
         return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }
+      if (url === '/~/scry/trunk/ice.json') {
+        return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve(null) });
       }
       if (url === '/apps/grubbery/profile.json') {
         return Promise.resolve({ ok: true, json: () => Promise.resolve({ ship: '~bus' }) });
@@ -913,21 +978,55 @@ test('Home surface renders Pinned Apps above Today, wires App Drawer pin/unhide 
   assert.match(byId.get('dialer-contacts').textContent, /Bestie/);
   assert.match(byId.get('dialer-contacts').textContent, /Galactic Zod/);
 
-  // Invalid @p with no fuzzy matches is rejected without touching clipboard
+  // Unknown Tlon group strangers are NOT added to dialer contacts, while existing Grubbery contacts are enriched
+  assert.doesNotMatch(byId.get('dialer-contacts').textContent, /~stranger-ship/);
+  const mergedZod = vm.runInContext(`dialerContacts.find(function(c){ return c.ship === '~zod'; })`, sandbox);
+  assert.equal(mergedZod.avatar, 'https://cdn.example/zod.png', 'known contact enriched from Tlon self/all metadata');
+
+  // pickBestDialMatch: unprefixed "ben" matches contact instead of dialing ~ben; leading ~ forces literal @p; exact contact beats loose recent
+  const matchBen = vm.runInContext(
+    `dialerUtil.pickBestDialMatch([], [{ ship: '~sampel-palnet', petName: 'Ben', nick: '' }], 'ben', isValidShipPatp)`,
+    sandbox
+  );
+  assert.equal(matchBen.ship, '~sampel-palnet', 'pet name "ben" must not be hijacked as literal ~ben');
+  const matchLiteral = vm.runInContext(
+    `dialerUtil.pickBestDialMatch([], [{ ship: '~sampel-palnet', petName: 'Ben', nick: '' }], '~ben', isValidShipPatp)`,
+    sandbox
+  );
+  assert.equal(matchLiteral.ship, '~ben', 'leading ~ dials literal valid @p');
+  const matchRank = vm.runInContext(
+    `dialerUtil.pickBestDialMatch(
+      [{ ship: '~zod', petName: 'Alpha Beta', nick: '' }],
+      [{ ship: '~bus', petName: 'ab', nick: '' }],
+      'ab', isValidShipPatp
+    )`,
+    sandbox
+  );
+  assert.equal(matchRank.ship, '~bus', 'exact contact match outranks loose subsequence recent');
+
+  // Invalid @p with no fuzzy matches is rejected without starting a call
   byId.get('dialer-input').value = 'zzzznotamatch';
   vm.runInContext('submitQuickDial({ preventDefault: function(){} });', sandbox);
-  assert.equal(clipboardWrites.length, 0);
   assert.equal(byId.get('dialer-status').classList.contains('bad'), true);
+  assert.equal(byId.get('call-stage').style.display, 'none');
 
-  // Submitting fuzzy query "bst" calls/copies top match (~zod), records it in Recents, and displays Recents under the text entry
+  // Submitting fuzzy query "bst" enters Call Stage for ~zod, records Recents, and handles missing WebRTC/Trunk cleanly
   byId.get('dialer-input').value = 'bst';
   vm.runInContext('submitQuickDial({ preventDefault: function(){} });', sandbox);
   await new Promise((r) => setTimeout(r, 15));
-  assert.deepEqual(clipboardWrites, ['~zod']);
-  assert.match(byId.get('dialer-status').textContent, /Copied Bestie \(~zod\) to clipboard/);
+  assert.equal(byId.get('call-stage').style.display, '');
+  assert.equal(byId.get('dialer-picker').style.display, 'none');
+  assert.equal(byId.get('call-peer-name').textContent, 'Bestie');
+  assert.equal(byId.get('call-peer-ship').textContent, '~zod');
   assert.match(byId.get('dialer-recents').textContent, /Recents/);
   assert.match(byId.get('dialer-recents').textContent, /Bestie/);
   assert.ok(storage.has('grubbery-call-recents'), 'call recents persisted in localStorage');
+  // Copy @p fallback button inside #call-notice works cleanly in Call Stage
+  const copyBtn = byId.get('call-notice').children.find((c) => c.tagName === 'button');
+  assert.ok(copyBtn, 'Copy @p fallback button rendered inside #call-notice');
+  copyBtn.onclick();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(clipboardWrites, ['~zod']);
 
   // Escape closes Call dialer
   for (const fn of docListeners.keydown || []) fn({ key: 'Escape', preventDefault: () => {} });
@@ -1297,4 +1396,303 @@ test('trinity-bar.css preserves Shadow DOM dark mode and compact mobile sizing, 
   assert.equal(mqListeners.length, mqBefore - 1);
   assert.equal((centerSlot._listeners.slotchange || []).length, slotBefore - 1);
   tri.disconnectedCallback();
+});
+
+test('Voice call dialer initiates %trunk WebRTC call with DTLS verification, device I/O switching, mute, hangup, and Trunk-missing fallback', async () => {
+  const byId = new Map();
+  class ClassList {
+    constructor() { this.set = new Set(); }
+    add(...cs) { cs.forEach((c) => { if (c) this.set.add(c); }); }
+    remove(...cs) { cs.forEach((c) => this.set.delete(c)); }
+    contains(c) { return this.set.has(c); }
+    toggle(c, f) { const on = f === undefined ? !this.set.has(c) : !!f; if (on) this.set.add(c); else this.set.delete(c); return on; }
+  }
+  class StubNode {
+    constructor(tag) {
+      this.tagName = tag;
+      this.children = [];
+      this.parentNode = null;
+      this.style = {};
+      this.dataset = {};
+      this.attributes = {};
+      this.classList = new ClassList();
+      this._listeners = {};
+      this._text = '';
+      this.value = '';
+      this.disabled = false;
+    }
+    get className() { return Array.from(this.classList.set).join(' '); }
+    set className(v) { this.classList.set = new Set(String(v || '').split(/\s+/).filter(Boolean)); }
+    get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join('') : this._text; }
+    set textContent(v) { this.children = []; this._text = String(v ?? ''); }
+    get innerHTML() { return this._html || this.textContent; }
+    set innerHTML(v) { this.children = []; this._text = ''; this._html = String(v || ''); }
+    appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.children.push(c); return c; }
+    removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parentNode = null; return c; }
+    remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+    setAttribute(k, v) { this.attributes[k] = String(v); }
+    getAttribute(k) { return this.attributes[k] ?? null; }
+    removeAttribute(k) { delete this.attributes[k]; }
+    addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); }
+    focus() {}
+    blur() {}
+    contains(n) { let cur = n; while (cur) { if (cur === this) return true; cur = cur.parentNode; } return false; }
+    querySelectorAll() { return []; }
+    querySelector() { return null; }
+  }
+
+  const root = new StubNode('body');
+  const reg = (id, tag = 'div') => {
+    const n = new StubNode(tag);
+    n.id = id;
+    byId.set(id, n);
+    root.appendChild(n);
+    return n;
+  };
+  for (const id of [
+    'pinned-section', 'pinned-empty', 'pinned-add-btn', 'tiles', 'loading-tile',
+    'edit-backdrop', 'edit-title', 'edit-json', 'edit-status', 'edit-close', 'edit-save',
+    'edit-raw', 'edit-edit', 'edit-uninstall', 'edit-hide', 'edit-preview', 'edit-preview-title',
+    'edit-fields', 'edit-form', 'f-title', 'f-href', 'f-info', 'f-color', 'f-color-pick', 'f-image', 'f-kind',
+    'dialer-backdrop', 'dialer-panel', 'dialer-picker', 'dialer-input', 'dialer-status', 'dialer-recents', 'dialer-contacts',
+    'call-stage', 'call-peer-av', 'call-peer-name', 'call-peer-ship', 'call-state', 'call-timer',
+    'call-notice', 'call-io', 'call-mic-select', 'call-spk-select', 'call-spk-wrap',
+    'call-mute-btn', 'call-mute-lbl', 'call-hangup-btn', 'call-copy-btn', 'call-retry-btn', 'call-back-btn'
+  ]) {
+    reg(id);
+  }
+  const remoteAudio = reg('call-remote-audio', 'audio');
+  const sinkHistory = [];
+  remoteAudio.setSinkId = (id) => { sinkHistory.push(id); return Promise.resolve(); };
+  remoteAudio.play = () => Promise.resolve();
+
+  const OFFER_FPR = 'sha-256 11:22:33:44:55';
+  const OFFER_SDP = `v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\na=fingerprint:${OFFER_FPR}\r\n`;
+  const ANSWER_FPR = 'sha-256 AA:BB:CC:DD:EE';
+  const ANSWER_SDP = `v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\na=fingerprint:${ANSWER_FPR}\r\n`;
+
+  const channelPuts = [];
+  const esInstances = [];
+  const pcInstances = [];
+  const gumCalls = [];
+  const replacedTracks = [];
+  let iceResponse = {
+    ok: true,
+    status: 200,
+    json: () => Promise.resolve([
+      { url: 'stun:stun.example.org:3478', user: '', cred: '' },
+      { url: 'turn:turn.example.org:3478', user: 'u1', cred: 'p1' }
+    ])
+  };
+
+  class FakeTrack {
+    constructor(id) { this.id = id; this.kind = 'audio'; this.enabled = true; this.stopped = false; }
+    stop() { this.stopped = true; }
+  }
+  class FakeStream {
+    constructor(track) { this.track = track; }
+    getTracks() { return [this.track]; }
+    getAudioTracks() { return [this.track]; }
+  }
+  class FakeEventSource {
+    constructor(url) { this.url = url; this.closed = false; esInstances.push(this); }
+    close() { this.closed = true; }
+    emit(obj) { if (this.onmessage) this.onmessage({ data: JSON.stringify(obj) }); }
+  }
+  class FakeRTCPeerConnection {
+    constructor(cfg) {
+      this.cfg = cfg;
+      this.iceGatheringState = 'complete';
+      this.connectionState = 'new';
+      this.localDescription = null;
+      this.remoteDescription = null;
+      this.closed = false;
+      this.senders = [];
+      pcInstances.push(this);
+    }
+    addTrack(track) {
+      const sender = {
+        track,
+        replaceTrack: (next) => {
+          replacedTracks.push({ from: sender.track.id, to: next.id });
+          sender.track = next;
+          return Promise.resolve();
+        }
+      };
+      this.senders.push(sender);
+      return sender;
+    }
+    getSenders() { return this.senders; }
+    createOffer() { return Promise.resolve({ type: 'offer', sdp: OFFER_SDP }); }
+    setLocalDescription(desc) { this.localDescription = desc; return Promise.resolve(); }
+    setRemoteDescription(desc) { this.remoteDescription = desc; return Promise.resolve(); }
+    close() { this.closed = true; }
+  }
+
+  let trackSeq = 0;
+  const storage = new Map();
+  const trEnv = makeWebComponentEnv();
+  const document = {
+    body: root,
+    documentElement: new StubNode('html'),
+    getElementById: (id) => byId.get(id) || null,
+    createElement: (tag) => new StubNode(tag),
+    createTextNode: (t) => { const n = new StubNode('#text'); n._text = String(t); return n; },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {}
+  };
+
+  const sandbox = {
+    document,
+    RTCPeerConnection: FakeRTCPeerConnection,
+    EventSource: FakeEventSource,
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v))
+    },
+    location: { hash: '', pathname: '/apps/grubbery', search: '' },
+    history: { replaceState: () => {} },
+    navigator: {
+      mediaDevices: {
+        getUserMedia: (constraints) => {
+          gumCalls.push(constraints);
+          return Promise.resolve(new FakeStream(new FakeTrack('mic-track-' + (++trackSeq))));
+        },
+        enumerateDevices: () => Promise.resolve([
+          { kind: 'audioinput', deviceId: 'mic-1', label: 'USB Mic' },
+          { kind: 'audioinput', deviceId: 'mic-2', label: 'Headset Mic' },
+          { kind: 'audiooutput', deviceId: 'spk-1', label: 'Desk Speakers' },
+          { kind: 'audiooutput', deviceId: 'spk-2', label: 'Headphones' }
+        ])
+      },
+      clipboard: { writeText: () => Promise.resolve() }
+    },
+    window: { requestIdleCallback: () => {}, grubberyTrinity: trEnv.sandbox.grubberyTrinity, addEventListener: () => {} },
+    console,
+    fetch: (url, init) => {
+      if (url === '/apps/grubbery/profile.json') {
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ship: '~bus' }) });
+      }
+      if (url === '/~/scry/trunk/ice.json') {
+        return Promise.resolve(iceResponse);
+      }
+      if (String(url).startsWith('/~/channel/')) {
+        const body = JSON.parse(init.body);
+        channelPuts.push({ url, body, keepalive: !!init.keepalive });
+        // Auto-ack trunk pokes on the active EventSource
+        const es = esInstances[esInstances.length - 1];
+        for (const act of body) {
+          if (act.action === 'poke' && es) {
+            setTimeout(() => es.emit({ id: act.id, response: 'poke', ok: 'ok' }), 0);
+          }
+        }
+        return Promise.resolve({ ok: true, status: 204, text: () => Promise.resolve('') });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); if (t && t.unref) t.unref(); return t; },
+    clearTimeout,
+    Promise, Date, Object, Array, String, Number, Math, JSON, encodeURIComponent, parseInt, parseFloat, isFinite
+  };
+  sandbox.window.document = document;
+  vm.createContext(sandbox);
+  vm.runInContext(appJs, sandbox, { filename: 'app.js' });
+  await new Promise((r) => setTimeout(r, 15));
+
+  // Verify pure dialer helpers for SDP fingerprint, ICE normalization, and call timer
+  assert.equal(vm.runInContext(`dialerUtil.sdpFingerprint(${JSON.stringify(OFFER_SDP)})`, sandbox), OFFER_FPR);
+  assert.equal(vm.runInContext(`dialerUtil.formatCallDuration(65000)`, sandbox), '01:05');
+
+  // 1. Place call to ~zod
+  vm.runInContext(`startVoiceCall('~zod', 'Bestie');`, sandbox);
+  await new Promise((r) => setTimeout(r, 40));
+
+  // Verify subscribe -> ring -> offer sequence and normalized ICE servers
+  const actions = channelPuts.flatMap((p) => p.body);
+  const subAct = actions.find((a) => a.action === 'subscribe');
+  assert.ok(subAct, 'subscribed to Eyre channel');
+  assert.equal(subAct.app, 'trunk');
+  assert.equal(subAct.path, '/calls');
+  assert.equal(subAct.ship, 'bus');
+
+  const pokes = actions.filter((a) => a.action === 'poke' && a.mark === 'trunk-action');
+  assert.equal(pokes.length, 2, 'sent ring and offer pokes');
+  assert.equal(pokes[0].json.send.ship, '~zod');
+  assert.ok(pokes[0].json.send.sig.ring.id);
+  const callId = pokes[0].json.send.sig.ring.id;
+  assert.equal(pokes[1].json.send.sig.offer.id, callId);
+  assert.equal(pokes[1].json.send.sig.offer.sdp, OFFER_SDP);
+  assert.equal(pokes[1].json.send.sig.offer.fpr, OFFER_FPR);
+
+  assert.equal(pcInstances.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(pcInstances[0].cfg.iceServers)), [
+    { urls: 'stun:stun.example.org:3478' },
+    { urls: 'turn:turn.example.org:3478', username: 'u1', credential: 'p1' }
+  ]);
+  assert.equal(byId.get('call-state').textContent, 'Ringing\u2026');
+
+  // Device lists populated (2 mics + 2 speakers)
+  assert.equal(byId.get('call-mic-select').children.length, 2);
+  assert.equal(byId.get('call-spk-select').children.length, 2);
+
+  // 2. Peer accepts with matching DTLS fingerprint
+  esInstances[0].emit({
+    id: 10,
+    response: 'diff',
+    json: { recv: { from: '~zod', sig: { accept: { id: callId, sdp: ANSWER_SDP, fpr: ANSWER_FPR } } } }
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(pcInstances[0].remoteDescription.type, 'answer');
+  assert.equal(byId.get('call-state').textContent, 'Connected');
+
+  // 3. Mute toggles live audio track and button state
+  vm.runInContext(`toggleCallMute();`, sandbox);
+  assert.equal(pcInstances[0].senders[0].track.enabled, false);
+  assert.equal(byId.get('call-mute-btn').getAttribute('aria-pressed'), 'true');
+  assert.equal(byId.get('call-mute-lbl').textContent, 'Unmute');
+
+  // 4. Switching microphone uses getUserMedia exact deviceId + RTCRtpSender.replaceTrack and keeps mute state
+  vm.runInContext(`switchCallMic('mic-2');`, sandbox);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(JSON.parse(JSON.stringify(gumCalls[gumCalls.length - 1])), { audio: { deviceId: { exact: 'mic-2' } } });
+  assert.equal(replacedTracks.length, 1);
+  assert.equal(replacedTracks[0].from, 'mic-track-1');
+  assert.equal(replacedTracks[0].to, 'mic-track-2');
+  assert.equal(pcInstances[0].senders[0].track.enabled, false, 'mute state preserved across mic switch');
+
+  // 5. Switching speaker applies setSinkId on remote audio element
+  vm.runInContext(`applyCallSpeaker('spk-2');`, sandbox);
+  assert.deepEqual(sinkHistory, ['spk-2']);
+
+  // 6. Hangup sends hangup poke, closes PC + EventSource, stops tracks, deletes Eyre channel
+  vm.runInContext(`hangupVoiceCall();`, sandbox);
+  const allActionsAfter = channelPuts.flatMap((p) => p.body);
+  assert.ok(allActionsAfter.some((a) => a.action === 'poke' && a.json && a.json.send && a.json.send.sig.hangup && a.json.send.sig.hangup.id === callId));
+  assert.ok(allActionsAfter.some((a) => a.action === 'delete'));
+  assert.equal(pcInstances[0].closed, true);
+  assert.equal(esInstances[0].closed, true);
+  assert.equal(pcInstances[0].senders[0].track.stopped, true);
+
+  // 7. DTLS fingerprint mismatch on accept aborts call with security notice
+  vm.runInContext(`startVoiceCall('~zod', 'Bestie');`, sandbox);
+  await new Promise((r) => setTimeout(r, 40));
+  const callId2 = vm.runInContext(`callState.callId`, sandbox);
+  esInstances[esInstances.length - 1].emit({
+    id: 20,
+    response: 'diff',
+    json: { recv: { from: '~zod', sig: { accept: { id: callId2, sdp: ANSWER_SDP, fpr: 'sha-256 00:00:00' } } } }
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.match(byId.get('call-notice').textContent, /DTLS fingerprint mismatch/);
+  assert.equal(pcInstances[pcInstances.length - 1].closed, true);
+
+  // 8. Missing Trunk (404 on /~/scry/trunk/ice.json) surfaces install guidance cleanly
+  iceResponse = { ok: false, status: 404, json: () => Promise.resolve(null) };
+  vm.runInContext(`startVoiceCall('~zod', 'Bestie');`, sandbox);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.match(byId.get('call-notice').textContent, /Trunk is not installed/);
+  assert.ok(byId.get('call-notice').children.some((c) => c.tagName === 'button' && c.textContent === 'Copy ~zod'));
 });

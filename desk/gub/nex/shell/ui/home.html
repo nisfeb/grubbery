@@ -44,7 +44,6 @@
             <button class="set-item" onclick="setWindow()">Software Update Window<span class="set-sub">When this ship takes app updates</span></button>
             <a class="set-item" href="/apps/grubbery/permits">Permission Management<span class="set-sub">What each app may reach</span></a>
             <button class="set-item" onclick="closeProfileNow(); openAdd('mine')">Installed Apps<span class="set-sub">The apps on this ship</span></button>
-            <label class="set-item set-check"><input type="checkbox" id="pref-solo" onchange="savePref('hide-solo-suites', !this.checked)"><span>Show single-app suites<span class="set-sub">Show desks that install one app as their own card in Suites (empty desks stay hidden)</span></span></label>
             <form class="set-item set-field" onsubmit="saveAssistantName(event)">
               <label for="pref-assistant-name">Assistant name<span class="set-sub">Name shown for the built-in AI chat (default: Assistant)</span></label>
               <div class="set-field-row">
@@ -222,16 +221,52 @@
       <div id="dialer-panel" role="dialog" aria-modal="true" aria-labelledby="dialer-title" tabindex="-1">
         <div id="dialer-head">
           <span id="dialer-title">Call</span>
-          <button class="hdr-btn" type="button" onclick="closeDialerNow(true)">close</button>
+          <button id="dialer-close-btn" class="hdr-btn" type="button" onclick="closeDialerNow(true)">close</button>
         </div>
         <div id="dialer-body">
-          <form id="dialer-form" onsubmit="submitQuickDial(event)">
-            <input id="dialer-input" type="text" placeholder="Filter by @p, nickname, or pet name…" autocomplete="off" spellcheck="false" aria-label="Filter contacts by @p, nickname, or pet name">
-            <button class="hdr-btn primary" type="submit">Call</button>
-          </form>
-          <div id="dialer-status" class="dialer-status" role="status" aria-live="polite" style="display:none"></div>
-          <div id="dialer-recents" class="dialer-recents" aria-label="Recent calls"></div>
-          <div id="dialer-contacts" class="dialer-contacts" aria-live="polite"></div>
+          <div id="dialer-picker">
+            <form id="dialer-form" onsubmit="submitQuickDial(event)">
+              <input id="dialer-input" type="text" placeholder="Filter by @p, nickname, or pet name…" autocomplete="off" spellcheck="false" aria-label="Filter contacts by @p, nickname, or pet name">
+              <button class="hdr-btn primary" type="submit">Call</button>
+            </form>
+            <div id="dialer-status" class="dialer-status" role="status" aria-live="polite" style="display:none"></div>
+            <div id="dialer-recents" class="dialer-recents" role="group" aria-label="Recent calls"></div>
+            <div id="dialer-contacts" class="dialer-contacts" aria-live="polite"></div>
+          </div>
+          <div id="call-stage" class="call-stage" style="display:none">
+            <div class="call-peer">
+              <div id="call-peer-av" class="call-peer-av">~</div>
+              <div class="call-peer-meta">
+                <div id="call-peer-name" class="call-peer-name"></div>
+                <div id="call-peer-ship" class="call-peer-ship"></div>
+              </div>
+              <div class="call-status-wrap">
+                <span id="call-state" class="call-state">Calling…</span>
+                <span id="call-timer" class="call-timer" style="display:none">00:00</span>
+              </div>
+            </div>
+            <div id="call-notice" class="dialer-status" role="status" aria-live="polite" style="display:none"></div>
+            <div id="call-io" class="call-io">
+              <label class="call-io-row" for="call-mic-select">
+                <span>Microphone</span>
+                <select id="call-mic-select" aria-label="Microphone"></select>
+              </label>
+              <label id="call-spk-row" class="call-io-row" for="call-spk-select" style="display:none">
+                <span>Speaker</span>
+                <select id="call-spk-select" aria-label="Speaker"></select>
+              </label>
+            </div>
+            <div class="call-controls">
+              <button id="call-mute-btn" class="call-ctrl-btn" type="button" onclick="toggleCallMute()" aria-pressed="false">
+                <span id="call-mute-ico" aria-hidden="true"></span>
+                <span id="call-mute-lbl">Mute</span>
+              </button>
+              <button id="call-hangup-btn" class="call-ctrl-btn danger" type="button" onclick="hangupVoiceCall()">Hang up</button>
+              <button id="call-retry-btn" class="call-ctrl-btn primary" type="button" onclick="retryVoiceCall()" style="display:none">Call again</button>
+              <button id="call-back-btn" class="call-ctrl-btn" type="button" onclick="returnToDialerPicker()" style="display:none">Contacts</button>
+            </div>
+            <audio id="call-remote-audio" autoplay playsinline></audio>
+          </div>
         </div>
       </div>
     </div>
@@ -284,7 +319,7 @@
       <div class="ask-composer-wrap">
         <div class="ask-composer-inner">
           <form id="helper-form" class="ask-composer" onsubmit="submitHelperFollowup(event)">
-            <textarea id="helper-followup" rows="1" placeholder="Message Assistant about your ship, friends, or apps…" autocomplete="off" spellcheck="true" maxlength="2000" aria-label="Message Assistant"></textarea>
+            <textarea id="helper-followup" rows="1" placeholder="Message AI about your ship, friends, or apps…" autocomplete="off" spellcheck="true" maxlength="2000" aria-label="Message AI"></textarea>
             <div class="ask-composer-actions">
               <button id="ask-stop" class="ask-stop-btn" type="button" onclick="stopHelperStream()" style="display:none" title="Stop generating">
                 <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"></rect></svg>

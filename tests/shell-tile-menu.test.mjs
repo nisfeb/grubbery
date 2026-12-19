@@ -451,7 +451,7 @@ function createHarness({ tiles = [], desks = [], fetchOverride = null } = {}) {
       if (custom !== undefined) return custom;
     }
     if (url === '/grubbery/inbox/notifications.json') return jsonRes([]);
-    if (url === '/apps/grubbery/launcher.json') return jsonRes({ 'hide-solo-suites': true });
+    if (url === '/apps/grubbery/launcher.json') return jsonRes({ pinned: currentTiles.map((t) => t.name) });
     if (url === '/grubbery/tiles/tiles.json') return jsonRes(currentTiles.map((t) => ({ ...t })));
     if (url === '/apps/grubbery/asks.json') return jsonRes({});
     if (url === '/apps/grubbery/approved.json') return jsonRes({});
@@ -790,23 +790,16 @@ test('Hide app and Unhide app actions post to /grubbery/tiles/visibility and ref
   assert.ok(visPost, 'posted to /grubbery/tiles/visibility');
   assert.deepEqual(visPost.body, { name: 'lattice/lattice.json', hidden: true });
 
-  // Lattice is gone from normal grid and Hidden button reflects 2 hidden tiles (Chat + Lattice)
+  // Lattice is gone from pinned Home row once hidden
   assert.equal(h.doc.querySelector('[data-tile="lattice/lattice.json"]'), null);
-  assert.equal(h.doc.getElementById('hidden-btn').textContent, 'Hidden · 2');
 
-  // Switch to Hidden view -> menu offers Unhide app
-  h.sandbox.toggleHiddenView();
-  const hiddenTile = h.doc.querySelector('[data-tile="lattice/lattice.json"]');
-  assert.ok(hiddenTile, 'hidden tile visible in Hidden view');
-  hiddenTile.querySelector('.tile-menu-btn').click();
-  const unhideBtn = h.doc.getElementById('tile-menu').querySelector('[data-action="hide"]');
-  assert.equal(unhideBtn.textContent, 'Unhide app');
-  unhideBtn.click();
+  // Unhiding via toggleHideTile (wired to 3x3 App Drawer's trinity-unhide event) restores it to pinned Home
+  h.sandbox.toggleHideTile(h.sandbox.tileData['lattice/lattice.json']);
   await h.flush();
 
   const unhidePost = h.requests.filter((r) => r.url === '/grubbery/tiles/visibility')[1];
   assert.deepEqual(unhidePost.body, { name: 'lattice/lattice.json', hidden: false });
-  assert.equal(h.doc.getElementById('hidden-btn').textContent, '← Home');
+  assert.ok(h.doc.querySelector('[data-tile="lattice/lattice.json"]'), 'unhidden pinned tile reappears on Home');
 });
 
 test('Uninstall app confirms with desk name, handles cancel/mismatch, and posts /grubbery/tiles/uninstall', async () => {

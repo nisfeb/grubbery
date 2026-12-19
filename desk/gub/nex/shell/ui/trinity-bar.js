@@ -1309,7 +1309,7 @@
     '}',
     '.gtb-theme-opt.active { background: var(--_surface); color: var(--_text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }',
 
-    /* Built-in Ask Jake Modal (used when host app does not intercept trinity-ai-open) */
+    /* Built-in AI Modal (used for Billing quick top-up or programmatic openAssistant) */
     '.gtb-modal-back {',
     '  display: none; position: fixed; inset: 0; z-index: 2147483002;',
     '  background: rgba(10, 12, 18, 0.44); backdrop-filter: blur(3px);',
@@ -2265,7 +2265,7 @@
         if (lightBtn) lightBtn.addEventListener('click', function() { self.setTheme('light', true); });
         if (darkBtn) darkBtn.addEventListener('click', function() { self.setTheme('dark', true); });
 
-        /* Standalone Ask Jake modal bindings */
+        /* Standalone AI modal bindings */
         var aiBack = this.$('gtb-ai-back');
         if (aiBack) {
           aiBack.addEventListener('click', function(e) {
@@ -2340,13 +2340,11 @@
         var aBack = this.$('gtb-ai-back');
         var mBtn = this.$('gtb-matrix-btn');
         var pBtn = this.$('gtb-profile-btn');
-        var aBtn = this.$('gtb-ai-btn');
         if (mPop) mPop.classList.toggle('open', which === 'matrix');
         if (pPop) pPop.classList.toggle('open', which === 'profile');
         if (aBack) aBack.classList.toggle('open', which === 'ai');
         if (mBtn) mBtn.setAttribute('aria-expanded', which === 'matrix' ? 'true' : 'false');
         if (pBtn) pBtn.setAttribute('aria-expanded', which === 'profile' ? 'true' : 'false');
-        if (aBtn) aBtn.setAttribute('aria-expanded', which === 'ai' ? 'true' : 'false');
 
         if (which === 'matrix') {
           this._renderMatrix();
@@ -2462,7 +2460,6 @@
       }
 
       _renderAll() {
-        this._renderAiTrigger();
         this._renderAvatarAndBadges();
         if (this._openPanel === 'matrix') this._renderMatrix();
         if (this._openPanel === 'profile') this._renderProfile();
@@ -2481,13 +2478,17 @@
 
       _toggleMatrixPin(tile) {
         if (!tile || !tile.name) return;
-        var cur = cleanNames((this._state.prefs && this._state.prefs.pinned) || []);
+        // Guard against wiping pins if launcher.json has not loaded yet
+        if (!this._state.prefs || !Array.isArray(this._state.prefs.pinned)) return;
+        var prevPinned = this._state.prefs.pinned.slice();
+        var cur = cleanNames(prevPinned);
         var idx = cur.indexOf(tile.name);
         var nextPinned = idx < 0;
         var nextList = nextPinned
           ? cur.concat([tile.name])
           : cur.filter(function(n) { return n !== tile.name; });
-        this._state.prefs = Object.assign({}, this._state.prefs || {}, { pinned: nextList });
+        var prevPrefs = this._state.prefs;
+        this._state.prefs = Object.assign({}, prevPrefs, { pinned: nextList });
         this._matrixSig = '';
         this._renderMatrix();
         var allowed = this._emit('trinity-pin-toggle', {
@@ -2497,18 +2498,27 @@
           tile: tile
         }, true);
         if (allowed && typeof global.fetch === 'function') {
+          var self = this;
           global.fetch('/grubbery/tiles/launcher', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ pinned: nextList })
-          }).catch(function() {});
+          }).then(function(r) {
+            if (!r || !r.ok) throw new Error('pin failed');
+          }).catch(function() {
+            // Roll back optimistic pin state on failed POST
+            self._state.prefs = Object.assign({}, self._state.prefs || {}, { pinned: prevPinned });
+            self._matrixSig = '';
+            self._renderMatrix();
+          });
         }
       }
 
       _unhideMatrixTile(tile) {
         if (!tile || !tile.name) return;
-        var list = Array.isArray(this._state.tiles) ? this._state.tiles : [];
-        this._state.tiles = list.map(function(t) {
+        var prevTiles = Array.isArray(this._state.tiles) ? this._state.tiles.slice() : [];
+        var prevShowHidden = this._matrixShowHidden;
+        this._state.tiles = prevTiles.map(function(t) {
           if (t && t.name === tile.name) return Object.assign({}, t, { hidden: false });
           return t;
         });
@@ -2518,27 +2528,21 @@
         this._renderMatrix();
         var allowed = this._emit('trinity-unhide', { name: tile.name, tile: tile }, true);
         if (allowed && typeof global.fetch === 'function') {
+          var self = this;
           global.fetch('/grubbery/tiles/visibility', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ name: tile.name, hidden: false })
-          }).catch(function() {});
+          }).then(function(r) {
+            if (!r || !r.ok) throw new Error('unhide failed');
+          }).catch(function() {
+            // Roll back optimistic unhide on failed POST
+            self._state.tiles = prevTiles;
+            self._matrixShowHidden = prevShowHidden;
+            self._matrixSig = '';
+            self._renderMatrix();
+          });
         }
-      }
-
-      _renderAiTrigger() {
-        var btn = this.$('gtb-ai-btn');
-        if (!btn) return;
-        var st = this._state.helperStatus || {};
-        var title = this._assistantTitle();
-        var lbl = btn.querySelector ? btn.querySelector('.gtb-ai-label') : null;
-        if (lbl) lbl.textContent = title;
-        btn.setAttribute('aria-label', title);
-        btn.classList.toggle('is-amber', this._aiNeedsTopup() || balanceTone(st) === 'low');
-        btn.classList.toggle('is-muted', !st.ready && !this._aiNeedsTopup());
-        btn.title = st.ready
-          ? (title + ' (' + (st.free ? 'Free' : (st.balance_text || 'Ready')) + ')')
-          : (this._aiNeedsTopup() ? (title + ' (Armillary balance empty, top up)') : title);
       }
 
       _fillAvatarBox(el, profile, ship) {
@@ -2676,16 +2680,20 @@
             : ('Hidden (' + allHiddenCount + ')');
         }
 
+        var canPin = !!(this._state.prefs && Array.isArray(this._state.prefs.pinned));
         var pinnedSet = {};
-        cleanNames((this._state.prefs && this._state.prefs.pinned) || []).forEach(function(n) {
-          pinnedSet[n] = true;
-        });
+        if (canPin) {
+          cleanNames(this._state.prefs.pinned).forEach(function(n) {
+            pinnedSet[n] = true;
+          });
+        }
         var pend = this._state.pendingAsks || {};
         var sigParts = [
           activeHref,
           this._matrixFilter.trim(),
           this._matrixShowHidden ? 'H' : 'V',
           allowManage ? 'M' : '0',
+          canPin ? 'P' : '0',
           String(allHiddenCount)
         ];
         var sigTiles = this._matrixShowHidden
@@ -2817,21 +2825,23 @@
             item.appendChild(cell);
 
             if (t.name) {
-              var isPin = !!pinnedSet[t.name];
-              var pinBtn = global.document.createElement('button');
-              pinBtn.type = 'button';
-              pinBtn.className = 'gtb-m-pin' + (isPin ? ' is-pinned' : '');
-              pinBtn.dataset.pinTile = t.name;
-              pinBtn.setAttribute('aria-pressed', isPin ? 'true' : 'false');
-              pinBtn.setAttribute('aria-label', (isPin ? 'Unpin ' : 'Pin ') + (t.title || t.name) + (isPin ? ' from Home' : ' to Home'));
-              pinBtn.title = isPin ? 'Unpin from Home' : 'Pin to Home';
-              pinBtn.innerHTML = isPin ? ICO_PIN_FILLED : ICO_PIN;
-              pinBtn.addEventListener('click', (e) => {
-                if (e && e.preventDefault) e.preventDefault();
-                if (e && e.stopPropagation) e.stopPropagation();
-                this._toggleMatrixPin(t);
-              });
-              item.appendChild(pinBtn);
+              if (canPin) {
+                var isPin = !!pinnedSet[t.name];
+                var pinBtn = global.document.createElement('button');
+                pinBtn.type = 'button';
+                pinBtn.className = 'gtb-m-pin' + (isPin ? ' is-pinned' : '');
+                pinBtn.dataset.pinTile = t.name;
+                pinBtn.setAttribute('aria-pressed', isPin ? 'true' : 'false');
+                pinBtn.setAttribute('aria-label', (isPin ? 'Unpin ' : 'Pin ') + (t.title || t.name) + (isPin ? ' from Home' : ' to Home'));
+                pinBtn.title = isPin ? 'Unpin from Home' : 'Pin to Home';
+                pinBtn.innerHTML = isPin ? ICO_PIN_FILLED : ICO_PIN;
+                pinBtn.addEventListener('click', (e) => {
+                  if (e && e.preventDefault) e.preventDefault();
+                  if (e && e.stopPropagation) e.stopPropagation();
+                  this._toggleMatrixPin(t);
+                });
+                item.appendChild(pinBtn);
+              }
 
               if (allowManage) {
                 var moreBtn = global.document.createElement('button');
@@ -2870,7 +2880,7 @@
         }
       }
 
-      /* Standalone Ask Jake Modal (used in Lattice, Calendar, Permits, etc.) */
+      /* Standalone AI Modal (used for Billing quick top-up or programmatic openAssistant) */
       _renderAiModal() {
         var st = this._state.helperStatus || {};
         var aName = this._assistantName();
@@ -3048,7 +3058,6 @@
           d = d || {};
           if (d.status) {
             this._state.helperStatus = Object.assign({}, this._state.helperStatus, d.status);
-            this._renderAiTrigger();
           }
           if (r.ok && d.answer) finishOk(d.answer, d.model || '');
           else finishErr(d.error || (this._assistantTitle() + ' failed (' + r.status + ').'), r.status === 402);
@@ -3133,7 +3142,6 @@
                       try { reader.cancel(); } catch (e) {}
                       if (d.status) {
                         this._state.helperStatus = Object.assign({}, this._state.helperStatus, d.status);
-                        this._renderAiTrigger();
                       }
                       if (aiTurn.content) finishOk(aiTurn.content, d.model || modName);
                       else finishErr('The assistant stream ended before returning an answer.', false);
@@ -3143,7 +3151,6 @@
                       try { reader.cancel(); } catch (e) {}
                       if (d.status) {
                         this._state.helperStatus = Object.assign({}, this._state.helperStatus, d.status);
-                        this._renderAiTrigger();
                       }
                       finishErr(d.error || 'Streaming failed.', Number(d.code) === 402);
                       return;
