@@ -910,11 +910,12 @@ test('command bar renders matching apps, utilities, and Ask Jake directly under 
   vm.createContext(sb);
   vm.runInContext(appJs, sb, { filename: 'app.js' });
 
-  // HTML & CSS anchor #cmd-results directly inside .cmd-bar above #home-main
-  assert.match(homeHtml, /class="cmd-bar" id="cmd-bar"[\s\S]*?id="cmd-results" class="cmd-results"/);
+  // HTML & CSS anchor #cmd-results directly inside centered .cmd-bar inside #home-hero
+  assert.match(homeHtml, /id="home-hero"[\s\S]*?class="cmd-bar" id="cmd-bar"[\s\S]*?id="cmd-results" class="cmd-results"/);
   assert.match(homeHtml, /interactive-widget=resizes-content/);
   assert.match(styleCss, /#header\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*50;/);
-  assert.match(styleCss, /\.cmd-results\s*\{[^}]*position:\s*absolute;[^}]*top:\s*calc\(100%\s*\+\s*6px\);/);
+  assert.match(styleCss, /\.home-hero\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*40;/);
+  assert.match(styleCss, /\.cmd-results\s*\{[^}]*position:\s*absolute;[^}]*top:\s*calc\(100%\s*\+\s*8px\);/);
   assert.doesNotMatch(styleCss, /\.helper-prompt-card/);
 
   vm.runInContext(`
@@ -1181,13 +1182,22 @@ function extractMediaBlock(css, query) {
   return blocks.join('\n');
 }
 
-test('home dashboard app tiles use clean launchpad icon proportions and tooltip/badge placement', () => {
-  // Desktop and mobile grids use compact auto-fill launchpad tracks, never wide oblong bars
-  assert.match(styleCss, /#tiles\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(128px,\s*1fr\)\)/);
-  assert.match(styleCss, /\.tile\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*center;[^}]*min-height:\s*136px;/);
-  assert.match(styleCss, /\.tile-icon\s*\{[^}]*width:\s*58px;[^}]*height:\s*58px;[^}]*border-radius:\s*15px;/);
+test('home dashboard B1 layout centers hero composer above pinned launchpad dock and Today, with live greeting', () => {
+  // B1 markup hierarchy: whisper-quiet corners -> centered hero composer -> pinned dock -> Today
+  assert.match(homeHtml, /id="header"[\s\S]*?id="call-btn"[\s\S]*?id="trinity-bar"[\s\S]*?<\/header>/);
+  assert.doesNotMatch(homeHtml, /<header id="header">[\s\S]*?id="cmd-bar"[\s\S]*?<\/header>/);
+  assert.ok(homeHtml.indexOf('id="home-hero"') < homeHtml.indexOf('id="pinned-section"'),
+    'Centered hero composer sits above Pinned apps');
+  assert.ok(homeHtml.indexOf('id="pinned-section"') < homeHtml.indexOf('id="bento-section"'),
+    'Pinned apps sit above Today');
+
+  // Centered flex launchpad dock proportions and circular corner buttons
+  assert.match(styleCss, /#tiles\s*\{[^}]*display:\s*flex;[^}]*justify-content:\s*center;/);
+  assert.match(styleCss, /\.tile\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*center;[^}]*min-height:\s*102px;/);
+  assert.match(styleCss, /\.tile-icon\s*\{[^}]*width:\s*50px;[^}]*height:\s*50px;[^}]*border-radius:\s*14px;/);
   assert.match(styleCss, /\.tile-actions\s*\{[^}]*position:\s*absolute;/);
   assert.match(styleCss, /\.tile-pin-btn\s*\{\s*margin-right:\s*auto;\s*\}/);
+  assert.match(styleCss, /\.call-icon-btn\s*\{[^}]*border-radius:\s*50%;/);
 
   const mq1024 = extractMediaBlock(styleCss, '@media (max-width: 1024px)');
   assert.ok(mq1024.length > 0, '1024px breakpoint should exist');
@@ -1197,12 +1207,22 @@ test('home dashboard app tiles use clean launchpad icon proportions and tooltip/
   assert.match(mqTouch, /\.tile:not\(\.is-pinned\) \.tile-pin-btn\s*\{\s*display:\s*none;\s*\}/);
 
   const mq640 = extractMediaBlock(styleCss, '@media (max-width: 640px)');
-  assert.match(mq640, /#tiles\s*\{\s*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
   assert.match(mq640, /\.tile-icon\s*\{\s*width:\s*46px;\s*height:\s*46px;/);
-  assert.match(mq640, /\.cmd-bar\s*\{\s*position:\s*static;\s*\}/);
-  assert.match(mq640, /\.cmd-results\s*\{[^}]*left:\s*14px;[^}]*right:\s*14px;/);
+  assert.match(mq640, /#cmd-input\s*\{\s*font-size:\s*16px;\s*\}/);
 
-  const { sandbox } = makeDom();
+  const { sandbox, byId } = makeDom();
+  const NodeCtor = byId.get('tiles').constructor;
+  const dateEl = new NodeCtor('div'); dateEl.id = 'home-date'; byId.set('home-date', dateEl);
+  const greetEl = new NodeCtor('h1'); greetEl.id = 'home-greeting-text'; byId.set('home-greeting-text', greetEl);
+
+  vm.runInContext(`updateHomeGreeting(new Date(2026, 11, 19, 9, 15, 0));`, sandbox);
+  assert.equal(dateEl.textContent, 'Saturday, Dec 19');
+  assert.equal(greetEl.textContent, 'Good morning');
+  vm.runInContext(`updateHomeGreeting(new Date(2026, 11, 19, 14, 0, 0));`, sandbox);
+  assert.equal(greetEl.textContent, 'Good afternoon');
+  vm.runInContext(`updateHomeGreeting(new Date(2026, 11, 19, 20, 30, 0));`, sandbox);
+  assert.equal(greetEl.textContent, 'Good evening');
+
   vm.runInContext(`
     widgetData = {
       orrery: { badge: { text: '3 active', tone: 'green' } },

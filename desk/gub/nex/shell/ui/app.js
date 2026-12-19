@@ -7979,3 +7979,26 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
   wireTablistKeys('add-tabs', '.dtab');
   wireTablistKeys('sub-tabs', '.stab');
+
+  function formatHomeGreeting(now) {
+    var d = now instanceof Date ? now : new Date();
+    var h = d.getHours();
+    var greeting = h < 12 ? 'Good morning' : (h < 17 ? 'Good afternoon' : 'Good evening');
+    var days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    var dateStr = days[d.getDay()] + ', ' + months[d.getMonth()] + ' ' + d.getDate();
+    return { date: dateStr, greeting: greeting };
+  }
+  function updateHomeGreeting(now) {
+    var info = formatHomeGreeting(now);
+    var dateEl = document.getElementById('home-date');
+    var greetEl = document.getElementById('home-greeting-text');
+    if (dateEl) dateEl.textContent = info.date;
+    if (greetEl) greetEl.textContent = info.greeting;
+  }
+  updateHomeGreeting();
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('visibilitychange', function() {
+      if (!document.hidden) updateHomeGreeting();
+    });
+  }
