@@ -4928,23 +4928,33 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     paintTiles();
   }
-  function loadWidgets() {
+  var widgetRecentFetch = Object.create(null);
+  var WIDGET_DEDUPE_MS = 5000;
+
+  function loadWidgets(opts) {
+    var dedupe = !!(opts && opts.dedupe);
+    var nowFetch = Date.now();
     var pruned = false;
     Object.keys(widgetData).forEach(function(name) {
       var t = tileData[name];
       if (!t || t.hidden || t.suspended || (t.root && needsGrant[t.root])) {
         delete widgetData[name];
-        tileEls[name] = null;
         pruned = true;
       }
     });
-    if (pruned) scheduleWidgetRepaint();
+    if (pruned) {
+      saveHomeCache();
+      scheduleWidgetRepaint();
+    }
     var targets = allTiles.filter(function(t) {
       return !t.hidden && !t.suspended && t.widget && sameOriginUrl(t.widget) && !(t.root && needsGrant[t.root]);
     });
     var calTargets = allTiles.filter(isCalendarTile);
     if (!targets.length && !calTargets.length) return;
     targets.forEach(function(t) {
+      var wKey = 'w:' + t.name + ':' + t.widget;
+      if (dedupe && widgetRecentFetch[wKey] && (nowFetch - widgetRecentFetch[wKey]) < WIDGET_DEDUPE_MS) return;
+      widgetRecentFetch[wKey] = nowFetch;
       fetch(t.widget, { redirect: 'error' })
         .then(function(r) { return r.ok ? r.json() : null; })
         .then(function(data) {
@@ -4952,20 +4962,20 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           if (!clean) {
             if (Object.prototype.hasOwnProperty.call(widgetData, t.name)) {
               delete widgetData[t.name];
-              tileEls[t.name] = null;
+              saveHomeCache();
               scheduleWidgetRepaint();
             }
             return;
           }
           if (JSON.stringify(clean) === JSON.stringify(widgetData[t.name])) return;
           widgetData[t.name] = clean;
-          tileEls[t.name] = null;
+          saveHomeCache();
           scheduleWidgetRepaint();
         })
         .catch(function() {
           if (Object.prototype.hasOwnProperty.call(widgetData, t.name)) {
             delete widgetData[t.name];
-            tileEls[t.name] = null;
+            saveHomeCache();
             scheduleWidgetRepaint();
           }
         });
@@ -4982,6 +4992,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         var base = String(t.href).replace(/[?#].*$/, '').replace(/\/+$/, '');
         var url = base + '/window.json?from=' + fromMs + '&to=' + toMs;
         if (!sameOriginUrl(url)) return;
+        var cKey = 'c:' + t.name + ':' + base;
+        if (dedupe && widgetRecentFetch[cKey] && (nowFetch - widgetRecentFetch[cKey]) < WIDGET_DEDUPE_MS) return;
+        widgetRecentFetch[cKey] = nowFetch;
         fetch(url, { redirect: 'error' })
           .then(function(r) { return r.ok ? r.json() : null; })
           .then(function(res) {
@@ -4990,14 +5003,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             if (!clean) {
               if (Object.prototype.hasOwnProperty.call(widgetData, t.name)) {
                 delete widgetData[t.name];
-                tileEls[t.name] = null;
+                saveHomeCache();
                 scheduleWidgetRepaint();
               }
               return;
             }
             if (JSON.stringify(clean) === JSON.stringify(widgetData[t.name])) return;
             widgetData[t.name] = clean;
-            tileEls[t.name] = null;
+            saveHomeCache();
             scheduleWidgetRepaint();
           })
           .catch(function() {});
@@ -5378,6 +5391,35 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return ic;
   }
 
+  var bentoLastSig = '';
+  var bentoCardSeen = Object.create(null);
+
+  function armFadeOnce(el, cls, delayMs) {
+    if (!el || !el.classList) return;
+    var delay = typeof delayMs === 'number' && delayMs > 0 ? delayMs : 0;
+    if (el.style) el.style.animationDelay = delay ? (delay + 'ms') : '';
+    el.classList.add(cls);
+    var cleaned = false;
+    var timer = null;
+    var cleanup = function() {
+      if (cleaned) return;
+      cleaned = true;
+      if (timer && typeof clearTimeout === 'function') {
+        clearTimeout(timer);
+        timer = null;
+      }
+      el.classList.remove(cls);
+      if (el.style) el.style.animationDelay = '';
+    };
+    if (typeof el.addEventListener === 'function') {
+      el.addEventListener('animationend', cleanup);
+    }
+    if (typeof setTimeout === 'function') {
+      timer = setTimeout(cleanup, 460 + delay);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+    }
+  }
+
   function renderBento() {
     var sec = document.getElementById('bento-section');
     var grid = document.getElementById('bento-grid');
@@ -5402,21 +5444,67 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     // at the top so incoming DMs surface immediately.
     var cards = [];
     if (inboxItems.length) {
-      cards.push({ kind: 'inbox', items: inboxItems, unread: activeUnread, asks: activeAsks });
+      cards.push({ kind: 'inbox', key: 'inbox', items: inboxItems, unread: activeUnread, asks: activeAsks });
     }
     appWidgets.forEach(function(t) {
-      cards.push({ kind: 'widget', tile: t, data: widgetData[t.name] });
+      cards.push({ kind: 'widget', key: 'widget:' + t.name, tile: t, data: widgetData[t.name] });
     });
 
-    grid.innerHTML = '';
     if (!cards.length) {
+      bentoLastSig = '';
+      bentoCardSeen = Object.create(null);
+      grid.innerHTML = '';
       sec.classList.add('is-hidden');
       return;
     }
+
+    var collapsed = bentoCollapsed();
+    var dmCount = inboxItems.filter(function(x) { return inboxUtil.classify(x) === 'dm'; }).length;
+    var subText = '';
+    if (collapsed) {
+      var bits = [];
+      if (dmCount) bits.push(dmCount + ' DM' + (dmCount === 1 ? '' : 's'));
+      if (activeUnread.length - dmCount > 0) bits.push((activeUnread.length - dmCount) + ' unread');
+      if (activeAsks.length) bits.push(activeAsks.length + ' permission' + (activeAsks.length === 1 ? '' : 's'));
+      if (appWidgets.length) bits.push(appWidgets.map(function(t) { return t.title || t.name; }).join(', '));
+      subText = bits.join(' \u00b7 ');
+    } else {
+      var labels = [];
+      if (inboxItems.length) labels.push('Inbox');
+      appWidgets.forEach(function(t) { labels.push(t.title || t.name); });
+      subText = labels.join(' \u00b7 ');
+    }
+
+    var sigParts = [collapsed ? '1' : '0', subText];
+    cards.forEach(function(spec) {
+      if (spec.kind === 'inbox') {
+        sigParts.push('i:' + spec.items.map(function(x) {
+          var md = x.metadata || {};
+          var sumKey = (x.summary && Array.isArray(x.summary.items))
+            ? x.summary.items.map(function(it) { return it && it.label || ''; }).join(';')
+            : '';
+          return String(x.id || '') + '|' + (x.ask ? 'a' : 'n') + '|' + (x.app || '') + '|' +
+            (x.mack == null ? '0' : '1') + '|' + (md.title || '') + '|' + (md.body || '') + '|' + sumKey;
+        }).join(','));
+      } else {
+        var t = spec.tile;
+        sigParts.push('w:' + t.name + '|' + (t.title || '') + '|' + (t.color || '') + '|' + (t.image || '') + '|' + JSON.stringify(spec.data));
+      }
+    });
+    var nextSig = sigParts.join('\u0000');
+    var wasHidden = sec.classList.contains('is-hidden');
+    if (!wasHidden && nextSig === bentoLastSig && grid.children && grid.children.length === cards.length) {
+      return;
+    }
+    bentoLastSig = nextSig;
+
+    grid.innerHTML = '';
     sec.classList.remove('is-hidden');
+    if (wasHidden) armFadeOnce(sec, 'home-fade-in', 0);
 
     var n = cards.length;
     var rem = n % 3;
+    var nextSeen = Object.create(null);
     cards.forEach(function(spec, idx) {
       var col = 'col-4';
       if (n === 1) col = 'col-12';
@@ -5424,15 +5512,23 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       else if (rem === 2 && idx >= n - 2) col = 'col-6';
       else if (rem === 1 && idx === n - 1) col = 'col-12';
       try {
+        var cardEl = null;
         if (spec.kind === 'widget') {
-          grid.appendChild(renderAppWidgetCard(spec.tile, spec.data, col));
+          cardEl = renderAppWidgetCard(spec.tile, spec.data, col);
         } else if (spec.kind === 'inbox') {
-          grid.appendChild(renderDashboardInboxCard(spec, col, allTiles));
+          cardEl = renderDashboardInboxCard(spec, col, allTiles);
+        }
+        if (cardEl) {
+          nextSeen[spec.key] = true;
+          if (!wasHidden && !bentoCardSeen[spec.key]) {
+            armFadeOnce(cardEl, 'home-fade-in', 0);
+          }
+          grid.appendChild(cardEl);
         }
       } catch (e) {}
     });
+    bentoCardSeen = nextSeen;
 
-    var collapsed = bentoCollapsed();
     sec.classList.toggle('is-collapsed', collapsed);
     var tog = document.getElementById('bento-toggle');
     if (tog) {
@@ -5443,22 +5539,149 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
 
     var sub = document.getElementById('bento-subtitle');
-    if (sub) {
-      var dmCount = inboxItems.filter(function(x) { return inboxUtil.classify(x) === 'dm'; }).length;
-      if (collapsed) {
-        var bits = [];
-        if (dmCount) bits.push(dmCount + ' DM' + (dmCount === 1 ? '' : 's'));
-        if (activeUnread.length - dmCount > 0) bits.push((activeUnread.length - dmCount) + ' unread');
-        if (activeAsks.length) bits.push(activeAsks.length + ' permission' + (activeAsks.length === 1 ? '' : 's'));
-        if (appWidgets.length) bits.push(appWidgets.map(function(t) { return t.title || t.name; }).join(', '));
-        sub.textContent = bits.join(' \u00b7 ');
-      } else {
-        var labels = [];
-        if (inboxItems.length) labels.push('Inbox');
-        appWidgets.forEach(function(t) { labels.push(t.title || t.name); });
-        sub.textContent = labels.join(' \u00b7 ');
-      }
+    if (sub) sub.textContent = subText;
+  }
+
+  var HOME_CACHE_KEY = 'grubbery-home-cache-v1';
+  var HOME_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+  var homeCacheUtil = (function() {
+    function localDateKey(now) {
+      var d = now instanceof Date ? now : new Date();
+      var y = d.getFullYear();
+      var m = d.getMonth() + 1;
+      var day = d.getDate();
+      return y + '-' + (m < 10 ? '0' : '') + m + '-' + (day < 10 ? '0' : '') + day;
     }
+    function sanitizeCachedTile(t) {
+      if (!t || typeof t !== 'object' || typeof t.name !== 'string') return null;
+      var nm = t.name.trim();
+      if (!nm || nm.length > 200) return null;
+      var href = (typeof t.href === 'string' && safeUrl(t.href)) ? t.href : '';
+      var image = (typeof t.image === 'string' && safeUrl(t.image)) ? t.image : '';
+      var widget = (typeof t.widget === 'string' && sameOriginUrl(t.widget)) ? t.widget : '';
+      return {
+        name: nm,
+        title: typeof t.title === 'string' ? t.title : '',
+        info: typeof t.info === 'string' ? t.info : '',
+        color: typeof t.color === 'string' ? t.color : '',
+        image: image,
+        href: href,
+        kind: typeof t.kind === 'string' ? t.kind : 'app',
+        source: typeof t.source === 'string' ? t.source : '',
+        root: typeof t.root === 'string' ? t.root : '',
+        own: !!t.own,
+        hidden: !!t.hidden,
+        suspended: !!t.suspended,
+        widget: widget
+      };
+    }
+    function sanitizeCachedPrefs(p) {
+      var out = {};
+      if (!p || typeof p !== 'object') return out;
+      if (Array.isArray(p.pinned)) out.pinned = tileLayout.cleanNames(p.pinned);
+      if (Array.isArray(p.order)) out.order = tileLayout.cleanNames(p.order);
+      if (typeof p['bento-collapsed'] === 'boolean') out['bento-collapsed'] = p['bento-collapsed'];
+      if (p.theme === 'dark' || p.theme === 'light') out.theme = p.theme;
+      if (typeof p['assistant-name'] === 'string' && p['assistant-name'].trim()) {
+        out['assistant-name'] = helperUtil.cleanAssistantName(p['assistant-name']);
+      }
+      return out;
+    }
+    function readSnapshot(raw, nowMs, todayKey) {
+      if (typeof raw !== 'string' || !raw) return null;
+      var parsed;
+      try { parsed = JSON.parse(raw); } catch (e) { return null; }
+      if (!parsed || typeof parsed !== 'object' || parsed.v !== 1) return null;
+      var ts = parsed.ts;
+      var now = typeof nowMs === 'number' ? nowMs : Date.now();
+      if (typeof ts !== 'number' || !isFinite(ts) || ts > now + 60000 || (now - ts) > HOME_CACHE_MAX_AGE_MS) {
+        return null;
+      }
+      if (!Array.isArray(parsed.tiles) || !parsed.tiles.length) return null;
+      var tiles = [];
+      for (var i = 0; i < parsed.tiles.length; i++) {
+        var st = sanitizeCachedTile(parsed.tiles[i]);
+        if (st) tiles.push(st);
+      }
+      if (!tiles.length) return null;
+      var widgets = {};
+      var today = todayKey || localDateKey(new Date(now));
+      if (parsed.date === today && parsed.widgets && typeof parsed.widgets === 'object') {
+        Object.keys(parsed.widgets).forEach(function(k) {
+          var clean = sanitizeWidgetData(parsed.widgets[k]);
+          if (clean) widgets[k] = clean;
+        });
+      }
+      return {
+        prefs: sanitizeCachedPrefs(parsed.prefs),
+        tiles: tiles,
+        widgets: widgets
+      };
+    }
+    function encodeSnapshot(p, tiles, widgets, nowMs, todayKey) {
+      var cleanTiles = [];
+      if (Array.isArray(tiles)) {
+        for (var i = 0; i < tiles.length; i++) {
+          var st = sanitizeCachedTile(tiles[i]);
+          if (st) cleanTiles.push(st);
+        }
+      }
+      if (!cleanTiles.length) return null;
+      var now = typeof nowMs === 'number' ? nowMs : Date.now();
+      return JSON.stringify({
+        v: 1,
+        ts: now,
+        date: todayKey || localDateKey(new Date(now)),
+        prefs: sanitizeCachedPrefs(p),
+        tiles: cleanTiles,
+        widgets: widgets && typeof widgets === 'object' ? widgets : {}
+      });
+    }
+    return {
+      localDateKey: localDateKey,
+      sanitizeCachedTile: sanitizeCachedTile,
+      sanitizeCachedPrefs: sanitizeCachedPrefs,
+      readSnapshot: readSnapshot,
+      encodeSnapshot: encodeSnapshot
+    };
+  })();
+
+  function saveHomeCache() {
+    if (typeof localStorage === 'undefined' || !localStorage || typeof localStorage.setItem !== 'function') return;
+    if (!allTiles.length) {
+      try { if (typeof localStorage.removeItem === 'function') localStorage.removeItem(HOME_CACHE_KEY); } catch (e) {}
+      return;
+    }
+    try {
+      var encoded = homeCacheUtil.encodeSnapshot(prefs, allTiles, widgetData, Date.now());
+      if (encoded) localStorage.setItem(HOME_CACHE_KEY, encoded);
+    } catch (e) {}
+  }
+
+  function hydrateFromHomeCache() {
+    if (allTiles.length) return false;
+    if (typeof localStorage === 'undefined' || !localStorage || typeof localStorage.getItem !== 'function') return false;
+    var raw = null;
+    try { raw = localStorage.getItem(HOME_CACHE_KEY); } catch (e) { return false; }
+    var snap = homeCacheUtil.readSnapshot(raw, Date.now());
+    if (!snap) return false;
+    prefs = Object.assign({}, prefs || {}, snap.prefs);
+    if (prefs.theme === 'dark' || prefs.theme === 'light') {
+      applyTheme(prefs.theme, true);
+    }
+    if (prefs['assistant-name']) {
+      helperStatus.assistant_name = helperUtil.cleanAssistantName(prefs['assistant-name']);
+      syncAssistantNameUI();
+    }
+    tilesState = 'ready';
+    tileData = {};
+    snap.tiles.forEach(function(t) { tileData[t.name] = t; });
+    allTiles = snap.tiles;
+    widgetData = Object.assign({}, snap.widgets || {});
+    paintTiles();
+    prewarmTiles();
+    loadWidgets();
+    return true;
   }
 
   function loadPrefs() {
@@ -5535,6 +5758,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       prefPendingPatch[k] = patch[k];
     });
     paintTiles();
+    saveHomeCache();
     flushPrefs();
   }
   function setPinTile(name, shouldPin) {
@@ -5579,7 +5803,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     // the warning is part of what a tile shows, so granting an app has to
     // rebuild its tile even though nothing in tiles.json moved
     return [t.title, t.info, t.color, t.image, t.href, t.kind, t.root,
-            !!t.suspended, !!(t.root && needsGrant[t.root])].join('');
+            !!t.own, t.source || '', t.widget || '', !!t.hidden,
+            !!t.suspended, !!(t.root && needsGrant[t.root])].join('\u0001');
   }
   function getTileEl(t) {
     var c = tileEls[t.name], sig = tileSig(t);
@@ -5625,12 +5850,21 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var orderedPinned = tileLayout.partitionAndOrder(pinnedVisible, getPinned(), getOrder()).pinned;
       if (!orderedPinned.length) {
         if (tilesDiv.style) tilesDiv.style.display = 'none';
-        if (emptyBox && emptyBox.style) emptyBox.style.display = '';
+        if (emptyBox && emptyBox.style) {
+          var wasEmptyHidden = emptyBox.style.display === 'none';
+          emptyBox.style.display = '';
+          if (wasEmptyHidden) armFadeOnce(emptyBox, 'home-fade-in', 0);
+        }
       } else {
         if (tilesDiv.style) tilesDiv.style.display = '';
         if (emptyBox && emptyBox.style) emptyBox.style.display = 'none';
-        orderedPinned.forEach(function(t) {
-          tilesDiv.appendChild(syncTileEl(getTileEl(t), true, true));
+        orderedPinned.forEach(function(t, idx) {
+          var el = syncTileEl(getTileEl(t), true, true);
+          if (!el._entered) {
+            el._entered = true;
+            armFadeOnce(el, 'tile-enter', Math.min(idx, 8) * 24);
+          }
+          tilesDiv.appendChild(el);
         });
       }
     }
@@ -5853,28 +6087,44 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     };
     idle(step);
   }
-  function renderTiles(tiles) {
+  function renderTiles(tiles, opts) {
     tilesState = 'ready';
     tileData = {};
     tiles.forEach(function(t) { tileData[t.name] = t; });
     allTiles = tiles;
-    tileEls = {};  // fresh data: drop cached nodes so edits/new tiles rebuild
+    // Keep unchanged tile DOM nodes intact (getTileEl checks tileSig) so live
+    // revalidation after instant cache hydration never flickers or re-fades.
+    Object.keys(tileEls).forEach(function(name) {
+      if (!Object.prototype.hasOwnProperty.call(tileData, name)) delete tileEls[name];
+    });
     paintTiles();
+    saveHomeCache();
     prewarmTiles();
-    loadWidgets();
+    loadWidgets(opts && opts.dedupeWidgets ? { dedupe: true } : null);
   }
 
   function loadTiles() {
-    if (!allTiles.length) { tilesState = 'loading'; paintTiles(); }
+    var hadCache = allTiles.length > 0;
+    if (!hadCache) { tilesState = 'loading'; paintTiles(); }
+    var asksPromise = unansweredAsks().catch(function() { return []; });
+    asksPromise.then(function(asks) {
+      var nextGrant = {};
+      (asks || []).forEach(function(a) { if (a && a.app) nextGrant[a.app] = true; });
+      var prevKeys = Object.keys(needsGrant).sort().join('\u0000');
+      var nextKeys = Object.keys(nextGrant).sort().join('\u0000');
+      needsGrant = nextGrant;
+      if (prevKeys !== nextKeys && allTiles.length) paintTiles();
+    });
     Promise.all([
       loadPrefs(),
-      fetch('/grubbery/tiles/tiles.json').then(function(r) { return r.json(); }),
-      unansweredAsks().catch(function() { return []; })
+      fetch('/grubbery/tiles/tiles.json').then(function(r) {
+        if (!r || r.ok === false) throw new Error('tiles');
+        return r.json();
+      })
     ])
       .then(function(res) {
-        needsGrant = {};
-        (res[2] || []).forEach(function(a) { needsGrant[a.app] = true; });
-        renderTiles(res[1]);
+        if (!Array.isArray(res[1])) throw new Error('tiles');
+        renderTiles(res[1], hadCache ? { dedupeWidgets: true } : null);
       })
       .catch(function() {
         tilesState = allTiles.length ? 'ready' : 'failed';
@@ -8305,6 +8555,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   wireTrinityBar();
   wireAskComposer();
   handleInitialHash();
+  hydrateFromHomeCache();
   loadTiles();
   loadHeaderMeta();
   loadHelperStatus();

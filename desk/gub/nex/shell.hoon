@@ -181,6 +181,7 @@
           [%fall %& [/cache %'asks.json'] [[/ %json] [%a ~]]]
           [%fall %& [/cache %'aliases.json'] [[/ %json] [%o ~]]]
           [%fall %& [/cache %'weirs.json'] [[/ %json] [%o ~]]]
+          [%fall %& [/cache %'docket-tiles.json'] [[/ %json] [%o ~]]]
           ::  permit/link.json: the USER's side of discovery, by bare name:
           ::  {<name>: {path: <where you point it>, share: [usergroups]}}.
           ::  `path` is a name you declare yourself, a claimant beside the
@@ -736,7 +737,8 @@
             ;<  ~  bind:(fiber:fiber:nexus ,~)  (build-links rail)
             ;<  ~  bind:(fiber:fiber:nexus ,~)  (build-asks rail)
             ;<  ~  bind:(fiber:fiber:nexus ,~)  (build-aliases rail)
-            (build-weirs rail)
+            ;<  ~  bind:(fiber:fiber:nexus ,~)  (build-weirs rail)
+            (put:io (nex-road:io rail [%& /cache %'docket-tiles.json']) [[/ %json] [%o ~]])
           ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[200 ~] `(as-octs:mimes:html 'ok')])
           (pure:m ~)
         ::  POST /permits/reload {app}: reboot an app after a grant, so the
@@ -1005,7 +1007,7 @@
         ::  tile store, served from the tiles data ball over the namespace
         ::  /grubbery/tiles/tiles.json → all tile data
         ?:  ?=([%'tiles.json' ~] suffix)
-          ;<  tiles=(list [tile (unit path) ?])  bind:m  read-all-tiles
+          ;<  tiles=(list [tile (unit path) ?])  bind:m  (read-all-tiles rail)
           ;<  hidden=tile-vis:tile-cat  bind:m  (read-hidden-tiles rail)
           ;<  picks=(map @ta @t)  bind:m  (read-tile-kinds rail)
           =/  =json  (tiles-to-json tiles hidden picks)
@@ -5016,14 +5018,78 @@
   ?:  ?=(%| -.got)  $(desks t.desks)
   $(desks t.desks, acc [(docket-tile dk p.got (~(has in susp) dk)) acc])
 ::
+::  +docket-tile-to-json / +docket-tile-from-json: compact cache codec for
+::  classic Clay docket tiles so GET /grubbery/tiles/tiles.json avoids 40+
+::  sequential /sys/scry round-trips on every Home / Trinity-bar load.
+++  docket-tile-to-json
+  |=  t=tile
+  ^-  json
+  %-  pairs:enjs:format
+  :~  name+s+name.t
+      title+s+title.t
+      info+s+info.t
+      color+s+color.t
+      image+s+image.t
+      href+s+href.t
+      kind+s+kind.t
+      suspended+b+suspended.t
+  ==
+::
+++  docket-tile-from-json
+  |=  jon=json
+  ^-  (unit tile)
+  ?.  ?=(%o -.jon)  ~
+  =/  nm=@t  (jstr jon 'name')
+  ?:  =('' nm)  ~
+  =/  sn=(unit @ta)  ((sand %ta) nm)
+  ?~  sn  ~
+  =/  susp=?  =([~ %b %.y] (~(get by p.jon) 'suspended'))
+  `[u.sn (jstr jon 'title') (jstr jon 'info') (jstr jon 'color') (jstr jon 'image') (jstr jon 'href') (jstr jon 'kind') %.n '' susp]
+::
+++  encode-docket-cache
+  |=  [now=@da tiles=(list tile)]
+  ^-  json
+  %-  pairs:enjs:format
+  :~  ['ts' s+(scot %da now)]
+      ['tiles' [%a (turn tiles docket-tile-to-json)]]
+  ==
+::
+++  parse-docket-cache
+  |=  [jon=json now=@da ttl=@dr]
+  ^-  (unit (list tile))
+  ?.  ?=(%o -.jon)  ~
+  =/  ts=(unit @da)  (slaw %da (jstr jon 'ts'))
+  ?~  ts  ~
+  ?.  ?&((lte u.ts now) (lth (sub now u.ts) ttl))  ~
+  =/  arr=(unit json)  (~(get by p.jon) 'tiles')
+  ?.  ?=([~ %a *] arr)  ~
+  `(murn p.u.arr docket-tile-from-json)
+::
+++  read-docket-tiles-cached
+  |=  rail=rail:tarball
+  =/  m  (fiber:fiber:nexus ,(list tile))
+  ^-  form:m
+  ;<  now=@da  bind:m  get-time:io
+  ;<  cv=(unit json)  bind:m
+    (peek-as:io (nex-road:io rail [%& /cache %'docket-tiles.json']) ,json)
+  =/  hit=(unit (list tile))
+    ?~  cv  ~
+    (parse-docket-cache u.cv now ~m2)
+  ?^  hit  (pure:m u.hit)
+  ;<  fresh=(list tile)  bind:m  read-docket-tiles
+  ;<  ~  bind:m
+    (put:io (nex-road:io rail [%& /cache %'docket-tiles.json']) [[/ %json] (encode-docket-cache now fresh)])
+  (pure:m fresh)
+::
 ++  read-all-tiles
+  |=  rail=rail:tarball
   =/  m  (fiber:fiber:nexus ,(list [tile root=(unit path) docket=?]))
   ^-  form:m
   ;<  local=(list tile)  bind:m  read-local-tiles
   =/  local-names=(set @ta)  (sy (turn local |=(t=tile name.t)))
   ;<  app-pairs=(list [tile path])  bind:m  read-app-tiles
-  ::  classic Landscape apps, read from their mounted desk.docket-0
-  ;<  docket-tiles=(list tile)  bind:m  read-docket-tiles
+  ::  classic Landscape apps, cached for ~m2 in /cache/docket-tiles.json
+  ;<  docket-tiles=(list tile)  bind:m  (read-docket-tiles-cached rail)
   ::  A root instance /apps/X whose code has moved into a desk - the same X
   ::  installed at /apps/shell/desks/<d>/desk/data/X - is dormant: it
   ::  keeps its tile.json but nothing behind it runs, and its address is
@@ -5309,7 +5375,7 @@
   ;<  our=@p  bind:m  get-our:io
   ;<  b=brand:branding  bind:m  (ship-brand rail)
   =/  brand-txt=@t  ?:(?=(%groundwire b) 'groundwire' 'grubbery')
-  ;<  raw-tiles=(list [tile (unit path) ?])  bind:m  read-all-tiles
+  ;<  raw-tiles=(list [tile (unit path) ?])  bind:m  (read-all-tiles rail)
   ;<  picks=(map @ta @t)  bind:m  (read-tile-kinds rail)
   ;<  asks-j=(unit json)  bind:m
     (peek-as:io (nex-road:io rail [%& /cache %'asks.json']) ,json)
