@@ -942,15 +942,15 @@ test('command bar renders matching apps, utilities, and Ask Jake directly under 
   assert.equal(cmdResults.style.display, '');
   assert.equal(cmdInput.getAttribute('aria-expanded'), 'true');
   const opts = cmdResults.querySelectorAll('[data-cmd-idx]');
-  assert.equal(opts.length, 5); // Calendar, Local Notes, Bad Link, Call someone (command), Ask Jake
+  assert.equal(opts.length, 5); // Calendar, Local Notes, Call someone (command), Bad Link (info-only), Ask Jake
   assert.equal(opts[0].dataset.tile, 'calendar');
   assert.equal(opts[0].classList.contains('is-active'), true);
   assert.equal(opts[1].dataset.tile, 'local-notes');
-  assert.equal(opts[2].dataset.tile, 'bad');
-  assert.equal(opts[2].tagName, 'div', 'unsafe href must not render as an anchor');
-  assert.equal(opts[2].getAttribute('aria-disabled'), 'true');
-  assert.equal(opts[3].dataset.cmdKind, 'command');
-  assert.match(opts[3].textContent, /Call someone/);
+  assert.equal(opts[2].dataset.cmdKind, 'command');
+  assert.match(opts[2].textContent, /Call someone/);
+  assert.equal(opts[3].dataset.tile, 'bad');
+  assert.equal(opts[3].tagName, 'div', 'unsafe href must not render as an anchor');
+  assert.equal(opts[3].getAttribute('aria-disabled'), 'true');
   assert.equal(opts[4].classList.contains('cmd-res-helper'), true);
   assert.match(opts[4].textContent, /Ask about .cal./);
   assert.ok(opts.every((o) => o.tabIndex === -1), 'all combobox options stay out of Tab order');
