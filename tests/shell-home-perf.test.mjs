@@ -666,6 +666,217 @@ test('Trinity bar seeds tiles (without stale prefs) from Home cache before live 
   assert.equal(el._state.tiles.length, 2, 'live tiles.json updates Trinity bar cleanly');
 });
 
+test('N1, N2, N3 & mutation-gap coverage: grant drift (p9/p15), HTTP 500 calendar clear, constructor/prototype tiles, togglePinTile delta, launcher failure, and widgetDateKey', async () => {
+  const now = Date.now();
+  const today = todayLocalKey(now);
+  const fooTile = { name: 'foo', title: 'Foo', kind: 'app', color: '#5b46c4', href: '/apps/foo', root: '/apps/foo', widget: '/apps/foo/widget.json' };
+  const barTile = { name: 'bar', title: 'Bar', kind: 'app', color: '#2b6cb0', href: '/apps/bar', root: '/apps/bar', widget: '/apps/bar/widget.json' };
+  const fooAsk = [{ app: '/apps/foo', poke: [{ road: '/sys/eyre/main.server-state', why: 'Serve UI' }], peek: [], make: [], groups: [], names: [] }];
+  const barAsk = [{ app: '/apps/bar', poke: [{ road: '/sys/eyre/main.server-state', why: 'Serve UI' }], peek: [], make: [], groups: [], names: [] }];
+
+  // 1. N1 forward drift (p15): snapshot had needsGrant: [] & foo widget cached, now foo & new bar are ungranted
+  let releaseAsksF;
+  const asksGateF = new Promise((r) => { releaseAsksF = r; });
+  const snapF = JSON.stringify({
+    v: 1,
+    ts: now,
+    date: today,
+    prefs: { pinned: ['foo', 'bar'] },
+    tiles: [fooTile],
+    needsGrant: [],
+    widgets: { foo: { stat: 'old-cached', badge: { text: '2', tone: 'accent' } } }
+  });
+  const hF = createHomeHarness({
+    storage: { 'grubbery-home-cache-v1': snapF },
+    onFetch: (url) => {
+      if (url === '/apps/grubbery/asks.json') return asksGateF;
+      if (url === '/apps/grubbery/approved.json') return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+      if (url === '/apps/grubbery/launcher.json') return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ pinned: ['foo', 'bar'] }) });
+      if (url === '/grubbery/tiles/tiles.json') return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([fooTile, barTile]) });
+      if (url === '/apps/foo/widget.json' || url === '/apps/bar/widget.json') {
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ stat: 'secret', badge: { text: '5', tone: 'accent' } }) });
+      }
+      return null;
+    }
+  });
+  await wait(20);
+  // Neither foo nor newly installed bar fetched their widget while asks were pending
+  assert.equal(hF.fetchCounts['/apps/foo/widget.json'] || 0, 0, 'foo root widget deferred while asks pending (N1)');
+  assert.equal(hF.fetchCounts['/apps/bar/widget.json'] || 0, 0, 'new bar root widget deferred while asks pending (N1)');
+  releaseAsksF({ ok: true, status: 200, json: () => Promise.resolve(fooAsk.concat(barAsk)) });
+  await wait(25);
+  assert.equal(hF.fetchCounts['/apps/foo/widget.json'] || 0, 0, 'newly ungranted foo never fetched');
+  assert.equal(hF.fetchCounts['/apps/bar/widget.json'] || 0, 0, 'new ungranted bar never fetched');
+  assert.equal(vm.runInContext(`widgetData['foo']`, hF.sandbox), undefined, 'asks handler prunes stale cached foo widget');
+  const savedF = JSON.parse(hF.storage.get('grubbery-home-cache-v1'));
+  assert.equal(savedF.widgets.foo, undefined, 'pruned foo widget removed from cache');
+
+  // 2. N1 backward drift (p9): snapshot had needsGrant: ['/apps/foo'], now foo is granted (asks slower than tiles.json)
+  let releaseAsksB;
+  const asksGateB = new Promise((r) => { releaseAsksB = r; });
+  const snapB = JSON.stringify({
+    v: 1,
+    ts: now,
+    date: today,
+    prefs: { pinned: ['foo'] },
+    tiles: [fooTile],
+    needsGrant: ['/apps/foo'],
+    widgets: {}
+  });
+  const hB = createHomeHarness({
+    storage: { 'grubbery-home-cache-v1': snapB },
+    onFetch: (url) => {
+      if (url === '/apps/grubbery/asks.json') return asksGateB;
+      if (url === '/apps/grubbery/approved.json') return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+      if (url === '/apps/grubbery/launcher.json') return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ pinned: ['foo'] }) });
+      if (url === '/grubbery/tiles/tiles.json') return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([fooTile]) });
+      if (url === '/apps/foo/widget.json') return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ stat: 'live', badge: { text: '5', tone: 'accent' } }) });
+      return null;
+    }
+  });
+  await wait(20);
+  assert.equal(hB.fetchCounts['/apps/foo/widget.json'] || 0, 0);
+  releaseAsksB({ ok: true, status: 200, json: () => Promise.resolve([]) });
+  await wait(25);
+  assert.equal(hB.fetchCounts['/apps/foo/widget.json'], 1, 'newly granted foo fetches widget as soon as asks land (N1)');
+  assert.equal(hB.byId.get('tiles').children[0].querySelector('.tile-chip').textContent, '5');
+
+  // 3. N2: Calendar HTTP 500 clears stale cached calendar card & removes from cache; network error clears dedupe
+  const calTile = { name: 'calendar', title: 'Calendar', kind: 'app', color: '#2b6cb0', href: '/apps/calendar' };
+  const snapCal = JSON.stringify({
+    v: 1,
+    ts: now,
+    date: today,
+    prefs: { pinned: ['calendar'] },
+    tiles: [calTile],
+    needsGrant: [],
+    widgets: { calendar: { highlight: { eyebrow: 'UP NEXT', title: 'Old Meeting', meta: '9:00 AM', href: '/apps/calendar' }, items: [] } }
+  });
+  const hCal500 = createHomeHarness({
+    storage: { 'grubbery-home-cache-v1': snapCal },
+    onFetch: (url) => {
+      if (url === '/apps/grubbery/launcher.json') return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ pinned: ['calendar'] }) });
+      if (url === '/grubbery/tiles/tiles.json') return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([calTile]) });
+      if (url === '/apps/grubbery/asks.json') return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
+      if (typeof url === 'string' && url.startsWith('/apps/calendar/window.json?')) {
+        return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) });
+      }
+      return null;
+    }
+  });
+  await wait(25);
+  assert.equal(hCal500.byId.get('bento-section').classList.contains('is-hidden'), true, 'HTTP 500 clears stale cached calendar card (N2)');
+  assert.equal(JSON.parse(hCal500.storage.get('grubbery-home-cache-v1')).widgets.calendar, undefined, 'HTTP 500 removes stale calendar from cache (N2)');
+
+  // 4. N3: Valid @tas desk tiles named constructor and prototype survive renderTiles & homeCacheUtil
+  const hNames = createHomeHarness();
+  await wait(15);
+  vm.runInContext(`
+    prefs = { pinned: ['constructor', 'prototype'] };
+    renderTiles([
+      { name: 'constructor', title: 'Constructor', kind: 'app', href: '/apps/constructor' },
+      { name: 'prototype', title: 'Prototype', kind: 'app', href: '/apps/prototype' }
+    ]);
+  `, hNames.sandbox);
+  assert.equal(hNames.byId.get('tiles').children.length, 2, 'constructor and prototype tiles render cleanly (N3)');
+  assert.equal(Object.getPrototypeOf(vm.runInContext('tileData', hNames.sandbox)), null);
+  assert.equal(Object.getPrototypeOf(vm.runInContext('widgetData', hNames.sandbox)), null);
+
+  // 5. M1 togglePinTile delta before launcher.json & launcher.json 500 clearing prefsFromCache
+  let releasePrefsT;
+  const prefsGateT = new Promise((r) => { releasePrefsT = r; });
+  const postedT = [];
+  const snapT = JSON.stringify({
+    v: 1,
+    ts: now,
+    date: today,
+    prefs: { pinned: ['a', 'b'] },
+    tiles: [
+      { name: 'a', title: 'A', kind: 'app', href: '/apps/a' },
+      { name: 'b', title: 'B', kind: 'app', href: '/apps/b' },
+      { name: 'c', title: 'C', kind: 'app', href: '/apps/c' }
+    ],
+    needsGrant: [],
+    widgets: {}
+  });
+  const hT = createHomeHarness({
+    storage: { 'grubbery-home-cache-v1': snapT },
+    onFetch: (url, init) => {
+      if (url === '/apps/grubbery/launcher.json') return prefsGateT;
+      if (url === '/grubbery/tiles/tiles.json') return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([{ name: 'a', title: 'A', href: '/apps/a' }, { name: 'b', title: 'B', href: '/apps/b' }, { name: 'c', title: 'C', href: '/apps/c' }]) });
+      if (url === '/apps/grubbery/asks.json') return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
+      if (url === '/grubbery/tiles/launcher' && init && init.method === 'POST') {
+        postedT.push(JSON.parse(init.body));
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true }) });
+      }
+      return null;
+    }
+  });
+  vm.runInContext(`togglePinTile('b');`, hT.sandbox);
+  assert.equal(postedT.length, 0, 'togglePinTile holds POST while prefsFromCache');
+  releasePrefsT({ ok: true, status: 200, json: () => Promise.resolve({ pinned: ['a', 'b', 'c'] }) });
+  await wait(25);
+  assert.deepEqual(postedT[0].pinned, ['a', 'c'], 'togglePinTile delta replays onto live server pins');
+
+  // launcher.json 500 clears prefsFromCache so subsequent pref saves still POST
+  const postedFail = [];
+  const hFail = createHomeHarness({
+    storage: { 'grubbery-home-cache-v1': snapT },
+    onFetch: (url, init) => {
+      if (url === '/apps/grubbery/launcher.json') return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) });
+      if (url === '/grubbery/tiles/tiles.json') return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([{ name: 'a', title: 'A', href: '/apps/a' }, { name: 'b', title: 'B', href: '/apps/b' }]) });
+      if (url === '/apps/grubbery/asks.json') return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
+      if (url === '/grubbery/tiles/launcher' && init && init.method === 'POST') {
+        postedFail.push(JSON.parse(init.body));
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true }) });
+      }
+      return null;
+    }
+  });
+  await wait(25);
+  assert.equal(vm.runInContext('prefsFromCache', hFail.sandbox), false, 'launcher.json 500 clears prefsFromCache');
+  vm.runInContext(`setPinTile('b', false);`, hFail.sandbox);
+  await wait(15);
+  assert.equal(postedFail.length, 1, 'later pref save works after launcher.json failure');
+
+  // 6. readSnapshot directly drops tampered ungranted widget even when encodeSnapshot did not filter it,
+  //    and cold-load widget fetch sets widgetDateKey so widget is persisted to localStorage
+  const rawTampered = JSON.stringify({
+    v: 1,
+    ts: now,
+    date: today,
+    prefs: {},
+    tiles: [fooTile],
+    needsGrant: ['/apps/foo'],
+    widgets: { foo: { stat: 'tampered-secret' } }
+  });
+  const readTampered = hNames.sandbox.homeCacheUtil.readSnapshot(rawTampered, now, today);
+  assert.equal(readTampered.widgets.foo, undefined, 'readSnapshot drops ungranted widget independently of encodeSnapshot');
+
+  const hColdW = createHomeHarness({
+    onFetch: (url) => {
+      if (url === '/apps/grubbery/launcher.json') return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ pinned: ['foo'] }) });
+      if (url === '/grubbery/tiles/tiles.json') return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([fooTile]) });
+      if (url === '/apps/grubbery/asks.json') return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) });
+      if (url === '/apps/foo/widget.json') return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ stat: 'fresh-cold', badge: { text: '4', tone: 'accent' } }) });
+      return null;
+    }
+  });
+  await wait(30);
+  const coldSaved = JSON.parse(hColdW.storage.get('grubbery-home-cache-v1'));
+  assert.equal(coldSaved.widgets.foo.stat, 'fresh-cold', 'cold-load widget sets widgetDateKey and persists to cache (L8)');
+
+  // 7. armFadeOnce ignores bubbled child animationend and removes listener cleanly on target animationend
+  const dummyEl = hNames.byId.get('pinned-empty');
+  vm.runInContext(`armFadeOnce(document.getElementById('pinned-empty'), 'home-fade-in', 0);`, hNames.sandbox);
+  assert.equal(dummyEl.classList.contains('home-fade-in'), true);
+  dummyEl.dispatch('animationend', { target: {} });
+  assert.equal(dummyEl.classList.contains('home-fade-in'), true, 'bubbled child animationend ignored');
+  dummyEl.dispatch('animationend', { target: dummyEl });
+  assert.equal(dummyEl.classList.contains('home-fade-in'), false, 'target animationend cleans up class');
+  assert.equal((dummyEl._listeners.animationend || []).length, 0, 'animationend listener removed after cleanup');
+});
+
 test('CSS defines smooth fade-in keyframes and disables tile/bento/loading animations under reduced motion', () => {
   assert.match(styleCss, /@keyframes homeFadeIn\b/);
   assert.match(styleCss, /\.tile\.tile-enter\s*\{[^}]*homeFadeIn/);
