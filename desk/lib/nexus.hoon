@@ -218,6 +218,31 @@
       pending=(map wire ws-row)
       open=(map @ud ws-row)
   ==
+::  Raw TCP client service (%mach vane, UIP-91). Grubbery ships its own
+::  copies of mach's address and close-reason shapes so the desk builds
+::  on a stock runtime; where the kernel lacks %mach, a connect fails
+::  with [%connect %refused] instead of the build failing. Faces match
+::  lull's ++mach so vases nest both ways on a mach-enabled runtime.
+::  Stored as a grub at /sys/mach/main.mach-state.
+::
++$  mach-addr
+  $%  [%if p=@if q=@ud]
+      [%is p=@is q=@ud]
+  ==
++$  mach-wye
+  $%  [%connect p=?(%invalid %taken %refused %timeout)]
+      [%peer p=?(%done %reset %dead)]
+      [%close p=?(%done %timeout)]
+      [%local p=?(%reborn %trimmed %dropped %overflowed)]
+  ==
++$  mach-row
+  [owner=rail:tarball key=path addr=mach-addr]
++$  mach-state
+  $:  %0
+      next=@ud
+      conns=(map path mach-row)
+      by-key=(map [rail:tarball path] path)
+  ==
 ::  Remote-scry service state: outstanding keens, keyed by the arvo
 ::  wire each was passed on. Lets a yawn cancel by duct (ames %yawn
 ::  matches the listener's duct, i.e. the original wire) exactly the

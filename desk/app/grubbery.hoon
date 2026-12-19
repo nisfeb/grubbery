@@ -759,6 +759,15 @@
       abet:(handle-ws-sign:hc t.t.wire event wid)
     [cards this]
     ::
+      [%mach *]
+    ::  [%mach gift:mach] on a mach-enabled runtime (UIP-91).
+    ::  Matched as a noun so grubbery builds on stock lull too.
+    =/  raw=*  sign
+    ?.  ?=([%mach *] raw)  [~ this]
+    =^  cards  state
+      abet:(handle-mach-sign:hc +.raw)
+    [cards this]
+    ::
       [%keen @ @ *]
     ::  The kernel answers a %keen with an %ames %sage gift, delivered
     ::  verbatim. sage = [spar dat=$@(~ (cask))]: the page bound at
@@ -9385,6 +9394,21 @@
       `(enqu-take here ~ ~ %pack wir ~)
     ~
   ::
+      %mach
+    ?:  =([/ %mach-connect] p.sage)
+      =.  this  (handle-mach-connect here !<([key=path addr=mach-addr:nexus] q.sage))
+      `(enqu-take here ~ ~ %pack wir ~)
+    ?:  =([/ %mach-send] p.sage)
+      =.  this  (handle-mach-send here !<([key=path data=octs] q.sage))
+      `(enqu-take here ~ ~ %pack wir ~)
+    ?:  =([/ %mach-close] p.sage)
+      =.  this  (handle-mach-close here !<(path q.sage))
+      `(enqu-take here ~ ~ %pack wir ~)
+    ?:  =([/ %mach-close-all] p.sage)
+      =.  this  (handle-mach-close-all here)
+      `(enqu-take here ~ ~ %pack wir ~)
+    ~
+  ::
   ==
 ::  /sys/behn/ timer service
 ::
@@ -10239,6 +10263,138 @@
   =.  open.st  (~(del by open.st) wid)
   =.  this  (save-ws st)
   (ws-tell owner.u.row [/ %ws-closed] wid)
+::  /sys/mach/main.mach-state: raw TCP client service (%mach vane, UIP-91).
+::
+::  The fiber-facing contract, all at /sys/mach/main.mach-state:
+::    [/ %mach-connect] [key addr]  open connection under key (replaces existing)
+::    [/ %mach-send] [key data]     send raw bytes on key
+::    [/ %mach-close] key           close key
+::    [/ %mach-close-all] ~         close all connections owned by sender
+::  Pokes sent back to owner:
+::    [/ %mach-connected] key
+::    [/ %mach-received]  [key data]
+::    [/ %mach-closed]    [key wye]
+::
+::  Cards to %m are built through !<(card !>(...)) inside mule so grubbery
+::  builds cleanly on stock lull; on runtimes without %mach, connects reply
+::  with [/ %mach-closed] [key [%connect %refused]].
+::
+++  mach-rail  ^-  rail:tarball  [/sys/mach %'main.mach-state']
+++  mach-st
+  ^-  mach-state:nexus
+  =/  old=(unit sang:tarball)  (peek-grub-now mach-rail)
+  ?~  old  *mach-state:nexus
+  (fall (mole |.(!<(mach-state:nexus (need-vase:tarball u.old)))) *mach-state:nexus)
+++  save-mach  |=(st=mach-state:nexus (save-file mach-rail [[/ %mach-state] st]))
+++  mach-tell
+  |=  [owner=rail:tarball =blot:tarball =noun]
+  ^+  this
+  =/  rel=from:fiber:nexus  (relativize-from:nexus owner mach-rail)
+  (enqu-take owner ~ ~ %poke rel [blot noun])
+::
+++  handle-mach-connect
+  |=  [sender=rail:tarball key=path addr=mach-addr:nexus]
+  ^+  this
+  =/  st=mach-state:nexus  mach-st
+  =/  new-name=path  /m/(scot %ud next.st)
+  =/  try=(each card tang)
+    %-  mule
+    |.  !<(card !>([%pass [%mach new-name] %arvo %m %connect new-name addr]))
+  ?:  ?=(%| -.try)
+    (mach-tell sender [/ %mach-closed] [key [%connect %refused]])
+  ::  same-key replace: close the previous connection owned by sender under key
+  =/  old=(unit path)  (~(get by by-key.st) [sender key])
+  =?  this  ?=(^ old)
+    =/  cl=(each card tang)
+      (mule |.(!<(card !>([%pass [%mach u.old] %arvo %m %close u.old]))))
+    ?.  ?=(%& -.cl)  this
+    (emit-card p.cl)
+  =?  conns.st  ?=(^ old)   (~(del by conns.st) u.old)
+  =?  by-key.st  ?=(^ old)  (~(del by by-key.st) [sender key])
+  =.  conns.st   (~(put by conns.st) new-name [sender key addr])
+  =.  by-key.st  (~(put by by-key.st) [sender key] new-name)
+  =.  next.st    +(next.st)
+  =.  this  (save-mach st)
+  (emit-card p.try)
+::
+++  handle-mach-send
+  |=  [sender=rail:tarball key=path data=octs]
+  ^+  this
+  ?:  =(0 p.data)  this
+  =/  st=mach-state:nexus  mach-st
+  =/  name=(unit path)  (~(get by by-key.st) [sender key])
+  ?~  name  this
+  =/  try=(each card tang)
+    (mule |.(!<(card !>([%pass [%mach u.name] %arvo %m %send u.name data]))))
+  ?.  ?=(%& -.try)  this
+  (emit-card p.try)
+::
+++  handle-mach-close
+  |=  [sender=rail:tarball key=path]
+  ^+  this
+  =/  st=mach-state:nexus  mach-st
+  =/  name=(unit path)  (~(get by by-key.st) [sender key])
+  ?~  name  this
+  =/  try=(each card tang)
+    (mule |.(!<(card !>([%pass [%mach u.name] %arvo %m %close u.name]))))
+  ?:  ?=(%& -.try)
+    (emit-card p.try)
+  =.  conns.st   (~(del by conns.st) u.name)
+  =.  by-key.st  (~(del by by-key.st) [sender key])
+  =.  this  (save-mach st)
+  (mach-tell sender [/ %mach-closed] [key [%close %done]])
+::
+++  handle-mach-close-all
+  |=  sender=rail:tarball
+  ^+  this
+  =/  st=mach-state:nexus  mach-st
+  =/  mine=(list [name=path r=mach-row:nexus])
+    %+  skim  ~(tap by conns.st)
+    |=([name=path r=mach-row:nexus] =(sender owner.r))
+  ?:  =(~ mine)  this
+  |-
+  ?~  mine  (save-mach st)
+  =.  conns.st   (~(del by conns.st) name.i.mine)
+  =.  by-key.st  (~(del by by-key.st) [sender key.r.i.mine])
+  =/  try=(each card tang)
+    (mule |.(!<(card !>([%pass [%mach name.i.mine] %arvo %m %close name.i.mine]))))
+  =?  this  ?=(%& -.try)  (emit-card p.try)
+  $(mine t.mine)
+::
+++  handle-mach-sign
+  |=  raw=*
+  ^+  this
+  ?+    raw  this
+      [%connected *]
+    =/  name=(unit path)  (mole |.(;;(path +.raw)))
+    ?~  name  this
+    =/  st=mach-state:nexus  mach-st
+    =/  row=(unit mach-row:nexus)  (~(get by conns.st) u.name)
+    ?~  row  this
+    (mach-tell owner.u.row [/ %mach-connected] key.u.row)
+  ::
+      [%received * *]
+    =/  parsed=(unit [name=path data=octs])
+      (mole |.(;;([path octs] +.raw)))
+    ?~  parsed  this
+    =/  st=mach-state:nexus  mach-st
+    =/  row=(unit mach-row:nexus)  (~(get by conns.st) name.u.parsed)
+    ?~  row  this
+    (mach-tell owner.u.row [/ %mach-received] [key.u.row data.u.parsed])
+  ::
+      [%closed * *]
+    =/  parsed=(unit [name=path why=mach-wye:nexus])
+      (mole |.(;;([path mach-wye:nexus] +.raw)))
+    ?~  parsed  this
+    =/  st=mach-state:nexus  mach-st
+    =/  row=(unit mach-row:nexus)  (~(get by conns.st) name.u.parsed)
+    ?~  row  this
+    =.  conns.st  (~(del by conns.st) name.u.parsed)
+    =?  by-key.st  =(`name.u.parsed (~(get by by-key.st) [owner.u.row key.u.row]))
+      (~(del by by-key.st) [owner.u.row key.u.row])
+    =.  this  (save-mach st)
+    (mach-tell owner.u.row [/ %mach-closed] [key.u.row why.u.parsed])
+  ==
 ::  /sys/scry/ typed scry service
 ::
 ::

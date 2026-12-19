@@ -1890,6 +1890,39 @@
     =/  bytes=octs  u.message.msg
     [%done `q.bytes]
   ==
+::  Raw TCP client, at /sys/mach/main.mach-state (mach vane, UIP-91; a
+::  weir must allow the poke). Non-blocking: a fiber opens connections
+::  under keys it chooses (path) and receives pokes on its own rail:
+::    [/ %mach-connected] key=path
+::    [/ %mach-received]  [key=path data=octs]
+::    [/ %mach-closed]    [key=path wye=mach-wye:nexus]
+::  A second connect on the same key closes the previous connection first.
+::  On a runtime without %mach, +mach-connect still succeeds and the
+::  kernel immediately pokes back [/ %mach-closed] [key [%connect %refused]].
+::
+++  mach-connect
+  |=  [key=path addr=mach-addr:nexus]
+  =/  m  (fiber ,~)
+  ^-  form:m
+  (poke &+&+[/sys/mach %'main.mach-state'] [[/ %mach-connect] [key addr]])
+::
+++  mach-send
+  |=  [key=path data=octs]
+  =/  m  (fiber ,~)
+  ^-  form:m
+  ?:  =(0 p.data)  (pure:m ~)
+  (poke &+&+[/sys/mach %'main.mach-state'] [[/ %mach-send] [key data]])
+::
+++  mach-close
+  |=  key=path
+  =/  m  (fiber ,~)
+  ^-  form:m
+  (poke &+&+[/sys/mach %'main.mach-state'] [[/ %mach-close] key])
+::
+++  mach-close-all
+  =/  m  (fiber ,~)
+  ^-  form:m
+  (poke &+&+[/sys/mach %'main.mach-state'] [[/ %mach-close-all] ~])
 ::
 ++  extract-body
   |=  =client-response:iris

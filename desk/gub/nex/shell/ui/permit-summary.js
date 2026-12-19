@@ -125,7 +125,7 @@
     var segs = s.split('/').filter(Boolean);
     if (s === '/sys' || s.indexOf('/sys/') === 0) {
       if (segs.length === 1) return 'severe';
-      return /^\/sys\/(eyre|iris|ames|scry)(\/|$)/.test(s) ? 'severe' : 'caution';
+      return /^\/sys\/(eyre|iris|ames|scry|mach)(\/|$)/.test(s) ? 'severe' : 'caution';
     }
     return segs.length <= 1 ? 'broad' : '';
   }
@@ -261,6 +261,8 @@
             return 'Send push notifications to your devices';
           case 'lick':
             return 'Communicate with local host processes (IPC)';
+          case 'mach':
+            return 'Open outbound raw TCP connections';
           case 'jael':
             return 'Read ship networking and key state';
           case 'kelvin':
