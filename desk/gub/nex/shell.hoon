@@ -662,7 +662,7 @@
         ::  and configured assistant name (never includes keys)
         ?:  &(=('GET' method.request.req) ?=([%helper %status ~] suffix))
           (serve-helper-status rail eyre-id)
-        ::  POST /apps/grubbery/helper/ask {prompt, history?} → ask Ask Jake
+        ::  POST /apps/grubbery/helper/ask {prompt, history?} → ask shell AI assistant
         ::  with live ship context (non-streaming JSON compatibility route)
         ?:  &(=('POST' method.request.req) ?=([%helper %ask ~] suffix))
           (serve-helper-ask rail eyre-id req)
@@ -5111,7 +5111,7 @@
         ::  not told otherwise opens showing what is waiting.
         ['bento-collapsed' b+|]
         ::  assistant-name: configurable name for the built-in AI assistant
-        ['assistant-name' s+'Jake']
+        ['assistant-name' s+'Assistant']
     ==
   =/  merged=(map @t json)  (~(uni by dflt) have)
   =.  merged
@@ -5187,7 +5187,7 @@
     (peek-as:io (nex-road:io rail [%& / %'tile-kinds.json']) ,json)
   ?~  kv  (pure:m ~)
   (pure:m (tile-picks:tile-cat u.kv))
-::  === Ask Jake (Armillary-backed shell AI assistant) ===
+::  === Shell AI Assistant (Armillary-backed) ===
 ::
 ::  +read-assistant-name: configured assistant name from launcher.json
 ::

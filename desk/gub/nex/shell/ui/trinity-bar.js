@@ -1,27 +1,28 @@
-/* Grubbery Trinity Top Bar: shared reusable web component.
+/* Grubbery Shared Top Bar: reusable web component.
  *
  * Served at /apps/grubbery/trinity-bar.js (and /grubbery/tiles/trinity-bar.js).
  * Companion stylesheet (optional): /apps/grubbery/trinity-bar.css.
  *
- * Implements the Google Suite-inspired three-part upper-right "Trinity" pattern:
- *   1. AI ("Ask Jake") trigger: opens Ask Jake AI assistant (Armillary-backed)
- *   2. 3x3 App Matrix launcher: searchable 3-column grid of installed apps and utilities
- *   3. Profile / Account: ship @p, edit profile, keys & permissions, settings,
+ * Implements the persistent upper-right ship controls:
+ *   1. 3x3 App Drawer: searchable 3-column grid of installed apps and utilities
+ *      with one-click Home pinning and hidden app management
+ *   2. Profile / Account: ship @p, edit profile, keys & permissions, settings,
  *      billing & subscriptions, inbox, and light/dark theme toggle
  *
  * CONTRACT
  *   Custom elements:
- *     <grubbery-topbar>   Full navigation bar (left brand, center slot, right Trinity)
- *     <grubbery-trinity>  Compact upper-right Trinity cluster only (same as mode="controls")
+ *     <grubbery-topbar>   Full navigation bar (left brand, center slot, right controls)
+ *     <grubbery-trinity>  Compact upper-right control cluster only (same as mode="controls")
  *
  *   Attributes:
  *     app                App title shown beside the home brand mark (e.g. "Lattice", "Calendar")
  *     app-icon           Optional icon URL for the current app
  *     home-href          Home launcher URL (default "/apps/grubbery")
- *     active-href        Current app href for highlighting in the 3x3 App Matrix
- *     mode               "bar" (default) or "controls" (right-side Trinity controls only)
+ *     active-href        Current app href for highlighting in the 3x3 App Drawer
+ *     mode               "bar" (default) or "controls" (right-side controls only)
  *     sticky             Boolean; sticks the bar to top of viewport
  *     theme              Optional "light" or "dark" override
+ *     allow-manage       Boolean; show tile manage button in 3x3 App Drawer (for Home shell)
  *     no-document-theme  Boolean; do not write data-theme on host documentElement
  *     no-host-theme      Boolean; do not auto-adopt host CSS theme variables (--bg, --text, --accent, --font)
  *     no-auto-fetch      Boolean; skip automatic same-origin fetches (useful for tests/injection)
@@ -29,10 +30,13 @@
  *   Slots (in mode="bar"):
  *     left           Replaces the default left brand/identity block
  *     center         Center area (command bar, search, date nav, breadcrumbs)
- *     right-before   Optional compact controls placed immediately before the Trinity cluster
+ *     right-before   Optional compact controls placed immediately before the control cluster
  *
  *   Events (bubbles + composed):
  *     trinity-ai-open      cancelable; detail: { prompt, openTopup, status }
+ *     trinity-pin-toggle   cancelable; detail: { name, pinned, pinnedList, tile }
+ *     trinity-unhide       cancelable; detail: { name, tile }
+ *     trinity-tile-manage  cancelable; detail: { tile, anchor }
  *     trinity-settings     cancelable; detail: {}
  *     trinity-profile      cancelable; detail: { ship, profile }
  *     trinity-inbox        cancelable; detail: { unread, asks }
@@ -41,7 +45,7 @@
  *     trinity-panel-change detail: { panel } ('matrix' | 'profile' | 'ai' | null)
  *
  *   Methods:
- *     openPanel(name), closePanels(), openAskJake(prompt, opts),
+ *     openPanel(name), closePanels(), openAssistant(prompt, opts), openAskJake(prompt, opts),
  *     toggleTheme(), setTheme(theme, persist), refresh(), setData(patch)
  */
 (function(root, factory) {
@@ -240,9 +244,14 @@
       .replace(/[\u0000-\u001f[\]()``{}]/g, '')
       .replace(/\s+/g, ' ')
       .trim();
-    if (!s) return 'Jake';
+    if (!s) return 'Assistant';
     var chars = Array.from(s);
-    return chars.length > 32 ? chars.slice(0, 32).join('').trim() || 'Jake' : s;
+    return chars.length > 32 ? chars.slice(0, 32).join('').trim() || 'Assistant' : s;
+  }
+
+  function assistantTitle(name) {
+    var n = cleanAssistantName(name);
+    return n.toLowerCase() === 'assistant' ? 'Ask AI' : ('Ask ' + n);
   }
 
   function parseSseFrames(buffer, chunk) {
@@ -439,20 +448,27 @@
     var order = (prefs && prefs.order) || [];
     var apps = [];
     var utilities = [];
+    var hidden = [];
     for (var i = 0; i < list.length; i++) {
       var t = list[i];
       if (!t || typeof t !== 'object') continue;
-      if (t.hidden && !q) continue;
+      var matches = true;
       if (q) {
         var hay = ((t.title || '') + ' ' + (t.info || '') + ' ' + (t.name || '') + ' ' + (t.href || '')).toLowerCase();
-        if (hay.indexOf(q) < 0) continue;
+        matches = hay.indexOf(q) >= 0;
       }
+      if (t.hidden) {
+        if (matches) hidden.push(t);
+        if (!q) continue;
+      }
+      if (!matches) continue;
       if (isUtilityTile(t)) utilities.push(t);
       else apps.push(t);
     }
     return {
       apps: orderTiles(apps, pinned, order),
-      utilities: orderTiles(utilities, pinned, order)
+      utilities: orderTiles(utilities, pinned, order),
+      hidden: orderTiles(hidden, pinned, order)
     };
   }
 
@@ -510,16 +526,16 @@
     return best;
   }
 
-  // Resolve the prominent first-class daily actions on the Home surface:
-  // 1. Ask Jake (AI Chat)
+  // Resolve quick actions (kept as helper for callers):
+  // 1. AI assistant
   // 2. Groundwire / Chat
   // 3. Quick Call (Dialer)
   function resolveDailyActions(tiles, helperStatus, prefs) {
     var hs = helperStatus || {};
     var fromPrefs = prefs && typeof prefs['assistant-name'] === 'string' && prefs['assistant-name'].trim();
     var fromStatus = typeof hs.assistant_name === 'string' && hs.assistant_name.trim();
-    var aName = cleanAssistantName(fromPrefs || fromStatus || 'Jake');
-    var aTitle = 'Ask ' + aName;
+    var aName = cleanAssistantName(fromPrefs || fromStatus || 'Assistant');
+    var aTitle = assistantTitle(aName);
     var aiBadge = '';
     var aiTone = 'accent';
     var aiSub = 'Ask about your ship, friends, or apps';
@@ -553,7 +569,7 @@
 
     return {
       ai: {
-        id: 'ask-jake',
+        id: 'ask-ai',
         label: aTitle,
         subtitle: aiSub,
         badge: aiBadge,
@@ -910,6 +926,10 @@
   var ICO_PLUS = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
   var ICO_SEARCH = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
   var ICO_COPY = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+  var ICO_PIN = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+  var ICO_PIN_FILLED = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+  var ICO_MORE = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>';
+  var ICO_EYE_OFF = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
 
   var SHADOW_CSS = [
     ':host {',
@@ -1051,7 +1071,7 @@
     '.gtb-app-name { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
     '.gtb-ship-sub { font-family: var(--_mono); font-size: 11px; color: var(--_text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
 
-    /* Trinity cluster: persistent 3-part upper-right controls */
+    /* Persistent upper-right controls (App Drawer + Profile) */
     '.gtb-trinity { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; }',
     '.gtb-btn {',
     '  position: relative; appearance: none; border: 1px solid var(--_border);',
@@ -1065,15 +1085,6 @@
     '.gtb-btn:hover { background: var(--_surface-hover); color: var(--_text); border-color: var(--_border-strong); }',
     '.gtb-btn:focus-visible { outline: 2px solid var(--_accent); outline-offset: 2px; }',
     '.gtb-btn[aria-expanded="true"] { background: var(--_accent-soft); color: var(--_accent); border-color: var(--_accent-border); }',
-    '.gtb-ai-btn {',
-    '  background: var(--_accent-soft); color: var(--_accent); border-color: var(--_accent-border);',
-    '  padding: 0 13px 0 11px;',
-    '}',
-    '.gtb-ai-btn:hover { background: var(--_accent); color: var(--_on-accent); border-color: var(--_accent); }',
-    '.gtb-ai-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--_green); flex-shrink: 0; }',
-    '.gtb-ai-btn.is-amber .gtb-ai-dot { background: var(--_amber); }',
-    '.gtb-ai-btn.is-muted .gtb-ai-dot { background: var(--_text-muted); opacity: 0.6; }',
-    '.gtb-ai-btn:hover .gtb-ai-dot { background: currentColor; }',
     '.gtb-matrix-btn { width: 36px; padding: 0; border-radius: 10px; }',
     '.gtb-profile-btn {',
     '  width: 36px; height: 36px; padding: 0; border-radius: 50%; overflow: visible;',
@@ -1098,7 +1109,6 @@
     ':host(:not([mode="controls"])) .gtb-trinity { gap: 4px; }',
     ':host(:not([mode="controls"])) .gtb-btn { height: 28px; font-size: 12px; gap: 5px; }',
     ':host(:not([mode="controls"])) .gtb-btn svg { width: 14px; height: 14px; }',
-    ':host(:not([mode="controls"])) .gtb-ai-btn { padding: 0 10px 0 8px; }',
     ':host(:not([mode="controls"])) .gtb-matrix-btn {',
     '  width: 28px; height: 28px; border-radius: 7px;',
     '  background: transparent; border-color: transparent;',
@@ -1145,15 +1155,34 @@
     '  color: var(--_text-muted); margin: 0 0 7px 2px; display: flex; align-items: center; justify-content: space-between;',
     '}',
     '.gtb-m-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }',
+    '.gtb-m-item { position: relative; min-width: 0; }',
     '.gtb-m-cell {',
     '  position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px;',
-    '  padding: 10px 6px 8px; border-radius: 12px; text-decoration: none; color: var(--_text);',
+    '  padding: 12px 6px 8px; border-radius: 12px; text-decoration: none; color: var(--_text);',
     '  border: 1px solid transparent; transition: background 0.1s ease, border-color 0.1s ease;',
-    '  min-width: 0; text-align: center;',
+    '  min-width: 0; width: 100%; text-align: center;',
     '}',
-    '.gtb-m-cell:hover { background: var(--_surface-hover); border-color: var(--_border); }',
+    '.gtb-m-item:hover .gtb-m-cell, .gtb-m-cell:hover { background: var(--_surface-hover); border-color: var(--_border); }',
     '.gtb-m-cell.is-active { background: var(--_accent-soft); border-color: var(--_accent-border); }',
     '.gtb-m-cell.is-disabled { opacity: 0.55; cursor: default; }',
+    '.gtb-m-pin, .gtb-m-more {',
+    '  position: absolute; top: 4px; z-index: 2;',
+    '  width: 24px; height: 24px; border-radius: 7px;',
+    '  border: 1px solid transparent; background: var(--_surface); color: var(--_text-muted);',
+    '  display: inline-flex; align-items: center; justify-content: center;',
+    '  cursor: pointer; padding: 0; opacity: 0;',
+    '  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease, border-color 0.12s ease;',
+    '}',
+    '.gtb-m-pin { left: 4px; }',
+    '.gtb-m-more { right: 4px; }',
+    '.gtb-m-item:hover .gtb-m-pin, .gtb-m-item:focus-within .gtb-m-pin,',
+    '.gtb-m-item:hover .gtb-m-more, .gtb-m-item:focus-within .gtb-m-more { opacity: 1; border-color: var(--_border); }',
+    '.gtb-m-pin.is-pinned {',
+    '  opacity: 1; background: var(--_accent-soft); color: var(--_accent); border-color: var(--_accent-border);',
+    '}',
+    '.gtb-m-pin:hover, .gtb-m-more:hover { background: var(--_surface-muted); color: var(--_text); border-color: var(--_border-strong); }',
+    '.gtb-m-pin.is-pinned:hover { background: var(--_accent); color: var(--_on-accent); border-color: var(--_accent); }',
+    '.gtb-m-pin:focus-visible, .gtb-m-more:focus-visible { opacity: 1; outline: 2px solid var(--_accent); outline-offset: 1px; }',
     '.gtb-m-ico {',
     '  position: relative; width: 42px; height: 42px; border-radius: 11px; overflow: hidden;',
     '  display: inline-flex; align-items: center; justify-content: center;',
@@ -1163,26 +1192,43 @@
     '.gtb-m-ico.light-bg { color: #14161c; }',
     '.gtb-m-ico img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }',
     '.gtb-m-warn {',
-    '  position: absolute; top: 6px; right: 8px; width: 8px; height: 8px;',
+    '  position: absolute; top: 9px; right: 22px; width: 8px; height: 8px;',
     '  border-radius: 50%; background: var(--_amber); border: 1.5px solid var(--_surface);',
+    '  pointer-events: none;',
     '}',
     '.gtb-m-label {',
     '  font-size: 11.5px; font-weight: 550; line-height: 1.25; color: var(--_text);',
     '  width: 100%; overflow: hidden; text-overflow: ellipsis;',
     '  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;',
     '}',
+    '.gtb-m-hidden-list { display: flex; flex-direction: column; gap: 6px; }',
+    '.gtb-m-hidden-row {',
+    '  display: flex; align-items: center; gap: 10px; padding: 7px 9px;',
+    '  border-radius: 10px; border: 1px solid var(--_border); background: var(--_surface-hover);',
+    '}',
+    '.gtb-m-hidden-row .gtb-m-ico { width: 32px; height: 32px; border-radius: 8px; font-size: 13px; }',
+    '.gtb-m-hidden-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }',
+    '.gtb-m-hidden-title { font-size: 12.5px; font-weight: 600; color: var(--_text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+    '.gtb-m-hidden-sub { font-size: 11px; color: var(--_text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+    '.gtb-m-unhide {',
+    '  appearance: none; border: 1px solid var(--_border-strong); background: var(--_surface);',
+    '  color: var(--_text); border-radius: 8px; padding: 4px 10px; min-height: 28px;',
+    '  font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; flex-shrink: 0;',
+    '}',
+    '.gtb-m-unhide:hover { background: var(--_accent-soft); color: var(--_accent); border-color: var(--_accent-border); }',
     '.gtb-m-empty { padding: 20px 8px; text-align: center; font-size: 12.5px; color: var(--_text-muted); }',
     '.gtb-m-foot {',
-    '  display: flex; align-items: center; justify-content: space-between; gap: 6px;',
+    '  display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;',
     '  padding: 9px 10px; border-top: 1px solid var(--_border); background: var(--_surface-hover);',
     '}',
     '.gtb-m-foot-btn {',
     '  appearance: none; border: 1px solid var(--_border); background: var(--_surface);',
     '  color: var(--_text-secondary); text-decoration: none; border-radius: 8px;',
-    '  min-height: 32px; padding: 5px 10px; font: inherit; font-size: 11.5px; font-weight: 600;',
+    '  min-height: 32px; padding: 5px 9px; font: inherit; font-size: 11.5px; font-weight: 600;',
     '  display: inline-flex; align-items: center; gap: 5px; cursor: pointer;',
     '}',
     '.gtb-m-foot-btn:hover { background: var(--_surface-muted); color: var(--_text); border-color: var(--_border-strong); }',
+    '.gtb-m-foot-btn.active { background: var(--_accent-soft); color: var(--_accent); border-color: var(--_accent-border); }',
 
     /* Profile / Account Popover */
     '#gtb-profile-pop { width: min(320px, calc(100vw - 20px)); }',
@@ -1378,6 +1424,8 @@
     '  :host(:not([mode="controls"])) .gtb-profile-btn { width: 30px; height: 30px; min-height: 30px; }',
     '  :host(:not([mode="controls"])) .gtb-btn::after { content: ""; position: absolute; inset: -3px; }',
     '  :host(:not([mode="controls"])) .gtb-brand::after { content: ""; position: absolute; inset: -4px; }',
+    '  .gtb-m-pin, .gtb-m-more { opacity: 0.78; width: 26px; height: 26px; border-color: var(--_border); }',
+    '  .gtb-m-pin.is-pinned { opacity: 1; }',
     '  .gtb-p-chip, .gtb-m-foot-btn, .gtb-theme-opt { min-height: 36px; }',
     '}',
     '@media (max-width: 640px) {',
@@ -1390,19 +1438,11 @@
     '  .gtb-brand-ico { width: 20px; height: 20px; border-radius: 5px; }',
     '  .gtb-app-name { font-size: 13px; }',
     '  .gtb-ship-sub { display: none; }',
-    '  .gtb-ai-label { display: none; }',
-    '  .gtb-ai-btn { width: 36px; padding: 0; }',
-    '  .gtb-ai-dot { position: absolute; top: 5px; right: 5px; }',
     '  :host(:not([mode="controls"])) .gtb-trinity { gap: 6px; }',
-    '  :host(:not([mode="controls"])) .gtb-ai-btn { width: 32px; height: 32px; padding: 0; }',
-    '  :host(:not([mode="controls"])) .gtb-ai-dot { top: 4px; right: 4px; width: 5px; height: 5px; }',
     '  :host(:not([mode="controls"])) .gtb-matrix-btn { width: 32px; height: 32px; }',
     '  :host(:not([mode="controls"])) .gtb-profile-btn { width: 30px; height: 30px; }',
     '  :host(:not([mode="controls"])) .gtb-btn::after { content: ""; position: absolute; inset: -3px; }',
     '  :host(:not([mode="controls"])) .gtb-brand::after { content: ""; position: absolute; inset: -4px; }',
-    '}',
-    '@media (pointer: coarse) and (max-width: 640px) {',
-    '  :host([mode="controls"]) .gtb-ai-btn { width: 40px; height: 40px; }',
     '}'
   ].join('\n');
 
@@ -1426,11 +1466,6 @@
         '<div class="gtb-right" part="right">' +
           '<slot name="right-before"></slot>' +
           '<div class="gtb-trinity" part="trinity" role="group" aria-label="Ship navigation">' +
-            '<button id="gtb-ai-btn" class="gtb-btn gtb-ai-btn" type="button" part="ai-button" data-trinity="ai" aria-label="Ask Jake" aria-haspopup="dialog" aria-controls="gtb-ai-panel" aria-expanded="false" title="Ask Jake (AI Assistant)">' +
-              ICO_SPARKLE +
-              '<span class="gtb-ai-label">Ask Jake</span>' +
-              '<span id="gtb-ai-dot" class="gtb-ai-dot" aria-hidden="true"></span>' +
-            '</button>' +
             '<button id="gtb-matrix-btn" class="gtb-btn gtb-matrix-btn" type="button" part="matrix-button" data-trinity="matrix" aria-label="Apps and utilities" aria-haspopup="dialog" aria-controls="gtb-matrix-pop" aria-expanded="false" title="Apps and utilities">' +
               ICO_MATRIX +
             '</button>' +
@@ -1453,6 +1488,7 @@
         '<div id="gtb-matrix-body" class="gtb-m-body"></div>' +
         '<div class="gtb-m-foot">' +
           '<a id="gtb-m-home" class="gtb-m-foot-btn" href="/apps/grubbery">' + ICO_HOME + '<span>Home</span></a>' +
+          '<button id="gtb-m-hidden" class="gtb-m-foot-btn" type="button" aria-pressed="false" style="display:none">' + ICO_EYE_OFF + '<span id="gtb-m-hidden-lbl">Hidden</span></button>' +
           '<a id="gtb-m-inbox" class="gtb-m-foot-btn" href="/grubbery/inbox">' + ICO_BELL + '<span>Inbox</span><span id="gtb-m-inbox-cnt" class="gtb-pill accent" style="display:none"></span></a>' +
           '<a id="gtb-m-install" class="gtb-m-foot-btn" href="/apps/grubbery#install">' + ICO_PLUS + '<span>Install</span></a>' +
         '</div>' +
@@ -1508,13 +1544,13 @@
         '</div>' +
       '</div>' +
 
-      /* Standalone Ask Jake Modal */
+      /* Standalone AI Modal (used for Billing quick top-up or programmatic openAssistant) */
       '<div id="gtb-ai-back" class="gtb-modal-back">' +
         '<div id="gtb-ai-panel" class="gtb-ai-panel" role="dialog" aria-modal="true" aria-labelledby="gtb-ai-title" tabindex="-1">' +
           '<div class="gtb-ai-head">' +
             '<div class="gtb-ai-head-l">' +
               '<span class="gtb-ai-mark">' + ICO_SPARKLE + '</span>' +
-              '<span id="gtb-ai-title" class="gtb-ai-title">Ask Jake</span>' +
+              '<span id="gtb-ai-title" class="gtb-ai-title">Ask AI</span>' +
             '</div>' +
             '<div class="gtb-ai-head-r">' +
               '<a id="gtb-ai-full" class="gtb-hdr-btn" href="/apps/grubbery/ask" target="_blank" rel="noopener" title="Open full-page chat">Full page &nearr;</a>' +
@@ -1541,7 +1577,7 @@
           '<div id="gtb-ai-body" class="gtb-ai-body" aria-live="polite"></div>' +
           '<div class="gtb-ai-foot">' +
             '<form id="gtb-ai-form" class="gtb-ai-form">' +
-              '<input id="gtb-ai-input" type="text" placeholder="Ask Jake anything about your ship\u2026" autocomplete="off" maxlength="2000" aria-label="Ask Jake">' +
+              '<input id="gtb-ai-input" type="text" placeholder="Ask AI anything about your ship\u2026" autocomplete="off" maxlength="2000" aria-label="Ask AI">' +
               '<button id="gtb-ai-send" class="gtb-hdr-btn primary" type="submit">Ask</button>' +
             '</form>' +
             '<div id="gtb-ai-meta" class="gtb-ai-meta"><span>Powered by Armillary</span><a href="/apps/armillary" target="_blank" rel="noopener">Manage in Armillary</a></div>' +
@@ -1565,13 +1601,14 @@
 
     class GrubberyTopbar extends global.HTMLElement {
       static get observedAttributes() {
-        return ['app', 'app-icon', 'home-href', 'active-href', 'mode', 'theme', 'no-host-theme'];
+        return ['app', 'app-icon', 'home-href', 'active-href', 'mode', 'theme', 'no-host-theme', 'allow-manage'];
       }
 
       constructor() {
         super();
         this._openPanel = null; // 'matrix' | 'profile' | 'ai' | null
         this._matrixFilter = '';
+        this._matrixShowHidden = false;
         this._state = {
           ship: '',
           profile: { avatar: '', color: '', nickname: '' },
@@ -1791,7 +1828,7 @@
       attributeChangedCallback(name) {
         if (name === 'theme' || name === 'mode' || name === 'no-host-theme') this._syncThemeFromDoc();
         this._syncAttrs();
-        if (name === 'active-href') this._renderMatrix();
+        if (name === 'active-href' || name === 'allow-manage') this._renderMatrix();
       }
 
       _syncSlots() {
@@ -2158,10 +2195,8 @@
 
       _bindEvents() {
         var self = this;
-        var aiBtn = this.$('gtb-ai-btn');
         var matBtn = this.$('gtb-matrix-btn');
         var profBtn = this.$('gtb-profile-btn');
-        if (aiBtn) aiBtn.addEventListener('click', function() { self.openAskJake(''); });
         if (matBtn) matBtn.addEventListener('click', function() {
           if (self._openPanel === 'matrix') self.closePanels(false);
           else self.openPanel('matrix');
@@ -2175,6 +2210,15 @@
         if (filterInp) {
           filterInp.addEventListener('input', function() {
             self._matrixFilter = filterInp.value || '';
+            self._renderMatrix();
+          });
+        }
+
+        var hiddenBtn = this.$('gtb-m-hidden');
+        if (hiddenBtn) {
+          hiddenBtn.addEventListener('click', function() {
+            self._matrixShowHidden = !self._matrixShowHidden;
+            self._matrixSig = '';
             self._renderMatrix();
           });
         }
@@ -2335,23 +2379,28 @@
           this._topupOpen = false;
           this._stopTopupTimers();
         }
+        if (prev === 'matrix') {
+          this._matrixShowHidden = false;
+        }
         var mPop = this.$('gtb-matrix-pop');
         var pPop = this.$('gtb-profile-pop');
         var aBack = this.$('gtb-ai-back');
         var mBtn = this.$('gtb-matrix-btn');
         var pBtn = this.$('gtb-profile-btn');
-        var aBtn = this.$('gtb-ai-btn');
         if (mPop) mPop.classList.remove('open');
         if (pPop) pPop.classList.remove('open');
         if (aBack) aBack.classList.remove('open');
         if (mBtn) mBtn.setAttribute('aria-expanded', 'false');
         if (pBtn) pBtn.setAttribute('aria-expanded', 'false');
-        if (aBtn) aBtn.setAttribute('aria-expanded', 'false');
         if (restoreFocus) {
-          var btn = prev === 'matrix' ? mBtn : (prev === 'profile' ? pBtn : aBtn);
+          var btn = prev === 'matrix' ? mBtn : pBtn;
           if (btn && btn.focus) btn.focus();
         }
         this._emit('trinity-panel-change', { panel: null }, false);
+      }
+
+      openAssistant(prompt, opts) {
+        return this.openAskJake(prompt, opts);
       }
 
       openAskJake(prompt, opts) {
@@ -2423,11 +2472,58 @@
       _assistantName() {
         var st = this._state.helperStatus || {};
         var prefs = this._state.prefs || {};
-        return cleanAssistantName(prefs['assistant-name'] || st.assistant_name || 'Jake');
+        return cleanAssistantName(prefs['assistant-name'] || st.assistant_name || 'Assistant');
       }
 
       _assistantTitle() {
-        return 'Ask ' + this._assistantName();
+        return assistantTitle(this._assistantName());
+      }
+
+      _toggleMatrixPin(tile) {
+        if (!tile || !tile.name) return;
+        var cur = cleanNames((this._state.prefs && this._state.prefs.pinned) || []);
+        var idx = cur.indexOf(tile.name);
+        var nextPinned = idx < 0;
+        var nextList = nextPinned
+          ? cur.concat([tile.name])
+          : cur.filter(function(n) { return n !== tile.name; });
+        this._state.prefs = Object.assign({}, this._state.prefs || {}, { pinned: nextList });
+        this._matrixSig = '';
+        this._renderMatrix();
+        var allowed = this._emit('trinity-pin-toggle', {
+          name: tile.name,
+          pinned: nextPinned,
+          pinnedList: nextList.slice(),
+          tile: tile
+        }, true);
+        if (allowed && typeof global.fetch === 'function') {
+          global.fetch('/grubbery/tiles/launcher', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ pinned: nextList })
+          }).catch(function() {});
+        }
+      }
+
+      _unhideMatrixTile(tile) {
+        if (!tile || !tile.name) return;
+        var list = Array.isArray(this._state.tiles) ? this._state.tiles : [];
+        this._state.tiles = list.map(function(t) {
+          if (t && t.name === tile.name) return Object.assign({}, t, { hidden: false });
+          return t;
+        });
+        var stillHidden = this._state.tiles.some(function(t) { return t && t.hidden; });
+        if (!stillHidden) this._matrixShowHidden = false;
+        this._matrixSig = '';
+        this._renderMatrix();
+        var allowed = this._emit('trinity-unhide', { name: tile.name, tile: tile }, true);
+        if (allowed && typeof global.fetch === 'function') {
+          global.fetch('/grubbery/tiles/visibility', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ name: tile.name, hidden: false })
+          }).catch(function() {});
+        }
       }
 
       _renderAiTrigger() {
@@ -2561,16 +2657,120 @@
 
         var activeHref = this.getAttribute('active-href') ||
           ((global.location && global.location.pathname) || '');
+        var allowManage = this.hasAttribute('allow-manage');
         var groups = partitionMatrixTiles(this._state.tiles, this._state.prefs, this._matrixFilter);
+        var allHiddenCount = (Array.isArray(this._state.tiles) ? this._state.tiles : [])
+          .filter(function(t) { return t && t.hidden; }).length;
+        if (allHiddenCount === 0 && this._matrixShowHidden) this._matrixShowHidden = false;
+
+        var hiddenBtn = this.$('gtb-m-hidden');
+        var hiddenLbl = this.$('gtb-m-hidden-lbl');
+        if (hiddenBtn) {
+          hiddenBtn.style.display = (allHiddenCount > 0 || this._matrixShowHidden) ? '' : 'none';
+          hiddenBtn.classList.toggle('active', !!this._matrixShowHidden);
+          hiddenBtn.setAttribute('aria-pressed', this._matrixShowHidden ? 'true' : 'false');
+        }
+        if (hiddenLbl) {
+          hiddenLbl.textContent = this._matrixShowHidden
+            ? 'All apps'
+            : ('Hidden (' + allHiddenCount + ')');
+        }
+
+        var pinnedSet = {};
+        cleanNames((this._state.prefs && this._state.prefs.pinned) || []).forEach(function(n) {
+          pinnedSet[n] = true;
+        });
         var pend = this._state.pendingAsks || {};
-        var sigParts = [activeHref, this._matrixFilter.trim()];
-        groups.apps.concat(groups.utilities).forEach(function(t) {
-          sigParts.push([t.name, t.title, t.info, t.href, t.image, t.color, t.kind, t.root && pend[t.root] ? '1' : '0'].join('\u0001'));
+        var sigParts = [
+          activeHref,
+          this._matrixFilter.trim(),
+          this._matrixShowHidden ? 'H' : 'V',
+          allowManage ? 'M' : '0',
+          String(allHiddenCount)
+        ];
+        var sigTiles = this._matrixShowHidden
+          ? groups.hidden
+          : groups.apps.concat(groups.utilities);
+        sigTiles.forEach(function(t) {
+          sigParts.push([
+            t.name, t.title, t.info, t.href, t.image, t.color, t.kind,
+            pinnedSet[t.name] ? 'P' : '0',
+            t.root && pend[t.root] ? '1' : '0'
+          ].join('\u0001'));
         });
         var nextSig = sigParts.join('\u0000');
         if (nextSig === this._matrixSig && body.children && body.children.length > 0) return;
         this._matrixSig = nextSig;
         body.innerHTML = '';
+
+        var makeIcon = (t) => {
+          var ico = global.document.createElement('span');
+          ico.className = 'gtb-m-ico' + (isLightColor(t.color) ? ' light-bg' : '');
+          ico.style.backgroundColor = t.color || '#333333';
+          var initial = ((t.title || t.name || '?').trim().charAt(0) || '?').toUpperCase();
+          ico.textContent = initial;
+          if (t.image && safeUrl(t.image)) {
+            var img = global.document.createElement('img');
+            img.src = t.image;
+            img.alt = '';
+            img.onerror = function() { this.style.display = 'none'; };
+            ico.appendChild(img);
+          }
+          return ico;
+        };
+
+        if (this._matrixShowHidden) {
+          var hSec = global.document.createElement('div');
+          var hHead = global.document.createElement('div');
+          hHead.className = 'gtb-m-sec-title';
+          hHead.textContent = 'Hidden (' + groups.hidden.length + ')';
+          hSec.appendChild(hHead);
+          if (!groups.hidden.length) {
+            var hEmp = global.document.createElement('div');
+            hEmp.className = 'gtb-m-empty';
+            hEmp.textContent = this._matrixFilter.trim()
+              ? ('No hidden apps matching "' + this._matrixFilter.trim() + '"')
+              : 'No hidden apps.';
+            hSec.appendChild(hEmp);
+          } else {
+            var hList = global.document.createElement('div');
+            hList.className = 'gtb-m-hidden-list';
+            groups.hidden.forEach((t) => {
+              var row = global.document.createElement('div');
+              row.className = 'gtb-m-hidden-row';
+              row.dataset.tile = t.name || '';
+              row.appendChild(makeIcon(t));
+              var info = global.document.createElement('div');
+              info.className = 'gtb-m-hidden-info';
+              var ttl = global.document.createElement('div');
+              ttl.className = 'gtb-m-hidden-title';
+              ttl.textContent = t.title || t.name || '';
+              info.appendChild(ttl);
+              if (t.info) {
+                var sub = global.document.createElement('div');
+                sub.className = 'gtb-m-hidden-sub';
+                sub.textContent = t.info;
+                info.appendChild(sub);
+              }
+              row.appendChild(info);
+              var unhideBtn = global.document.createElement('button');
+              unhideBtn.type = 'button';
+              unhideBtn.className = 'gtb-m-unhide';
+              unhideBtn.dataset.unhideTile = t.name || '';
+              unhideBtn.textContent = 'Unhide';
+              unhideBtn.addEventListener('click', (e) => {
+                if (e && e.preventDefault) e.preventDefault();
+                if (e && e.stopPropagation) e.stopPropagation();
+                this._unhideMatrixTile(t);
+              });
+              row.appendChild(unhideBtn);
+              hList.appendChild(row);
+            });
+            hSec.appendChild(hList);
+          }
+          body.appendChild(hSec);
+          return;
+        }
 
         var renderSection = (label, list) => {
           if (!list.length) return;
@@ -2583,6 +2783,9 @@
           var grid = global.document.createElement('div');
           grid.className = 'gtb-m-grid';
           list.forEach((t) => {
+            var item = global.document.createElement('div');
+            item.className = 'gtb-m-item';
+
             var hasHref = !!(t.href && safeUrl(t.href));
             var cell = global.document.createElement(hasHref ? 'a' : 'div');
             cell.className = 'gtb-m-cell' +
@@ -2598,19 +2801,7 @@
               }
             }
 
-            var ico = global.document.createElement('span');
-            ico.className = 'gtb-m-ico' + (isLightColor(t.color) ? ' light-bg' : '');
-            ico.style.backgroundColor = t.color || '#333333';
-            var initial = ((t.title || t.name || '?').trim().charAt(0) || '?').toUpperCase();
-            ico.textContent = initial;
-            if (t.image && safeUrl(t.image)) {
-              var img = global.document.createElement('img');
-              img.src = t.image;
-              img.alt = '';
-              img.onerror = function() { this.style.display = 'none'; };
-              ico.appendChild(img);
-            }
-            cell.appendChild(ico);
+            cell.appendChild(makeIcon(t));
 
             if (t.root && pend[t.root]) {
               var dot = global.document.createElement('span');
@@ -2623,7 +2814,44 @@
             lbl.className = 'gtb-m-label';
             lbl.textContent = t.title || t.name || '';
             cell.appendChild(lbl);
-            grid.appendChild(cell);
+            item.appendChild(cell);
+
+            if (t.name) {
+              var isPin = !!pinnedSet[t.name];
+              var pinBtn = global.document.createElement('button');
+              pinBtn.type = 'button';
+              pinBtn.className = 'gtb-m-pin' + (isPin ? ' is-pinned' : '');
+              pinBtn.dataset.pinTile = t.name;
+              pinBtn.setAttribute('aria-pressed', isPin ? 'true' : 'false');
+              pinBtn.setAttribute('aria-label', (isPin ? 'Unpin ' : 'Pin ') + (t.title || t.name) + (isPin ? ' from Home' : ' to Home'));
+              pinBtn.title = isPin ? 'Unpin from Home' : 'Pin to Home';
+              pinBtn.innerHTML = isPin ? ICO_PIN_FILLED : ICO_PIN;
+              pinBtn.addEventListener('click', (e) => {
+                if (e && e.preventDefault) e.preventDefault();
+                if (e && e.stopPropagation) e.stopPropagation();
+                this._toggleMatrixPin(t);
+              });
+              item.appendChild(pinBtn);
+
+              if (allowManage) {
+                var moreBtn = global.document.createElement('button');
+                moreBtn.type = 'button';
+                moreBtn.className = 'gtb-m-more';
+                moreBtn.dataset.manageTile = t.name;
+                moreBtn.setAttribute('aria-label', 'Manage ' + (t.title || t.name));
+                moreBtn.title = 'Details & actions';
+                moreBtn.innerHTML = ICO_MORE;
+                moreBtn.addEventListener('click', (e) => {
+                  if (e && e.preventDefault) e.preventDefault();
+                  if (e && e.stopPropagation) e.stopPropagation();
+                  var allowed = this._emit('trinity-tile-manage', { tile: t, anchor: moreBtn }, true);
+                  if (!allowed) this.closePanels(false);
+                });
+                item.appendChild(moreBtn);
+              }
+            }
+
+            grid.appendChild(item);
           });
           sec.appendChild(grid);
           body.appendChild(sec);
@@ -3148,6 +3376,7 @@
     formatMicroUsd: formatMicroUsd,
     balanceTone: balanceTone,
     cleanAssistantName: cleanAssistantName,
+    assistantTitle: assistantTitle,
     parseSseFrames: parseSseFrames,
     parseDollarsToMicro: parseDollarsToMicro,
     extractTopupPlans: extractTopupPlans,

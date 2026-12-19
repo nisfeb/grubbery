@@ -54,7 +54,7 @@ grubbery-topbar[mode="controls"] {
 
 grubbery-trinity:not(:defined),
 grubbery-topbar[mode="controls"]:not(:defined) {
-  min-width: 184px;
+  min-width: 80px;
   min-height: 36px;
   background: transparent;
   border-bottom: none;

@@ -25,11 +25,9 @@ Ship classes are galaxies (8-bit network roots), stars (16-bit routers/sponsors)
 **Grubbery** is the app runtime and unified filesystem ("the ball") on your ship. Apps, system services, files, and settings all live in one namespace (`/apps`, `/sys`, `/code`).
 
 **The Shell** (`/apps/grubbery`, also served at `/`) is your home launcher and system control center:
-- **Top bar (Trinity)**: Your ship identity (`@p` and date) sits on the left, the **Command Bar** (`Cmd+K`, `Ctrl+K`, or `/`) sits in the center for instant filtering and Ask {{ASSISTANT_NAME}} queries, and three persistent controls sit in the upper right across Grubbery and shared in-ship apps: **Ask {{ASSISTANT_NAME}}** (full-page AI chat at `/apps/grubbery/ask`), the **3x3 App Matrix** (searchable grid of installed apps and utilities like Hawk, Terminal, Obelisk, Explorer, and Forge, plus Home, Inbox, and Install), and **Profile / Account** (avatar, copyable `@p`, edit profile, Keys & Permissions, Settings, Billing & Subscriptions with Armillary balance/top-up, Inbox, and the Light/Dark theme toggle).
-- **Daily Actions**: Prominent home launchpad tiles for **Ask {{ASSISTANT_NAME}}** (full-page AI chat), **Groundwire Chat** (or your installed chat app), and **Quick Call** (dialer).
+- **Top bar**: A single row with the **Search / Ask AI bar** (`Cmd+K`, `Ctrl+K`, or `/`) for instant app filtering and AI chat at `/apps/grubbery/ask`, the **Call** phone button (fuzzy-find contacts by `@p`, published nickname, or local pet name, plus recent calls), the **3x3 App Drawer** (searchable grid of installed apps and utilities with one-click pinning, hidden app management, Home, Inbox, and Install), and **Profile / Account** (avatar, copyable `@p`, edit profile, Keys & Permissions, Settings, Billing & Subscriptions with Armillary balance/top-up, Inbox, and the Light/Dark theme toggle). The 3x3 App Drawer and Profile / Account controls also appear in the shared top bar across in-ship apps.
+- **Pinned Apps**: Your favorite apps pinned directly to the top of the home page. Drag tiles (or use `Alt+Arrow` keys) to reorder, use a tile's menu (`⋯`) to unpin, view details, hide, move, or uninstall, or click the pin icon on any app inside the **3x3 App Drawer** to add or remove pinned apps.
 - **Today (Bento)**: Live summary cards from apps (such as upcoming Calendar events and pending permission requests). Click the chevron on the Today header to collapse or expand it.
-- **Apps and Suites**: App cards. Hover or tap a tile's pin button (or open the tile card) to pin favorites to the top, drag tiles (or use `Alt+Arrow` keys) to reorder, and use a tile's menu (`⋯`) to view details, edit pinned links, hide, move between Apps and Utilities, or uninstall.
-- **Utilities dock**: Infrastructure and system tools grouped in the dark bar below Apps.
 
 ## Finding friends and connecting with peers
 
@@ -39,7 +37,7 @@ Ships communicate peer-to-peer over **Ames**, Urbit's encrypted ship-to-ship net
 - **Add friends in Contacts** ([Contacts](/grubbery/contacts)): Add people by their `@p`, assign local nicknames or notes, and keep an address book used by chat, calls, and app installation.
 - **Set up your profile and facets**: Your `/public` profile (editable quickly by clicking your avatar or in [Contacts](/grubbery/contacts)) is readable by any ship. You can also create narrower **profile facets** per usergroup so friends or family see different contact details than the public.
 - **Organize access with Usergroups** ([Usergroups](/apps/grubbery/peers/usergroups)): Create named groups of ships (like `/friends` or `/family`) alongside `/public`. Usergroups control who can follow your published desks, read shared Lattice wiki pages or folders, see a profile facet, or resolve shared service aliases.
-- **Chat and calls**: Use **Groundwire Chat** or **Quick Call** from Daily Actions on the home page (or connect **Talon** on desktop/mobile) to message or call friends by `@p`.
+- **Chat and calls**: Click the phone icon in the top bar to fuzzy-find friends by `@p`, nickname, or pet name and start a call, or open your chat app (or connect **Talon** on desktop/mobile) to message friends by `@p`.
 - **Confidential comets (Groundwire)**: Unlike public planets and stars, confidential Groundwire comets are not globally discoverable until peers exchange connection info or attestations.
 
 ## Troubleshooting apps
@@ -48,14 +46,14 @@ When an app is not loading, missing data, or failing to connect, check these ste
 
 1. **Check for pending permissions**: Every installed Grubbery app starts **fully sandboxed** and cannot read, write, or reach the network until you approve its requested paths. Look for an amber badge on the app tile, check the **Inbox** bell ([Inbox](/grubbery/inbox)), or open [Permission Management](/apps/grubbery/permits). Approving updates the app's sandbox rules (see Permissions, sandboxing, and weirs below) and reloads the app automatically so paused tasks resume.
 2. **Check if the app is suspended or frozen**: Suspended tiles show a **Suspended** badge on the launcher. Open [Permission Management](/apps/grubbery/permits) to unfreeze or review its access.
-3. **Check Armillary credits for AI apps**: If Ask {{ASSISTANT_NAME}}, Orrery, or Talon AI features report an empty balance or HTTP 402 error, check the balance and token meter at the bottom of Ask {{ASSISTANT_NAME}} (click **Top up** to add Card or Bitcoin credits without leaving the chat) or open [Armillary](/apps/armillary) to verify your vendor, provider keys, or `own_free` self-hosted toggle.
+3. **Check Armillary credits for AI apps**: If {{ASSISTANT_NAME}}, Orrery, or Talon AI features report an empty balance or HTTP 402 error, check the balance and token meter at the bottom of the AI chat (click **Top up** to add Card or Bitcoin credits without leaving the chat) or open [Armillary](/apps/armillary) to verify your vendor, provider keys, or `own_free` self-hosted toggle.
 4. **Check app updates and installed desks**: Open **Profile / Account -> Settings -> Installed Apps** (or **Install (+)** -> **Installed**) to verify the desk is installed, check its source, or inspect whether **Software Update Window** is holding an update until your daily window.
 5. **Inspect deeper state when needed**: Check [Inbox](/grubbery/inbox) for app alerts, or use [Explorer](/grubbery/explorer) and [Tools](/grubbery/tools) for low-level inspection.
 
 ## Settings and customization
 
 Open **Profile / Account** in the upper-right corner, then click **Settings** to open:
-- **Assistant Name**: Customize the shell AI assistant's name (defaults to `Jake`).
+- **Assistant Name**: Customize the shell AI assistant's name (defaults to `Assistant`).
 - **Software Update Window**: Choose whether this ship takes app updates immediately or holds them until a daily time window in your local timezone (applies to every desk except `%base`).
 - **Permission Management** (`/apps/grubbery/permits`): Review, grant, customize, or freeze every app's access to the rest of your ship.
 - **Installed Apps**: View every installed desk, open it, control who can follow/install it from your ship (`publishing`), or remove it.
@@ -103,7 +101,7 @@ Under the **Installed** tab, click **publishing** on any desk to share it with `
 
 ## Ecosystem apps
 
-- **Armillary** (`/apps/armillary`): AI inference gateway and prepaid balance manager on your ship. You can buy prepaid inference from an Armillary vendor (such as `~nisfeb`, Infinitum's hosted AI service, topping up by card via Stripe or Bitcoin via BTCPay) or run your own providers (self-hosted or cloud API keys with `own_free` enabled in Provider mode when your ship is set as its own vendor). Armillary manages your inference keys, provider leases, vendor-suggested models, and optional Brave Search proxy, powering AI across Ask {{ASSISTANT_NAME}}, Talon, and Orrery.
+- **Armillary** (`/apps/armillary`): AI inference gateway and prepaid balance manager on your ship. You can buy prepaid inference from an Armillary vendor (such as `~nisfeb`, Infinitum's hosted AI service, topping up by card via Stripe or Bitcoin via BTCPay) or run your own providers (self-hosted or cloud API keys with `own_free` enabled in Provider mode when your ship is set as its own vendor). Armillary manages your inference keys, provider leases, vendor-suggested models, and optional Brave Search proxy, powering AI across {{ASSISTANT_NAME}}, Talon, and Orrery.
 - **Lattice** (`/apps/lattice/rune`): Personal wiki, notes, persistent AI memory store, and decentralized publishing. Share pages or folders with usergroups or `/public`, and read `urb://` links published by other ships.
 - **Orrery** (`/apps/orrery`): Personal daily digest and situational awareness across your mail, calendar, messages, and feeds, powered by Armillary.
 - **Auspex** (`/apps/auspex`): End-to-end cryptographically signed email client on your ship (supports standard IMAP/SMTP accounts alongside verified ship mail).

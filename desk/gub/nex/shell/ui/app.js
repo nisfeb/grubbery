@@ -1878,7 +1878,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (inp) inp.setAttribute('aria-activedescendant', 'cmd-opt-' + cmdActiveIdx);
   }
 
-  // -- Ask Jake (full-page streaming AI chat powered by Armillary) --
+  // -- Shell AI Assistant (full-page streaming AI chat powered by Armillary) --
   var helperUtil = (function() {
     var trinity = (typeof window !== 'undefined' && window.grubberyTrinity) || null;
     var LOW_BALANCE_MICRO = (trinity && typeof trinity.LOW_BALANCE_MICRO === 'number')
@@ -1902,12 +1902,16 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         .replace(/[\u0000-\u001f[\]()``{}]/g, '')
         .replace(/\s+/g, ' ')
         .trim();
-      if (!s) return 'Jake';
+      if (!s) return 'Assistant';
       var chars = Array.from(s);
-      return chars.length > 32 ? chars.slice(0, 32).join('').trim() || 'Jake' : s;
+      return chars.length > 32 ? chars.slice(0, 32).join('').trim() || 'Assistant' : s;
     }
     function assistantTitle(name) {
-      return 'Ask ' + cleanAssistantName(name);
+      if (trinity && typeof trinity.assistantTitle === 'function') {
+        return trinity.assistantTitle(name);
+      }
+      var n = cleanAssistantName(name);
+      return n.toLowerCase() === 'assistant' ? 'Ask AI' : ('Ask ' + n);
     }
     function formatMicroUsd(micro, free) {
       if (trinity && typeof trinity.formatMicroUsd === 'function') {
@@ -2149,9 +2153,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var helperStatus = {
     ready: false, configured: false, funded: false, free: false, low_balance: false,
     balance_micro: 0, balance_text: '', mode: 'none', vendor: '', model: '',
-    assistant_name: 'Jake', topup_endpoint: '/apps/armillary/api/checkout'
+    assistant_name: 'Assistant', topup_endpoint: '/apps/armillary/api/checkout'
   };
-  var helperServerDefaultName = 'Jake';
+  var helperServerDefaultName = 'Assistant';
   var helperStatusLoaded = false;
   var helperTurns = [];
   var helperBusy = false;
@@ -2199,7 +2203,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function getAssistantName() {
     var fromPrefs = prefs && typeof prefs['assistant-name'] === 'string' && prefs['assistant-name'].trim();
     var fromStatus = helperStatus && typeof helperStatus.assistant_name === 'string' && helperStatus.assistant_name.trim();
-    return helperUtil.cleanAssistantName(fromPrefs || fromStatus || 'Jake');
+    return helperUtil.cleanAssistantName(fromPrefs || fromStatus || 'Assistant');
   }
 
   function getAssistantTitle() {
@@ -2235,7 +2239,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var raw = String(inp.value || '').trim();
     if (!raw) {
       prefs['assistant-name'] = '';
-      helperStatus.assistant_name = helperServerDefaultName || 'Jake';
+      helperStatus.assistant_name = helperServerDefaultName || 'Assistant';
       inp.value = getAssistantName();
       savePrefs({ 'assistant-name': '' });
       syncAssistantNameUI();
@@ -2580,15 +2584,17 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var askBtn = document.getElementById('cmd-ask');
     var ready = !!(helperStatus && helperStatus.ready);
     var needsTopup = helperNeedsTopup();
+    var aName = getAssistantName();
     var aTitle = getAssistantTitle();
+    var askPhrase = aName.toLowerCase() === 'assistant' ? 'ask AI' : ('ask ' + aName);
     if (bar) bar.classList.toggle('helper-ready', ready);
     if (inp) {
       inp.placeholder = ready
-        ? ('Jump to app, utility, or ask ' + getAssistantName() + '\u2026')
-        : 'Jump to app or utility\u2026';
+        ? ('Search apps or ' + askPhrase + '\u2026')
+        : 'Search apps or utilities\u2026';
       inp.setAttribute('aria-label', ready
-        ? ('Filter apps and utilities, or ' + aTitle)
-        : 'Filter apps and utilities');
+        ? ('Search apps and utilities, or ' + aTitle)
+        : 'Search apps and utilities');
     }
     if (askBtn) {
       var q = helperUtil.stripQuestionPrefix(cmdQuery);
@@ -2713,7 +2719,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       mode: typeof st.mode === 'string' ? st.mode : 'none',
       vendor: typeof st.vendor === 'string' ? st.vendor : '',
       model: typeof st.model === 'string' ? st.model : '',
-      assistant_name: helperServerDefaultName || 'Jake',
+      assistant_name: helperServerDefaultName || 'Assistant',
       topup_endpoint: helperUtil.safeTopupEndpoint(st.topup_endpoint)
     };
     syncAssistantNameUI();
@@ -4723,7 +4729,20 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (tab === 'utility') return 'Utilities';
     return 'Apps';
   }
+  function isPinnedHomeMode() {
+    var ps = document.getElementById('pinned-section');
+    return !!(ps && ps.parentNode);
+  }
+  function openAppDrawer() {
+    var tb = document.getElementById('trinity-bar');
+    if (tb && typeof tb.openPanel === 'function') tb.openPanel('matrix');
+  }
   function currentGridTiles() {
+    if (isPinnedHomeMode()) {
+      return allTiles.filter(function(t) {
+        return !t.hidden && isTilePinned(t.name);
+      });
+    }
     if (showingHidden) return [];
     if (tileTab === 'suite') {
       if (!openSuite) return [];
@@ -4737,7 +4756,37 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
   function paintTiles() {
     closeTileMenu(false);
-    while (tilesTop.firstChild) tilesTop.removeChild(tilesTop.firstChild);
+    if (tilesTop) {
+      while (tilesTop.firstChild) tilesTop.removeChild(tilesTop.firstChild);
+    }
+    if (isPinnedHomeMode()) {
+      var emptyBox = document.getElementById('pinned-empty');
+      while (tilesDiv.firstChild) tilesDiv.removeChild(tilesDiv.firstChild);
+      if (tilesState === 'loading' && !allTiles.length) {
+        if (tilesDiv.style) tilesDiv.style.display = '';
+        if (emptyBox && emptyBox.style) emptyBox.style.display = 'none';
+        if (loadingTile) tilesDiv.appendChild(loadingTile);
+      } else {
+        var pinnedVisible = allTiles.filter(function(t) {
+          return !t.hidden && isTilePinned(t.name);
+        });
+        var orderedPinned = tileLayout.partitionAndOrder(pinnedVisible, getPinned(), getOrder()).pinned;
+        if (!orderedPinned.length) {
+          if (tilesDiv.style) tilesDiv.style.display = 'none';
+          if (emptyBox && emptyBox.style) emptyBox.style.display = '';
+        } else {
+          if (tilesDiv.style) tilesDiv.style.display = '';
+          if (emptyBox && emptyBox.style) emptyBox.style.display = 'none';
+          orderedPinned.forEach(function(t) {
+            tilesDiv.appendChild(syncTileEl(getTileEl(t), true, true));
+          });
+        }
+      }
+      renderBento();
+      renderCmdResults();
+      syncTrinityBar();
+      return;
+    }
     updateSuiteTab();
     tilesDiv.classList.toggle('hidden-view', showingHidden);
     var tabsEl = document.getElementById('tile-tabs');
@@ -5760,6 +5809,29 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (d.openTopup) openHelperTopup(d.prompt || '');
       else openAskJake(d.prompt || '');
     });
+    tb.addEventListener('trinity-pin-toggle', function(e) {
+      e.preventDefault();
+      var d = (e && e.detail) || {};
+      if (d.name) togglePinTile(d.name);
+    });
+    tb.addEventListener('trinity-unhide', function(e) {
+      e.preventDefault();
+      var d = (e && e.detail) || {};
+      var t = d.name && tileData[d.name];
+      if (t) toggleHideTile(t);
+    });
+    tb.addEventListener('trinity-tile-manage', function(e) {
+      e.preventDefault();
+      var d = (e && e.detail) || {};
+      var t = d.tile && tileData[d.tile.name];
+      if (!t) return;
+      var coords = null;
+      if (d.anchor && typeof d.anchor.getBoundingClientRect === 'function') {
+        var r = d.anchor.getBoundingClientRect();
+        if (r && (r.width || r.height)) coords = { x: r.left, y: r.bottom + 4 };
+      }
+      openTileMenu(null, null, t.name, coords);
+    });
     tb.addEventListener('trinity-settings', function(e) {
       e.preventDefault();
       openSettings();
@@ -5938,6 +6010,223 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }));
   }
 
+  var CALL_RECENTS_KEY = 'grubbery-call-recents';
+  var MAX_CALL_RECENTS = 12;
+
+  var dialerUtil = (function() {
+    function contactField(obj, keys) {
+      if (!obj || typeof obj !== 'object') return '';
+      for (var i = 0; i < keys.length; i++) {
+        var v = obj[keys[i]];
+        if (typeof v === 'string' && v.trim()) return v.trim();
+        if (v && typeof v === 'object') {
+          if (typeof v.s === 'string' && v.s.trim()) return v.s.trim();
+          if (typeof v.value === 'string' && v.value.trim()) return v.value.trim();
+        }
+      }
+      return '';
+    }
+
+    function normalizeShipKey(raw) {
+      var s = String(raw || '').trim().toLowerCase();
+      if (!s) return '';
+      return s.charAt(0) === '~' ? s : ('~' + s);
+    }
+
+    function isSep(ch) {
+      return ch === ' ' || ch === '-' || ch === '_' || ch === '~' || ch === '.' || ch === '/';
+    }
+
+    function fuzzyScore(rawQuery, rawText) {
+      var q = String(rawQuery || '').trim().toLowerCase();
+      var t = String(rawText || '').trim().toLowerCase();
+      if (!q || !t) return -1;
+      if (t === q) return 1000;
+      if (t.indexOf(q) === 0) return Math.max(600, 800 - (t.length - q.length));
+      var subIdx = t.indexOf(q);
+      if (subIdx > 0) {
+        if (isSep(t.charAt(subIdx - 1))) return Math.max(520, 680 - subIdx * 2);
+        return Math.max(360, 520 - subIdx * 2);
+      }
+      var qi = 0;
+      var score = 0;
+      var streak = 0;
+      var prevIdx = -2;
+      for (var ti = 0; ti < t.length && qi < q.length; ti++) {
+        if (t.charAt(ti) === q.charAt(qi)) {
+          if (ti === 0 || isSep(t.charAt(ti - 1))) score += 26;
+          if (ti === prevIdx + 1) {
+            streak++;
+            score += 18 + Math.min(streak * 4, 24);
+          } else {
+            streak = 0;
+            score += 8;
+            if (prevIdx >= 0) score -= Math.min(ti - prevIdx - 1, 8);
+          }
+          prevIdx = ti;
+          qi++;
+        }
+      }
+      if (qi !== q.length) return -1;
+      return Math.max(10, Math.min(450, 120 + score - Math.min(t.length, 40)));
+    }
+
+    function scoreContact(contact, rawQuery) {
+      var q = String(rawQuery || '').trim().toLowerCase();
+      if (!q) return 0;
+      var qBare = q.replace(/[~-]/g, '');
+      var best = -1;
+      var check = function(val, boost) {
+        if (!val) return;
+        var s = fuzzyScore(q, val);
+        if (s >= 0 && s + boost > best) best = s + boost;
+      };
+      check(contact.petName, 20);
+      check(contact.nick, 10);
+      check(contact.ship, 0);
+      if (contact.ship) {
+        var shipNoTilde = contact.ship.replace(/^~/, '');
+        check(shipNoTilde, 5);
+        if (qBare) {
+          var shipCompact = shipNoTilde.replace(/-/g, '');
+          var sc = fuzzyScore(qBare, shipCompact);
+          if (sc >= 0 && sc > best) best = sc;
+        }
+      }
+      if (contact.phone) check(contact.phone, 0);
+      return best;
+    }
+
+    function mergeContacts(sources) {
+      sources = sources || {};
+      var byShip = Object.create(null);
+      var ensure = function(rawShip) {
+        var ship = normalizeShipKey(rawShip);
+        if (!ship) return null;
+        if (!byShip[ship]) {
+          byShip[ship] = { ship: ship, petName: '', nick: '', avatar: '', color: '', phone: '' };
+        }
+        return byShip[ship];
+      };
+
+      var overlays = sources.overlays && typeof sources.overlays === 'object' ? sources.overlays : {};
+      Object.keys(overlays).forEach(function(k) {
+        var c = ensure(k);
+        if (!c) return;
+        var f = overlays[k] || {};
+        c.petName = contactField(f, ['nickname', 'petname', 'petName', 'name']) || c.petName;
+        c.phone = contactField(f, ['phone', 'tel']) || c.phone;
+        c.avatar = contactField(f, ['avatar', 'image', 'picture']) || c.avatar;
+        c.color = contactField(f, ['color']) || c.color;
+      });
+
+      var profiles = sources.profiles && typeof sources.profiles === 'object' ? sources.profiles : {};
+      Object.keys(profiles).forEach(function(k) {
+        var c = ensure(k);
+        if (!c) return;
+        var f = profiles[k] || {};
+        c.nick = contactField(f, ['nickname', 'name']) || c.nick;
+        c.avatar = c.avatar || contactField(f, ['avatar', 'image', 'picture']);
+        c.color = c.color || contactField(f, ['color']);
+        c.phone = c.phone || contactField(f, ['phone', 'tel']);
+      });
+
+      var tlon = sources.tlon && typeof sources.tlon === 'object' ? sources.tlon : {};
+      Object.keys(tlon).forEach(function(k) {
+        if (!k || k.charAt(0) !== '~') return;
+        var c = ensure(k);
+        if (!c) return;
+        var f = tlon[k] || {};
+        c.nick = c.nick || contactField(f, ['nickname', 'name']);
+        c.avatar = c.avatar || contactField(f, ['avatar', 'image']);
+        c.color = c.color || contactField(f, ['color']);
+      });
+
+      var book = sources.book && typeof sources.book === 'object' ? sources.book : {};
+      Object.keys(book).forEach(function(id) {
+        var f = book[id] || {};
+        var ship = contactField(f, ['ship', 'patp']);
+        if (!ship) return;
+        var c = ensure(ship);
+        if (!c) return;
+        c.petName = c.petName || contactField(f, ['nickname', 'name']);
+        c.phone = c.phone || contactField(f, ['phone', 'tel']);
+      });
+
+      return Object.keys(byShip).map(function(ship) {
+        return byShip[ship];
+      }).sort(function(a, b) {
+        return (a.petName || a.nick || a.ship).localeCompare(b.petName || b.nick || b.ship);
+      });
+    }
+
+    function filterContacts(contacts, query) {
+      var list = Array.isArray(contacts) ? contacts : [];
+      var q = String(query || '').trim();
+      if (!q) return list.slice();
+      var scored = [];
+      for (var i = 0; i < list.length; i++) {
+        var c = list[i];
+        var sc = scoreContact(c, q);
+        if (sc >= 0) scored.push({ contact: c, score: sc });
+      }
+      scored.sort(function(a, b) {
+        if (b.score !== a.score) return b.score - a.score;
+        var la = a.contact.petName || a.contact.nick || a.contact.ship;
+        var lb = b.contact.petName || b.contact.nick || b.contact.ship;
+        return la.localeCompare(lb);
+      });
+      return scored.map(function(x) { return x.contact; });
+    }
+
+    function filterRecents(recents, contacts, query) {
+      var byShip = Object.create(null);
+      (Array.isArray(contacts) ? contacts : []).forEach(function(c) {
+        if (c && c.ship) byShip[c.ship] = c;
+      });
+      var q = String(query || '').trim();
+      var out = [];
+      (Array.isArray(recents) ? recents : []).forEach(function(r) {
+        if (!r || !r.ship) return;
+        var ship = normalizeShipKey(r.ship);
+        var live = byShip[ship] || {};
+        var merged = {
+          ship: ship,
+          petName: live.petName || r.petName || '',
+          nick: live.nick || r.nick || '',
+          avatar: live.avatar || r.avatar || '',
+          color: live.color || r.color || '',
+          phone: live.phone || '',
+          ts: Number(r.ts) || 0,
+          kind: r.kind || 'outgoing'
+        };
+        if (!q || scoreContact(merged, q) >= 0) out.push(merged);
+      });
+      return out;
+    }
+
+    function formatRecentAge(ts, now) {
+      var n = typeof now === 'number' ? now : Date.now();
+      var t = Number(ts) || 0;
+      if (!t || t > n) return 'now';
+      var diff = Math.floor((n - t) / 1000);
+      if (diff < 60) return 'now';
+      if (diff < 3600) return Math.floor(diff / 60) + 'm';
+      if (diff < 86400) return Math.floor(diff / 3600) + 'h';
+      if (diff < 86400 * 30) return Math.floor(diff / 86400) + 'd';
+      return Math.floor(diff / (86400 * 30)) + 'mo';
+    }
+
+    return {
+      fuzzyScore: fuzzyScore,
+      scoreContact: scoreContact,
+      mergeContacts: mergeContacts,
+      filterContacts: filterContacts,
+      filterRecents: filterRecents,
+      formatRecentAge: formatRecentAge
+    };
+  })();
+
   var dialerContacts = [];
   var dialerContactsLoaded = false;
   var dialerOpener = null;
@@ -5949,7 +6238,129 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var s = String(raw || '').trim().toLowerCase().replace(/^~/, '');
     return /^[a-z]{3}(?:[a-z]{3}(?:-[a-z]{6})*(?:--[a-z]{6}(?:-[a-z]{6})*)?)?$/.test(s);
   }
+  function readCallRecents() {
+    try {
+      if (typeof localStorage === 'undefined' || !localStorage) return [];
+      var raw = localStorage.getItem(CALL_RECENTS_KEY);
+      if (!raw) return [];
+      var parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter(function(r) { return r && typeof r.ship === 'string'; }) : [];
+    } catch (e) { return []; }
+  }
+  function saveCallRecents(list) {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) {
+        localStorage.setItem(CALL_RECENTS_KEY, JSON.stringify(list.slice(0, MAX_CALL_RECENTS)));
+      }
+    } catch (e) {}
+  }
+  function recordCallRecent(entry) {
+    if (!entry || !entry.ship) return;
+    var ship = entry.ship.toLowerCase();
+    var next = [{
+      ship: ship,
+      petName: entry.petName || '',
+      nick: entry.nick || '',
+      ts: Date.now(),
+      kind: entry.kind || 'outgoing'
+    }].concat(readCallRecents().filter(function(r) {
+      return String(r.ship || '').toLowerCase() !== ship;
+    }));
+    saveCallRecents(next);
+  }
+  function clearCallRecents() {
+    saveCallRecents([]);
+    var inp = document.getElementById('dialer-input');
+    renderDialerContacts(inp ? inp.value : '');
+  }
+  function buildDialerRow(c, metaText) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'dialer-row';
+    btn.dataset.ship = c.ship;
+
+    var av = document.createElement('span');
+    av.className = 'dialer-row-av';
+    var primary = c.petName || c.nick || c.ship;
+    var init = (primary.replace(/^~/, '').trim().charAt(0) || '~').toUpperCase();
+    var col = parseProfileHex(c.color || '');
+    if (col) {
+      av.style.backgroundColor = col;
+      av.style.color = isLightColor(col) ? '#14161c' : '#ffffff';
+    }
+    if (c.avatar && safeUrl(c.avatar)) {
+      var img = document.createElement('img');
+      img.referrerPolicy = 'no-referrer';
+      img.src = c.avatar;
+      img.alt = '';
+      img.onerror = function() {
+        this.remove();
+        av.textContent = init;
+      };
+      av.appendChild(img);
+    } else {
+      av.textContent = init;
+    }
+    btn.appendChild(av);
+
+    var info = document.createElement('span');
+    info.className = 'dialer-row-info';
+    var nm = document.createElement('span');
+    nm.className = 'dialer-row-name';
+    nm.textContent = primary;
+    info.appendChild(nm);
+
+    var subParts = [];
+    if (c.petName && c.nick && c.petName.toLowerCase() !== c.nick.toLowerCase()) {
+      subParts.push(c.nick);
+    }
+    if (c.petName || c.nick) subParts.push(c.ship);
+    if (subParts.length) {
+      var sub = document.createElement('span');
+      sub.className = 'dialer-row-sub';
+      sub.textContent = subParts.join(' \u00b7 ');
+      info.appendChild(sub);
+    }
+    btn.appendChild(info);
+
+    if (metaText) {
+      var meta = document.createElement('span');
+      meta.className = 'dialer-row-meta';
+      meta.textContent = metaText;
+      btn.appendChild(meta);
+    }
+
+    btn.onclick = function() { startQuickCall(c.ship, c.petName || c.nick, c); };
+    return btn;
+  }
   function renderDialerContacts(filter) {
+    var q = String(filter || '').trim();
+    var recBox = document.getElementById('dialer-recents');
+    var filteredRecents = dialerUtil.filterRecents(readCallRecents(), dialerContacts, q);
+    if (recBox) {
+      recBox.innerHTML = '';
+      if (filteredRecents.length) {
+        var rHead = document.createElement('div');
+        rHead.className = 'dialer-sec-head';
+        var rLbl = document.createElement('span');
+        rLbl.className = 'dialer-sec-label';
+        rLbl.textContent = 'Recents';
+        rHead.appendChild(rLbl);
+        if (!q) {
+          var clr = document.createElement('button');
+          clr.type = 'button';
+          clr.className = 'dialer-clear-btn';
+          clr.textContent = 'Clear';
+          clr.onclick = clearCallRecents;
+          rHead.appendChild(clr);
+        }
+        recBox.appendChild(rHead);
+        filteredRecents.slice(0, 6).forEach(function(r) {
+          recBox.appendChild(buildDialerRow(r, dialerUtil.formatRecentAge(r.ts)));
+        });
+      }
+    }
+
     var box = document.getElementById('dialer-contacts');
     if (!box) return;
     box.innerHTML = '';
@@ -5960,35 +6371,27 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       box.appendChild(ld);
       return;
     }
-    var q = String(filter || '').trim().toLowerCase().replace(/^~/, '');
-    var matches = dialerContacts.filter(function(c) {
-      if (!q) return true;
-      return c.ship.replace(/^~/, '').toLowerCase().indexOf(q) >= 0 ||
-        (c.nick && c.nick.toLowerCase().indexOf(q) >= 0);
-    }).slice(0, 8);
+    var matches = dialerUtil.filterContacts(dialerContacts, q).slice(0, 10);
     if (!matches.length) {
-      var emp = document.createElement('div');
-      emp.className = 'dialer-empty';
-      emp.textContent = q
-        ? 'No matching contacts. Enter a valid ~ship above to copy its @p.'
-        : 'No saved contacts yet. Enter a valid ~ship above.';
-      box.appendChild(emp);
+      if (!filteredRecents.length) {
+        var emp = document.createElement('div');
+        emp.className = 'dialer-empty';
+        emp.textContent = q
+          ? 'No matching contacts. Enter a valid ~ship above to call.'
+          : 'No saved contacts yet. Enter a valid ~ship above.';
+        box.appendChild(emp);
+      }
       return;
     }
+    var cHead = document.createElement('div');
+    cHead.className = 'dialer-sec-head';
+    var cLbl = document.createElement('span');
+    cLbl.className = 'dialer-sec-label';
+    cLbl.textContent = q ? 'Matches' : 'Contacts';
+    cHead.appendChild(cLbl);
+    box.appendChild(cHead);
     matches.forEach(function(c) {
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'dialer-row';
-      var nm = document.createElement('span');
-      nm.className = 'dialer-row-name';
-      nm.textContent = c.nick || c.ship;
-      var sp = document.createElement('span');
-      sp.className = 'dialer-row-ship';
-      sp.textContent = c.ship;
-      btn.appendChild(nm);
-      btn.appendChild(sp);
-      btn.onclick = function() { startQuickCall(c.ship, c.nick); };
-      box.appendChild(btn);
+      box.appendChild(buildDialerRow(c, ''));
     });
   }
   function setDialerStatus(text, isBad, linkHref, linkLabel) {
@@ -6012,17 +6415,32 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       st.appendChild(a);
     }
   }
-  function startQuickCall(rawShip, nick) {
+  function startQuickCall(rawShip, nick, contact) {
     var trimmed = String(rawShip || '').trim().toLowerCase();
     if (!isValidShipPatp(trimmed)) {
       setDialerStatus('Enter a valid Urbit @p (for example, ~sampel-palnet).', true);
       return;
     }
     var s = trimmed.charAt(0) === '~' ? trimmed : ('~' + trimmed);
-    var label = nick ? (nick + ' (' + s + ')') : s;
+    var found = contact || dialerContacts.filter(function(c) { return c.ship === s; })[0] || null;
+    var displayNick = nick || (found && (found.petName || found.nick)) || '';
+    recordCallRecent({
+      ship: s,
+      petName: (found && found.petName) || '',
+      nick: (found && found.nick) || (found ? '' : displayNick),
+      kind: 'outgoing'
+    });
+    var inp = document.getElementById('dialer-input');
+    renderDialerContacts(inp ? inp.value : '');
+
+    var label = displayNick ? (displayNick + ' (' + s + ')') : s;
     var acts = resolveHomeDailyActions();
-    var followHref = acts.chat && acts.chat.href ? acts.chat.href : '/grubbery/contacts';
-    var followLabel = acts.chat && acts.chat.installed ? ('Open ' + acts.chat.label) : 'Open Contacts';
+    var followHref = (acts.dialer && acts.dialer.installed && acts.dialer.href)
+      ? acts.dialer.href
+      : (acts.chat && acts.chat.href ? acts.chat.href : '/grubbery/contacts');
+    var followLabel = (acts.dialer && acts.dialer.installed)
+      ? ('Open ' + acts.dialer.label)
+      : (acts.chat && acts.chat.installed ? ('Open ' + acts.chat.label) : 'Open Contacts');
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(s).then(
         function() { setDialerStatus('Copied ' + label + ' to clipboard.', false, followHref, followLabel); },
@@ -6036,7 +6454,24 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (e && e.preventDefault) e.preventDefault();
     var inp = document.getElementById('dialer-input');
     if (!inp) return;
-    startQuickCall(inp.value, '');
+    var raw = String(inp.value || '').trim();
+    if (isValidShipPatp(raw)) {
+      startQuickCall(raw, '');
+      return;
+    }
+    if (raw) {
+      var recMatches = dialerUtil.filterRecents(readCallRecents(), dialerContacts, raw);
+      if (recMatches.length) {
+        startQuickCall(recMatches[0].ship, recMatches[0].petName || recMatches[0].nick, recMatches[0]);
+        return;
+      }
+      var conMatches = dialerUtil.filterContacts(dialerContacts, raw);
+      if (conMatches.length) {
+        startQuickCall(conMatches[0].ship, conMatches[0].petName || conMatches[0].nick, conMatches[0]);
+        return;
+      }
+    }
+    startQuickCall(raw, '');
   }
   function openQuickDialer() {
     var back = document.getElementById('dialer-backdrop');
@@ -6054,28 +6489,32 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     renderDialerContacts('');
     var seq = ++dialerFetchSeq;
-    fetch('/grubbery/contacts/api/overlays')
-      .then(function(r) { return r.ok ? r.json() : {}; })
-      .then(function(data) {
-        if (seq !== dialerFetchSeq) return;
-        data = data || {};
-        dialerContacts = Object.keys(data).map(function(ship) {
-          var f = data[ship] || {};
-          var nick = (f.nickname && f.nickname.s) || f.nickname || '';
-          if (typeof nick !== 'string') nick = '';
-          return { ship: ship, nick: nick };
-        }).sort(function(a, b) {
-          return (a.nick || a.ship).localeCompare(b.nick || b.ship);
-        });
-        dialerContactsLoaded = true;
-        renderDialerContacts(inp ? inp.value : '');
-      })
-      .catch(function() {
-        if (seq !== dialerFetchSeq) return;
-        dialerContacts = [];
-        dialerContactsLoaded = true;
-        renderDialerContacts('');
+    var fJson = function(url) {
+      return fetch(url)
+        .then(function(r) { return r && r.ok ? r.json() : {}; })
+        .catch(function() { return {}; });
+    };
+    Promise.all([
+      fJson('/grubbery/contacts/api/overlays'),
+      fJson('/grubbery/contacts/api/profiles'),
+      fJson('/~/scry/contacts/v1/all.json'),
+      fJson('/grubbery/contacts/api/book')
+    ]).then(function(res) {
+      if (seq !== dialerFetchSeq) return;
+      dialerContacts = dialerUtil.mergeContacts({
+        overlays: res[0],
+        profiles: res[1],
+        tlon: res[2],
+        book: res[3]
       });
+      dialerContactsLoaded = true;
+      renderDialerContacts(inp ? inp.value : '');
+    }).catch(function() {
+      if (seq !== dialerFetchSeq) return;
+      dialerContacts = [];
+      dialerContactsLoaded = true;
+      renderDialerContacts(inp ? inp.value : '');
+    });
   }
   function closeDialer(e) {
     if (e.target === document.getElementById('dialer-backdrop')) closeDialerNow(true);

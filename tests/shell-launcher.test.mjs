@@ -214,16 +214,22 @@ test('app.js compiles with valid JS syntax', () => {
   assert.doesNotThrow(() => new vm.Script(appJs, { filename: 'app.js' }));
 });
 
-test('home.html cleans up category labels and removes redundant Other and Utilities tabs', () => {
-  assert.match(homeHtml, /data-kind="app"[^>]*>Apps</);
-  assert.match(homeHtml, /data-kind="suite"[^>]*style="display:none"[^>]*>Suites</);
+test('home.html uses single-row top bar, pinned apps above Today, and drops duplicate bottom grid', () => {
+  assert.doesNotMatch(homeHtml, /class="ship-id"/);
+  assert.doesNotMatch(homeHtml, /id="ship-avatar"/);
+  assert.doesNotMatch(homeHtml, /id="daily-actions"/);
+  assert.doesNotMatch(homeHtml, /id="apps-section"/);
+  assert.doesNotMatch(homeHtml, /id="utilities-dock"/);
   assert.doesNotMatch(homeHtml, /data-kind="utility"/);
   assert.doesNotMatch(homeHtml, /data-kind="other"/);
   assert.doesNotMatch(homeHtml, /<option value="other">/);
   assert.match(homeHtml, /<option value="utility">Utilities<\/option>/);
   assert.doesNotMatch(homeHtml, /Boiler Room/);
-  assert.ok(homeHtml.indexOf('data-kind="app"') < homeHtml.indexOf('data-kind="suite"'));
-  assert.match(homeHtml, /id="utilities-strip" class="util-grid"/);
+  assert.match(homeHtml, /id="call-btn"/);
+  assert.match(homeHtml, /id="pinned-section"/);
+  assert.match(homeHtml, /id="pinned-empty"/);
+  assert.ok(homeHtml.indexOf('id="pinned-section"') < homeHtml.indexOf('id="bento-section"'),
+    'Pinned apps section sits above Today');
   assert.doesNotMatch(styleCss, /\.util-grid\s*\{[^}]*overflow-x:\s*auto/);
 });
 
@@ -384,12 +390,12 @@ test('core shell utility SVG icons share unified Utilities theme without double-
   }
 });
 
-test('Bento Today surface, Utilities dock, command filter, and mobile breakpoints wire cleanly', () => {
+test('Bento Today surface, pinned Home header, command filter, and mobile breakpoints wire cleanly', () => {
   assert.match(homeHtml, /id="bento-grid"/);
   assert.match(homeHtml, /id="cmd-input"/);
-  assert.match(homeHtml, /id="utilities-dock"/);
-  assert.match(homeHtml, /id="daily-actions"/);
-  assert.match(homeHtml, /<grubbery-trinity\b[^>]*id="trinity-bar"/);
+  assert.match(homeHtml, /id="call-btn"/);
+  assert.match(homeHtml, /id="pinned-section"/);
+  assert.match(homeHtml, /<grubbery-trinity\b[^>]*id="trinity-bar"[^>]*allow-manage/);
   assert.match(styleCss, /@media\s*\(max-width:\s*900px\)/);
   assert.match(styleCss, /@media\s*\(max-width:\s*640px\)/);
   assert.match(styleCss, /@media\s*\(max-width:\s*420px\)/);
@@ -607,7 +613,7 @@ test('search spans apps and utilities across tabs, Ship Pulse avoids stale defau
   assert.match(styleCss, /color-scheme:\s*dark/);
   assert.match(styleCss, /--on-accent:/);
   assert.doesNotMatch(styleCss, /\.tile-label\s*\{[^}]*z-index\s*:/);
-  assert.match(homeHtml, /class="picker-left"[\s\S]*?id="hidden-btn"/);
+  assert.match(homeHtml, /id="pinned-section"[\s\S]*?id="tiles"/);
 
   // N1: Suite cards wrap .tile-bg inside .tile-icon so .tile-label stays readable
   const suiteCard = vm.runInContext(
@@ -948,7 +954,7 @@ test('Today Calendar card loads live events from both nisfeb/calendar (/apps/cal
     paintTiles();
   `, sandbox);
   assert.equal(byId.get('tile-tabs').classList.contains('single-tab'), false);
-  assert.match(homeHtml, /id="ship-avatar"[^>]*onclick="openMe\(event\)"[^>]*aria-label="Your profile"/);
+  assert.doesNotMatch(homeHtml, /id="ship-avatar"/);
   assert.doesNotMatch(homeHtml, /id="profile-btn"/);
   assert.doesNotMatch(homeHtml, /Live ship pulse/);
 });
@@ -1335,7 +1341,7 @@ test('home dashboard app tiles use clean launchpad icon proportions and tooltip/
   assert.match(mqTouch, /\.tile:not\(\.is-pinned\) \.tile-pin-btn\s*\{\s*display:\s*none;\s*\}/);
 
   const mq640 = extractMediaBlock(styleCss, '@media (max-width: 640px)');
-  assert.match(mq640, /#tiles\s*\{\s*grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(112px,\s*1fr\)\)/);
+  assert.match(mq640, /#tiles\s*\{\s*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
   assert.match(mq640, /\.tile-icon\s*\{\s*width:\s*46px;\s*height:\s*46px;/);
 
   const { sandbox } = makeDom();
