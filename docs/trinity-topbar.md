@@ -9,11 +9,10 @@ Grubbery serves both files from the authenticated shell origin (and mirrors them
 - Script: `/apps/grubbery/trinity-bar.js`
 - Stylesheet (optional layout helpers and pre-upgrade sizing): `/apps/grubbery/trinity-bar.css`
 
-## Three Persistent Upper-Right Controls
+## Persistent Upper-Right Controls
 
-1. **Ask Jake (AI)**: Sparkle trigger with live Armillary status indicator. Opens a self-contained Ask Jake dialog backed by `/apps/grubbery/helper/status`, `/apps/grubbery/helper/ask`, and Armillary quick top-up, or lets the host intercept `trinity-ai-open`.
-2. **3x3 App Matrix**: Nine-dot launcher opening a searchable 3-column grid of installed apps and utilities (Hawk, Terminal, Obelisk, Explorer, Forge, Tools, and third-party desks), with active-app highlighting and Home, Inbox, and Install links.
-3. **Profile / Account**: Circular avatar button anchored at the far upper right. Shows ship `@p` (click to copy), edit profile, Keys & Permissions (`/apps/grubbery/permits`, MCP keys, AI keys), Settings (`/apps/grubbery#settings`), Billing & Subscriptions (live Armillary balance and quick top-up), Inbox badge, and a persistent Light/Dark theme toggle.
+1. **3x3 App Drawer**: Nine-dot launcher opening a searchable 3-column grid of installed apps and utilities (Hawk, Terminal, Obelisk, Explorer, Forge, Tools, and third-party desks), with active-app highlighting, direct pin/unpin buttons for the Home Pinned row, a Hidden apps toggle with one-click Unhide, and Home, Inbox, and Install links.
+2. **Profile / Account**: Circular avatar button anchored at the far upper right. Shows ship `@p` (click to copy), edit profile, Keys & Permissions (`/apps/grubbery/permits`, MCP keys, AI keys), Settings (`/apps/grubbery#settings`), Billing & Subscriptions (live Armillary balance and quick top-up), Inbox badge, and a persistent Light/Dark theme toggle.
 
 ## Mounting in In-Ship Apps
 
@@ -57,8 +56,9 @@ To add center controls (such as search or breadcrumbs), slot an element with `sl
 - `theme`: Optional `"light"` or `"dark"` override. By default, the bar follows `html[data-theme]`, `localStorage['grubbery-theme']`, `/apps/grubbery/launcher.json`, and (in bar mode when none of those are set and `no-host-theme` is not set) `prefers-color-scheme`.
 - `no-document-theme`: Boolean. Prevents the component from toggling `data-theme` on the host document's `<html>` element (useful for light-only or custom-themed host pages).
 - `no-host-theme`: Boolean. Opts `<grubbery-topbar>` out of automatic host CSS theme adoption (and the `prefers-color-scheme` fallback). By default in bar mode, `<grubbery-topbar>` reads inherited host CSS variables via `getComputedStyle(this)` (`--bg`, `--text`, `--muted`/`--text-muted`, `--border`/`--border-strong`, `--border-soft`, `--accent`/`--green`, `--accent-deep`/`--accent-hover`/`--green-deep`, `--on-accent`, `--err`/`--error`/`--red`, `--font`), falling back to `document.body`/`document.documentElement` computed background, text, and non-default font when variables are unset or unparseable. Adoption runs whenever the host background matches the active light/dark polarity, enforces WCAG AA `4.5:1` contrast across bar, popover, hover, and muted surfaces for text, muted text, accents, primary button labels, and errors (falling back to built-in defaults if a mid-gray host cannot reach `4.5:1`), and re-syncs on `<html>` style/class mutations and `lattheme` events. Explicit `--gtb-*` (or `--gtb-light-*` / `--gtb-dark-*`) custom properties always take priority.
+- `allow-manage`: Boolean. Shows a subtle manage (`⋯`) action on tiles inside the 3x3 App Drawer and emits `trinity-tile-manage` when clicked (used by the Home launcher).
 - `trinity-theme-change`: Fired on theme toggle with `detail: { theme }`. Host apps can listen to update app-specific styles immediately.
-- `trinity-ai-open`, `trinity-settings`, `trinity-profile`, `trinity-inbox`, `trinity-install`: Cancelable events fired before fallback navigation or standalone modal opening so host apps can wire custom handlers.
+- `trinity-pin-toggle`, `trinity-unhide`, `trinity-tile-manage`, `trinity-ai-open`, `trinity-settings`, `trinity-profile`, `trinity-inbox`, `trinity-install`: Cancelable events fired before fallback navigation, persistence, or modal opening so host apps can wire custom handlers.
 
 ## Layout Note
 

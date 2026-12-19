@@ -389,7 +389,7 @@ test('Stop button aborts in-flight SSE stream via AbortController and preserves 
   assert.notEqual(env.byId.get('ask-token-meter').textContent, '0 tok', 'partial output counted in token meter');
 });
 
-test('Configurable assistant name updates Settings, Daily Actions, Command Bar, Full-Page Chat, and Trinity bar', async () => {
+test('Configurable assistant name updates Settings, Command Bar, Full-Page Chat, and Trinity bar', async () => {
   const env = makeShellEnv();
   vm.runInContext(`
     applyHelperStatus({
@@ -398,7 +398,8 @@ test('Configurable assistant name updates Settings, Daily Actions, Command Bar, 
     });
   `, env.sb);
 
-  assert.equal(env.byId.get('helper-title').textContent, 'Ask Jake');
+  assert.equal(env.byId.get('helper-title').textContent, 'Ask AI');
+  assert.match(env.byId.get('cmd-input').placeholder, /ask AI/);
 
   // Rename assistant to "Nova" via Settings (also strips braces to prevent placeholder spoofing)
   env.byId.get('pref-assistant-name').value = '  {{Nova}} [bot]  ';
@@ -408,15 +409,14 @@ test('Configurable assistant name updates Settings, Daily Actions, Command Bar, 
   assert.equal(env.byId.get('helper-title').textContent, 'Ask Nova bot');
   assert.match(env.byId.get('cmd-input').placeholder, /ask Nova bot/, 'preserves proper-noun capitalization in command bar');
   assert.match(env.byId.get('helper-followup').placeholder, /Message Nova bot/);
-  assert.match(env.byId.get('daily-actions').textContent, /Ask Nova bot/);
   const savedCall = env.fetchCalls.find((c) => c.url === '/grubbery/tiles/launcher');
   assert.ok(savedCall, 'assistant name persisted to launcher preferences');
   assert.equal(JSON.parse(savedCall.init.body)['assistant-name'], 'Nova bot');
 
-  // Empty name clears custom preference and falls back cleanly to server default (Jake)
+  // Empty name clears custom preference and falls back cleanly to server default (Assistant -> Ask AI)
   env.byId.get('pref-assistant-name').value = '   ';
   vm.runInContext('saveAssistantName();', env.sb);
-  assert.equal(env.byId.get('helper-title').textContent, 'Ask Jake');
+  assert.equal(env.byId.get('helper-title').textContent, 'Ask AI');
 });
 
 test('Low-balance usage indicator highlights in-situ top-up and wires Armillary checkout + live balance refresh', async () => {

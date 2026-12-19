@@ -1,4 +1,4 @@
-::  lib/shell/helper: pure logic for Ask Jake (Armillary-backed shell AI
+::  lib/shell/helper: pure logic for the shell AI assistant (Armillary-backed
 ::  assistant: configuration/funding check, balance formatting, model choice,
 ::  configurable assistant name, system prompt assembly, OpenAI-compatible
 ::  streaming SSE and non-streaming request/response codecs).
@@ -486,7 +486,7 @@
     (scag max cleaned)
   (crip (tufa clipped))
 ::  +clean-assistant-name: normalize user-configured assistant name,
-::  stripping control/markdown chars and falling back to 'Jake'.
+::  stripping control/markdown chars and falling back to 'Assistant'.
 ::
 ++  clean-assistant-name
   |=  raw=@t
@@ -502,7 +502,7 @@
     |-  ^-  tape
     ?~  rev  ~
     ?:(=(' ' i.rev) $(rev t.rev) rev)
-  ?:  =(~ trimmed)  'Jake'
+  ?:  =(~ trimmed)  'Assistant'
   (crip trimmed)
 ::  +replace-all: replace every occurrence of needle in haystack
 ::

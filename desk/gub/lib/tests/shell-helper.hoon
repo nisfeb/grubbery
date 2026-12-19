@@ -274,8 +274,8 @@
   =/  named-prompt=tape
     (trip (build-system-prompt-named:helper 'You are {{ASSISTANT_NAME}}. Ask {{ASSISTANT_NAME}}.' 'Nova' ctx))
   ;:  weld
-    (expect-eq:test !>('Jake') !>((clean-assistant-name:helper '')))
-    (expect-eq:test !>('Jake') !>((clean-assistant-name:helper '   ')))
+    (expect-eq:test !>('Assistant') !>((clean-assistant-name:helper '')))
+    (expect-eq:test !>('Assistant') !>((clean-assistant-name:helper '   ')))
     (expect-eq:test !>('Scout admin') !>((clean-assistant-name:helper '  Scout [admin]  ')))
     (expect-eq:test !>('Nova') !>((clean-assistant-name:helper '{{Nova}}')))
     (expect-eq:test !>(%.y) !>((is-low-balance:helper s-low)))

@@ -550,7 +550,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   // the gear: Settings, a menu of the ship's own controls, and the ship
   function openSettings() {
     setMenu();
-    document.getElementById('pref-solo').checked = !prefs['hide-solo-suites'];
     var nameInp = document.getElementById('pref-assistant-name');
     if (nameInp) nameInp.value = getAssistantName();
     var resetBtn = document.getElementById('reset-layout-btn');
@@ -1093,9 +1092,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   bellFetch();
 
   var tilesDiv = document.getElementById('tiles');
-  // the strip of desks and the "inside X" line live ABOVE the scrolling
-  // grid, so they stay put while that desk's apps scroll
-  var tilesTop = document.getElementById('tiles-top');
   var editBack = document.getElementById('edit-backdrop');
   var editTitle = document.getElementById('edit-title');
   var editJson = document.getElementById('edit-json');
@@ -1476,8 +1472,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   // — and clicking it opens the tiles that desk installed, in a row
   // beneath it. A desk whose apps are not up yet still gets a card, which
   // is how you find out you installed something that never started.
-  var deskCards = [];
-  var openSuite = null;
   // launcher preferences, kept on the ship (see +read-launcher). The page
   // never holds the defaults: what the endpoint answers IS the setting.
   var prefs = {};
@@ -1576,7 +1570,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var pinSet = {};
     for (var i = 0; i < pinned.length; i++) pinSet[pinned[i]] = true;
     var list = allTiles.filter(function(t) {
-      if (t.hidden && !showingHidden) return false;
+      if (t.hidden) return false;
       return ((t.title || '') + ' ' + (t.info || '') + ' ' + (t.name || '')).toLowerCase().indexOf(ql) >= 0;
     });
     list.sort(function(a, b) {
@@ -1617,7 +1611,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function buildCmdResultsSig(q, items) {
     var parts = [
       q,
-      showingHidden ? '1' : '0',
       (helperStatus && helperStatus.ready) ? '1' : '0',
       helperNeedsTopup() ? '1' : '0',
       helperStatus ? helperStatus.balance_text : ''
@@ -1878,7 +1871,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (inp) inp.setAttribute('aria-activedescendant', 'cmd-opt-' + cmdActiveIdx);
   }
 
-  // -- Ask Jake (full-page streaming AI chat powered by Armillary) --
+  // -- Shell AI Assistant (full-page streaming AI chat powered by Armillary) --
   var helperUtil = (function() {
     var trinity = (typeof window !== 'undefined' && window.grubberyTrinity) || null;
     var LOW_BALANCE_MICRO = (trinity && typeof trinity.LOW_BALANCE_MICRO === 'number')
@@ -1902,12 +1895,16 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         .replace(/[\u0000-\u001f[\]()``{}]/g, '')
         .replace(/\s+/g, ' ')
         .trim();
-      if (!s) return 'Jake';
+      if (!s) return 'Assistant';
       var chars = Array.from(s);
-      return chars.length > 32 ? chars.slice(0, 32).join('').trim() || 'Jake' : s;
+      return chars.length > 32 ? chars.slice(0, 32).join('').trim() || 'Assistant' : s;
     }
     function assistantTitle(name) {
-      return 'Ask ' + cleanAssistantName(name);
+      if (trinity && typeof trinity.assistantTitle === 'function') {
+        return trinity.assistantTitle(name);
+      }
+      var n = cleanAssistantName(name);
+      return n.toLowerCase() === 'assistant' ? 'Ask AI' : ('Ask ' + n);
     }
     function formatMicroUsd(micro, free) {
       if (trinity && typeof trinity.formatMicroUsd === 'function') {
@@ -2149,9 +2146,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var helperStatus = {
     ready: false, configured: false, funded: false, free: false, low_balance: false,
     balance_micro: 0, balance_text: '', mode: 'none', vendor: '', model: '',
-    assistant_name: 'Jake', topup_endpoint: '/apps/armillary/api/checkout'
+    assistant_name: 'Assistant', topup_endpoint: '/apps/armillary/api/checkout'
   };
-  var helperServerDefaultName = 'Jake';
+  var helperServerDefaultName = 'Assistant';
   var helperStatusLoaded = false;
   var helperTurns = [];
   var helperBusy = false;
@@ -2199,7 +2196,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function getAssistantName() {
     var fromPrefs = prefs && typeof prefs['assistant-name'] === 'string' && prefs['assistant-name'].trim();
     var fromStatus = helperStatus && typeof helperStatus.assistant_name === 'string' && helperStatus.assistant_name.trim();
-    return helperUtil.cleanAssistantName(fromPrefs || fromStatus || 'Jake');
+    return helperUtil.cleanAssistantName(fromPrefs || fromStatus || 'Assistant');
   }
 
   function getAssistantTitle() {
@@ -2209,21 +2206,21 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function syncAssistantNameUI() {
     var name = getAssistantName();
     var title = getAssistantTitle();
+    var msgTarget = name.toLowerCase() === 'assistant' ? 'AI' : name;
     var ttlEl = document.getElementById('helper-title');
     if (ttlEl) ttlEl.textContent = title;
     var view = document.getElementById('ask-view');
     if (view) view.setAttribute('aria-label', title);
     var fInp = document.getElementById('helper-followup');
     if (fInp) {
-      fInp.placeholder = 'Message ' + name + ' about your ship, friends, or apps\u2026';
-      fInp.setAttribute('aria-label', 'Message ' + name);
+      fInp.placeholder = 'Message ' + msgTarget + ' about your ship, friends, or apps\u2026';
+      fInp.setAttribute('aria-label', 'Message ' + msgTarget);
     }
     var nameInp = document.getElementById('pref-assistant-name');
     if (nameInp && document.activeElement !== nameInp) nameInp.value = name;
     syncCmdBarHelperUI();
     if (cmdQuery) renderCmdResults();
     if (helperModalOpen() && !helperTurns.length) renderHelperBody();
-    if (typeof renderDailyActions === 'function') renderDailyActions();
     if (typeof syncTrinityBar === 'function') syncTrinityBar();
   }
 
@@ -2235,7 +2232,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var raw = String(inp.value || '').trim();
     if (!raw) {
       prefs['assistant-name'] = '';
-      helperStatus.assistant_name = helperServerDefaultName || 'Jake';
+      helperStatus.assistant_name = helperServerDefaultName || 'Assistant';
       inp.value = getAssistantName();
       savePrefs({ 'assistant-name': '' });
       syncAssistantNameUI();
@@ -2415,7 +2412,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             updateHelperBalanceUI();
             if (cmdQuery) renderCmdResults();
             if (helperModalOpen()) renderHelperBody();
-            if (typeof renderDailyActions === 'function') renderDailyActions();
             if (typeof syncTrinityBar === 'function') syncTrinityBar();
           }
           var row = (acct && acct.checkouts && acct.checkouts[nonce]) || {};
@@ -2580,15 +2576,17 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var askBtn = document.getElementById('cmd-ask');
     var ready = !!(helperStatus && helperStatus.ready);
     var needsTopup = helperNeedsTopup();
+    var aName = getAssistantName();
     var aTitle = getAssistantTitle();
+    var askPhrase = aName.toLowerCase() === 'assistant' ? 'ask AI' : ('ask ' + aName);
     if (bar) bar.classList.toggle('helper-ready', ready);
     if (inp) {
       inp.placeholder = ready
-        ? ('Jump to app, utility, or ask ' + getAssistantName() + '\u2026')
-        : 'Jump to app or utility\u2026';
+        ? ('Search apps or ' + askPhrase + '\u2026')
+        : 'Search apps or utilities\u2026';
       inp.setAttribute('aria-label', ready
-        ? ('Filter apps and utilities, or ' + aTitle)
-        : 'Filter apps and utilities');
+        ? ('Search apps and utilities, or ' + aTitle)
+        : 'Search apps and utilities');
     }
     if (askBtn) {
       var q = helperUtil.stripQuestionPrefix(cmdQuery);
@@ -2713,7 +2711,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       mode: typeof st.mode === 'string' ? st.mode : 'none',
       vendor: typeof st.vendor === 'string' ? st.vendor : '',
       model: typeof st.model === 'string' ? st.model : '',
-      assistant_name: helperServerDefaultName || 'Jake',
+      assistant_name: helperServerDefaultName || 'Assistant',
       topup_endpoint: helperUtil.safeTopupEndpoint(st.topup_endpoint)
     };
     syncAssistantNameUI();
@@ -2748,7 +2746,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           updateHelperBalanceUI();
           if (cmdQuery) renderCmdResults();
           if (helperModalOpen() && !helperTurns.length && !helperBusy) renderHelperBody();
-          if (typeof renderDailyActions === 'function') renderDailyActions();
           if (typeof syncTrinityBar === 'function') syncTrinityBar();
         }
       })
@@ -2983,7 +2980,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       wel.appendChild(h2);
 
       var wp = document.createElement('p');
-      wp.textContent = 'Ask ' + aName + ' how to use your Groundwire ship, find friends, manage permissions, or troubleshoot apps.';
+      wp.textContent = aTitle + ' how to use your Groundwire ship, find friends, manage permissions, or troubleshoot apps.';
       wel.appendChild(wp);
 
       if (!helperStatusLoaded) {
@@ -3474,101 +3471,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       try { opener.focus(); } catch (e) {}
     }
   }
-  function paintUtilitiesDock() {
-    var dock = document.getElementById('utilities-dock');
-    var strip = document.getElementById('utilities-strip');
-    if (!dock || !strip) return;
-    if (showingHidden) {
-      dock.style.display = 'none';
-      return;
-    }
-    var utils = allTiles.filter(function(t) {
-      return !t.hidden && tabOf(t) === 'utility';
-    });
-    if (!utils.length) {
-      dock.style.display = 'none';
-      return;
-    }
-    var grouped = tileLayout.partitionAndOrder(utils, getPinned(), getOrder());
-    var ordered = grouped.pinned.concat(grouped.unpinned);
-    dock.style.display = '';
-    strip.innerHTML = '';
-    ordered.forEach(function(t) {
-      var card = document.createElement('div');
-      card.className = 'util-pill' + (t.suspended ? ' suspended' : '');
-      card.dataset.tile = t.name;
-      card.title = t.info || t.title || t.name;
-      var ico = document.createElement('span');
-      ico.className = 'util-pill-ico';
-      if (t.color) ico.style.backgroundColor = t.color;
-      if (t.image) {
-        var img = document.createElement('img');
-        img.src = t.image;
-        img.alt = '';
-        img.onerror = function() {
-          this.style.display = 'none';
-          ico.textContent = ((t.title || t.name || '?').trim().charAt(0) || '?').toUpperCase();
-        };
-        ico.appendChild(img);
-      } else {
-        ico.textContent = ((t.title || t.name || '?').trim().charAt(0) || '?').toUpperCase();
-      }
-      card.appendChild(ico);
-      var body = document.createElement('div');
-      body.className = 'util-pill-body';
-      var ttl = document.createElement('div');
-      ttl.className = 'util-pill-title';
-      ttl.textContent = t.title || t.name;
-      body.appendChild(ttl);
-      if (t.suspended) {
-        var stag = document.createElement('span');
-        stag.className = 'util-pill-tag';
-        stag.textContent = 'Suspended';
-        body.appendChild(stag);
-      } else if (t.info) {
-        var inf = document.createElement('div');
-        inf.className = 'util-pill-info';
-        inf.textContent = t.info;
-        body.appendChild(inf);
-      }
-      card.appendChild(body);
-      if (t.href && safeUrl(t.href)) {
-        var a = document.createElement('a');
-        a.className = 'util-pill-link';
-        a.href = t.href;
-        a.target = '_blank';
-        a.rel = 'noopener';
-        a.setAttribute('aria-label', (t.title || t.name) + (t.suspended ? ' (Suspended)' : ''));
-        card.appendChild(a);
-      }
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'util-pill-menu tile-menu-btn';
-      btn.title = isAppTile(t) ? 'App settings' : 'Tile settings';
-      btn.setAttribute('aria-label', btn.title);
-      btn.setAttribute('aria-haspopup', 'menu');
-      btn.setAttribute('aria-expanded', 'false');
-      btn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>';
-      btn.onclick = function(e) { e.preventDefault(); e.stopPropagation(); openTileMenu(card, btn, t.name); };
-      card.appendChild(btn);
-      card.addEventListener('contextmenu', function(e) {
-        e.preventDefault();
-        e.stopPropagation();
-        openTileMenu(card, btn, t.name, { x: e.clientX, y: e.clientY });
-      });
-      strip.appendChild(card);
-    });
-  }
-  function updateClock() {
-    var el = document.getElementById('ship-date');
-    if (!el) return;
-    try {
-      var now = new Date();
-      var day = now.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
-      var tm = now.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-      el.textContent = day + ' \u00b7 ' + tm;
-    } catch (e) {}
-  }
   function parseProfileHex(raw) {
     if (typeof raw !== 'string') return '';
     var s = raw.trim();
@@ -3594,44 +3496,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     profile = profile || {};
     currentShipProfile = {
       avatar: profile.avatar || '',
-      color: profile.color || '',
+      color: parseProfileHex(profile.color) || '',
       nickname: profile.nickname || ''
     };
     if (typeof syncTrinityBar === 'function') syncTrinityBar();
-    var box = document.getElementById('ship-avatar');
-    if (!box) return;
-    var avatar = profile.avatar || '';
-    var color = parseProfileHex(profile.color || '');
-    var label = (profile.nickname || profShip || '').replace(/^~/, '').trim();
-    var chars = label ? Array.from(label) : [];
-    var initial = chars.length ? chars[0].toUpperCase() : '~';
-    box.innerHTML = '';
-    if (color) {
-      box.style.backgroundColor = color;
-      box.style.color = isLightColor(color) ? '#14161c' : '#ffffff';
-    } else {
-      box.style.backgroundColor = '';
-      box.style.color = '';
-    }
-    var fb = document.createElement('span');
-    fb.id = 'ship-avatar-fallback';
-    fb.className = 'brand-avatar-fallback';
-    fb.setAttribute('aria-hidden', 'true');
-    fb.textContent = initial;
-    if (avatar && safeUrl(avatar)) {
-      var img = document.createElement('img');
-      img.referrerPolicy = 'no-referrer';
-      img.src = avatar;
-      img.alt = '';
-      img.onerror = function() {
-        if (this.parentNode !== box) return;
-        this.remove();
-        box.appendChild(fb);
-      };
-      box.appendChild(img);
-    } else {
-      box.appendChild(fb);
-    }
   }
   function loadShipAvatar() {
     var readContactsSelf = function() {
@@ -3664,8 +3532,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     });
   }
   function loadHeaderMeta() {
-    updateClock();
-    setInterval(updateClock, 60000);
     fetch('/apps/grubbery/profile.json')
       .then(function(r) { return r.json(); })
       .then(function(p) {
@@ -3673,14 +3539,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         if (!ship) return;
         profShip = ship;
         meShip = ship;
-        var el = document.getElementById('ship-patp');
-        if (el) el.textContent = ship;
         meShipShow();
-        var fb = document.getElementById('ship-avatar-fallback');
-        if (fb && fb.textContent === '~') {
-          var ch = ship.replace(/^~/, '').trim().charAt(0);
-          if (ch) fb.textContent = ch.toUpperCase();
-        }
         renderBento();
         if (typeof syncTrinityBar === 'function') syncTrinityBar();
       })
@@ -4263,10 +4122,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var sec = document.getElementById('bento-section');
     var grid = document.getElementById('bento-grid');
     if (!sec || !grid) return;
-    if (showingHidden) {
-      sec.classList.add('is-hidden');
-      return;
-    }
 
     var allAsks = bellNotes.filter(function(x) { return !!x.ask; });
     var allNotes = bellNotes.filter(function(x) { return !x.ask; });
@@ -4368,9 +4223,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
   // serialize preference POSTs and coalesce rapid drags/pins so an older
   // write can never land after a newer one on the ship.
+  var prefRollback = {};
+  function clonePrefVal(v) {
+    return Array.isArray(v) ? v.slice() : v;
+  }
   function flushPrefs() {
     if (prefFlushInFlight || !prefPendingPatch) return;
     var body = prefPendingPatch;
+    var sentKeys = Object.keys(body);
     prefPendingPatch = null;
     prefFlushInFlight = true;
     fetch('/grubbery/tiles/launcher', {
@@ -4378,7 +4238,27 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body)
     })
-      .catch(function() {})
+      .then(function(r) {
+        if (!r || !r.ok) throw new Error('HTTP ' + (r ? r.status : 0));
+        sentKeys.forEach(function(k) {
+          if (!prefPendingPatch || !Object.prototype.hasOwnProperty.call(prefPendingPatch, k)) {
+            delete prefRollback[k];
+          }
+        });
+      })
+      .catch(function() {
+        var rolledBack = false;
+        sentKeys.forEach(function(k) {
+          if (prefPendingPatch && Object.prototype.hasOwnProperty.call(prefPendingPatch, k)) return;
+          if (Object.prototype.hasOwnProperty.call(prefRollback, k)) {
+            if (prefRollback[k] === undefined) delete prefs[k];
+            else prefs[k] = clonePrefVal(prefRollback[k]);
+            delete prefRollback[k];
+            rolledBack = true;
+          }
+        });
+        if (rolledBack) paintTiles();
+      })
       .then(function() {
         prefFlushInFlight = false;
         if (prefPendingPatch) flushPrefs();
@@ -4388,16 +4268,24 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (!patch || typeof patch !== 'object') return;
     if (!prefPendingPatch) prefPendingPatch = {};
     Object.keys(patch).forEach(function(k) {
+      if (!Object.prototype.hasOwnProperty.call(prefRollback, k)) {
+        prefRollback[k] = clonePrefVal(prefs[k]);
+      }
       prefs[k] = patch[k];
       prefPendingPatch[k] = patch[k];
     });
     paintTiles();
     flushPrefs();
   }
-  function savePref(key, val) {
-    var patch = {};
-    patch[key] = val;
-    savePrefs(patch);
+  function setPinTile(name, shouldPin) {
+    if (!name) return;
+    var cur = getPinned();
+    var has = cur.indexOf(name) >= 0;
+    if (!!shouldPin === has) return;
+    var next = shouldPin
+      ? cur.concat([name])
+      : cur.filter(function(n) { return n !== name; });
+    savePrefs({ pinned: next });
   }
   function togglePinTile(name) {
     var next = tileLayout.togglePin(name, getPinned(), getOrder());
@@ -4411,259 +4299,20 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       closeProfileNow();
     });
   }
-  // Empty suites (0 visible apps, e.g. an unpopulated Groundwire Suite) are
-  // never shown on the dashboard; admins can still inspect or remove them
-  // under Installed Apps. When hide-solo-suites is on (the default),
-  // single-app desks are folded away too so Suites only shows multi-app desks.
-  function suitesShown() {
-    var minKids = prefs['hide-solo-suites'] ? 2 : 1;
-    return deskCards.filter(function(d) { return kidsOf(d).length >= minKids; });
-  }
-  // a desk tile's root is /apps/shell/desks/<desk>/desk/data/<instance>, or
-  // the desk root /apps/shell/desks/<desk> itself
-  function suiteOf(t) {
-    var m = /^\/apps\/shell\/desks\/([^/]+)(\/|$)/.exec(t.root || '');
-    return m ? m[1] : null;
-  }
-  function buildSuite(d, kids) {
-    var card = document.createElement('div');
-    card.className = d.icon ? 'tile suite-card has-img' : 'tile suite-card';
-    if (isLightColor(d.color)) card.classList.add('light-bg');
-    var ico = document.createElement('div');
-    ico.className = 'tile-icon';
-    var bg = document.createElement('div');
-    bg.className = 'tile-bg';
-    bg.style.backgroundColor = d.color || '#333';
-    ico.appendChild(bg);
-    var init = document.createElement('span');
-    init.className = 'tile-initial';
-    init.setAttribute('aria-hidden', 'true');
-    init.textContent = ((d.title || d.name || '?').trim().charAt(0) || '?').toUpperCase();
-    ico.appendChild(init);
-    if (d.icon) {
-      var img = document.createElement('img');
-      img.className = 'tile-img';
-      img.draggable = false;
-      img.src = d.icon;
-      img.onload = function() { card.classList.add('loaded'); };
-      img.onerror = function() {
-        this.style.display = 'none';
-        card.classList.remove('has-img');
-        card.classList.add('loaded');
-      };
-      ico.appendChild(img);
-    }
-    card.appendChild(ico);
-    var lbl = document.createElement('div');
-    lbl.className = 'tile-label';
-    var ttl = document.createElement('div');
-    ttl.className = 'tile-title';
-    ttl.textContent = d.title || d.name;
-    lbl.appendChild(ttl);
-    var desc = document.createElement('div');
-    desc.className = 'tile-desc';
-    desc.textContent = d.info || (kids.length ? kids.length + (kids.length === 1 ? ' app' : ' apps')
-                                              : 'nothing running yet');
-    lbl.appendChild(desc);
-    card.appendChild(lbl);
-    var acts = document.createElement('div');
-    acts.className = 'tile-actions';
-    var mg = document.createElement('button');
-    mg.className = 'tile-edit';
-    mg.textContent = 'view';
-    mg.onclick = function(e) {
-      e.preventDefault();
-      e.stopPropagation();
-      viewSuite(d, kids);
-    };
-    acts.appendChild(mg);
-    card.appendChild(acts);
-    card.onclick = function() {
-      openSuite = (openSuite === d.name) ? null : d.name;
-      // a different desk's apps start at the top, not wherever the last
-      // desk's list happened to be scrolled to
-      tilesDiv.scrollTop = 0;
-      paintTiles();
-    };
-    return card;
-  }
-  function kidsOf(d) {
-    return allTiles.filter(function(t) { return !t.hidden && suiteOf(t) === d.name; });
-  }
-  // suite cards are CACHED, like grid tiles: a rebuilt card re-creates its
-  // <img>, and .tile.has-img:not(.loaded) hides a tile until the image
-  // fires onload — so rebuilding the row on every click made the whole row
-  // collapse and re-expand. Built once, reused, only the outline changes.
-  var suiteEls = {};
-  var stripScroll = 0;
-  function suiteSig(d, kids) {
-    return [d.title, d.info, d.color, d.icon, kids.length].join('\u0000');
-  }
-  function getSuiteEl(d, kids) {
-    var c = suiteEls[d.name], sig = suiteSig(d, kids);
-    if (c && c.sig === sig) return c.el;
-    var el = buildSuite(d, kids);
-    suiteEls[d.name] = { el: el, sig: sig };
-    return el;
-  }
-  // nothing open: the desks are an ordinary grid of tiles, like any other
-  // tab. Open one and they become a row along the top — same tiles, same
-  // size, scrolled sideways — with its apps in the grid below. Clicking
-  // the open one again closes it and the grid comes back.
-  function paintSuites() {
-    while (tilesDiv.firstChild) tilesDiv.removeChild(tilesDiv.firstChild);
-    if (!suitesShown().length) {
-      tilesDiv.appendChild(emptyNote(deskCards.length
-        ? 'every desk here ships a single app \u2014 see Apps, or show them in Settings'
-        : 'no desks installed'));
-      return;
-    }
-    var shown = suitesShown();
-    var open = shown.filter(function(d) { return d.name === openSuite; })[0];
-    if (!open) {
-      openSuite = null;
-      shown.forEach(function(d) {
-        var el = getSuiteEl(d, kidsOf(d));
-        el.classList.remove('sel');
-        tilesDiv.appendChild(el);
-      });
-      return;
-    }
-    var strip = document.createElement('div');
-    strip.className = 'suite-strip';
-    shown.forEach(function(d) {
-      var card = getSuiteEl(d, kidsOf(d));
-      card.classList.toggle('sel', d.name === open.name);
-      strip.appendChild(card);
-    });
-    // the row keeps where it was scrolled to: switching suites must not
-    // slide the desks out from under the pointer
-    strip.onscroll = function() { stripScroll = strip.scrollLeft; };
-    tilesTop.appendChild(strip);
-    strip.scrollLeft = stripScroll;
-    // say where you are: the grid below is one desk's apps, not the
-    // launcher's, and nothing else on the page says so
-    var line = document.createElement('div');
-    line.className = 'suite-inside';
-    var lbl = document.createElement('span');
-    lbl.className = 'suite-inside-label';
-    lbl.appendChild(document.createTextNode('inside '));
-    var nm = document.createElement('b');
-    nm.textContent = open.title || open.name;
-    lbl.appendChild(nm);
-    if (open.info) lbl.appendChild(document.createTextNode(' \u00b7 ' + open.info));
-    line.appendChild(lbl);
-    tilesTop.appendChild(line);
-    var kids = kidsOf(open);
-    if (!kids.length) {
-      var e = document.createElement('div');
-      e.className = 'empty';
-      e.textContent = (open.title || open.name) +
-        ' has no running apps \u2014 check its permissions, or open the desk';
-      tilesDiv.appendChild(e);
-      return;
-    }
-    paintTileGroup(kids, 'More', true);
-  }
 
-  // clicking away closes the open suite: anywhere that is not a tile and
-  // not the row itself, so the gaps and the page around the grid all work
-  // and clicking an app in it still opens the app.
-  document.addEventListener('click', function(e) {
-    if (!openSuite || tileTab !== 'suite') return;
-    if (!e.target.closest) return;
-    if (e.target.closest('.tile, .suite-strip, .tiles-sep')) return;
-    // an overlay sits on top of the grid rather than being part of it, so a
-    // click inside one — the tile card, a dialog, the desks panel, a tile
-    // menu — is not a click away from the open suite. That includes the
-    // backdrop itself, which dismisses the overlay and nothing behind it.
-    if (e.target.closest('#edit-backdrop, #get-backdrop, .dlg-back, .tile-menu')) return;
-    openSuite = null;
-    paintTiles();
-  });
-
-  // hidden tiles are kept entirely out of the home grid. A header "Hidden · N"
-  // button switches the grid to a hidden-only view, where each tile's view
-  // modal offers "unhide". The button hides itself when nothing is hidden.
-  var showingHidden = false;
   var allTiles = [];
-  // 'loading' until the first tiles.json lands, so an empty grid during the
-  // fetch shows a spinner rather than claiming the tab is empty. A reload
-  // with tiles already on screen stays 'ready': the old grid keeps showing
-  // while the new data is in flight.
   var tilesState = 'loading';   // loading | ready | failed
-  // what an empty grid shows, which depends on why it is empty
-  function emptyNote(msg) {
-    var d = document.createElement('div');
-    d.className = 'empty';
-    if (tilesState === 'loading') {
-      d.className = 'empty spinning';
-      d.appendChild(document.createElement('div')).className = 'spinner';
-    } else if (tilesState === 'failed') {
-      d.textContent = 'failed to load tiles';
-    } else {
-      d.textContent = msg;
-    }
-    return d;
-  }
-  // Which launcher section is showing: 'app' (primary apps), 'suite'
-  // (non-empty multi-app desks), or 'utility' (Utilities: foundational
-  // infrastructure and system utilities). Any tile whose kind is not
-  // explicitly an infrastructure/utility kind lands in 'app' so primary
-  // third-party apps never vanish into a junk drawer.
   var UTILITY_KINDS = {
     utility: true,
     infra: true,
     infrastructure: true,
     system: true
   };
-  var tileTab = 'app';
   function kindOf(t) { return (t && t.kind) || 'app'; }
   function tabOf(t) {
     var k = String(kindOf(t)).toLowerCase();
     return UTILITY_KINDS[k] ? 'utility' : 'app';
   }
-  function syncTabButtons() {
-    Array.prototype.forEach.call(document.querySelectorAll('#tile-tabs .ttab'), function(b) {
-      b.classList.toggle('active', b.getAttribute('data-kind') === tileTab);
-    });
-  }
-  function updateSuiteTab() {
-    var tabsEl = document.getElementById('tile-tabs');
-    var btn = document.querySelector('#tile-tabs .ttab[data-kind="suite"]');
-    var appBtn = document.querySelector('#tile-tabs .ttab[data-kind="app"]');
-    var hasSuites = suitesShown().length > 0;
-    if (btn) btn.style.display = hasSuites ? '' : 'none';
-    if (tabsEl) tabsEl.classList.toggle('single-tab', !hasSuites);
-    if (appBtn) appBtn.setAttribute('tabindex', hasSuites ? '0' : '-1');
-    if (!hasSuites && tileTab === 'suite') {
-      openSuite = null;
-      tileTab = 'app';
-      syncTabButtons();
-    }
-  }
-  function setTileTab(k) {
-    if (k !== 'suite') k = 'app';
-    if (k === 'suite' && !suitesShown().length) k = 'app';
-    tileTab = k;
-    syncTabButtons();
-    paintTiles();
-  }
-  function toggleHiddenView() { showingHidden = !showingHidden; paintTiles(); }
-  function updateHiddenBtn(n) {
-    var b = document.getElementById('hidden-btn');
-    if (!b) return;
-    b.style.display = (n || showingHidden) ? '' : 'none';
-    b.textContent = showingHidden ? '← Home' : ('Hidden · ' + n);
-    b.classList.toggle('active', showingHidden);
-  }
-  // built tile DOM nodes are CACHED by name and reused across tab switches,
-  // so an <img> loads once and never reloads when you flip tabs. A tile is
-  // rebuilt only when its own content changes (sig mismatch) or a fresh
-  // tiles.json arrives (cache cleared in renderTiles). Because a tab only
-  // builds the nodes it actually shows, the first paint builds just the
-  // active tab — the others build lazily on first visit, so the active tab
-  // loads first with no work spent on tabs you never open.
   var tileEls = {};  // name -> { el, sig }
   var loadingTile = document.getElementById('loading-tile');
   function tileSig(t) {
@@ -4691,92 +4340,40 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     return el;
   }
-  function makeSectionSep(label, section) {
-    var sep = document.createElement('div');
-    sep.className = 'tiles-sep';
-    sep.dataset.section = section;
-    sep.textContent = label;
-    return sep;
-  }
-  function paintTileGroup(list, unpinnedLabel, reorderable) {
-    if (!reorderable) {
-      list.forEach(function(t) {
-        tilesDiv.appendChild(syncTileEl(getTileEl(t), isTilePinned(t.name), false));
-      });
-      return;
-    }
-    var grouped = tileLayout.partitionAndOrder(list, getPinned(), getOrder());
-    if (grouped.pinned.length) {
-      tilesDiv.appendChild(makeSectionSep('Pinned', 'pinned'));
-      grouped.pinned.forEach(function(t) {
-        tilesDiv.appendChild(syncTileEl(getTileEl(t), true, true));
-      });
-      if (grouped.unpinned.length) {
-        tilesDiv.appendChild(makeSectionSep(unpinnedLabel || 'All', 'unpinned'));
-      }
-    }
-    grouped.unpinned.forEach(function(t) {
-      tilesDiv.appendChild(syncTileEl(getTileEl(t), false, true));
-    });
-  }
-  function tabSectionLabel(tab) {
-    if (tab === 'utility') return 'Utilities';
-    return 'Apps';
+  function openAppDrawer() {
+    var tb = document.getElementById('trinity-bar');
+    if (tb && typeof tb.openPanel === 'function') tb.openPanel('matrix');
   }
   function currentGridTiles() {
-    if (showingHidden) return [];
-    if (tileTab === 'suite') {
-      if (!openSuite) return [];
-      var open = suitesShown().filter(function(d) { return d.name === openSuite; })[0];
-      return open ? kidsOf(open) : [];
-    }
     return allTiles.filter(function(t) {
-      if (t.hidden) return false;
-      return tabOf(t) === tileTab;
+      return !t.hidden && isTilePinned(t.name);
     });
   }
   function paintTiles() {
     closeTileMenu(false);
-    while (tilesTop.firstChild) tilesTop.removeChild(tilesTop.firstChild);
-    updateSuiteTab();
-    tilesDiv.classList.toggle('hidden-view', showingHidden);
-    var tabsEl = document.getElementById('tile-tabs');
-    if (tileTab === 'suite' && !showingHidden) {
-      if (tabsEl) tabsEl.style.display = '';
-      paintSuites();
-      updateHiddenBtn(allTiles.filter(function(t) { return t.hidden; }).length);
-      paintUtilitiesDock();
-      renderDailyActions();
-      renderBento();
-      renderCmdResults();
-      syncTrinityBar();
-      return;
-    }
-    var visible = allTiles.filter(function(t) { return !t.hidden; });
-    var hidden = allTiles.filter(function(t) { return t.hidden; });
-    if (showingHidden && !hidden.length) showingHidden = false;
-    tilesDiv.classList.toggle('hidden-view', showingHidden);
-    // the hidden view shows every hidden tile regardless of section; normal
-    // view splits into Apps and Utilities while command bar results render
-    // directly under #cmd-bar in #cmd-results.
-    var list = showingHidden
-      ? hidden
-      : visible.filter(function(t) { return tabOf(t) === tileTab; });
-    // the tab bar is only meaningful in the normal view.
-    if (tabsEl) tabsEl.style.display = showingHidden ? 'none' : '';
-    // detach current children WITHOUT destroying the cached nodes (innerHTML
-    // '' would delete them and force an image reload next time).
+    var emptyBox = document.getElementById('pinned-empty');
     while (tilesDiv.firstChild) tilesDiv.removeChild(tilesDiv.firstChild);
-    if (!list.length) {
-      var msg = showingHidden ? 'No hidden tiles' : 'No apps yet';
-      tilesDiv.appendChild(emptyNote(msg));
+    if (tilesState === 'loading' && !allTiles.length) {
+      if (tilesDiv.style) tilesDiv.style.display = '';
+      if (emptyBox && emptyBox.style) emptyBox.style.display = 'none';
+      if (loadingTile) tilesDiv.appendChild(loadingTile);
+    } else if (tilesState === 'error' && !allTiles.length) {
+      if (tilesDiv.style) tilesDiv.style.display = 'none';
+      if (emptyBox && emptyBox.style) emptyBox.style.display = 'none';
     } else {
-      paintTileGroup(list, tabSectionLabel(tileTab), !showingHidden);
-      if (loadingTile && !showingHidden) tilesDiv.appendChild(loadingTile);
+      var pinnedVisible = currentGridTiles();
+      var orderedPinned = tileLayout.partitionAndOrder(pinnedVisible, getPinned(), getOrder()).pinned;
+      if (!orderedPinned.length) {
+        if (tilesDiv.style) tilesDiv.style.display = 'none';
+        if (emptyBox && emptyBox.style) emptyBox.style.display = '';
+      } else {
+        if (tilesDiv.style) tilesDiv.style.display = '';
+        if (emptyBox && emptyBox.style) emptyBox.style.display = 'none';
+        orderedPinned.forEach(function(t) {
+          tilesDiv.appendChild(syncTileEl(getTileEl(t), true, true));
+        });
+      }
     }
-    updateHiddenBtn(hidden.length);
-    paintUtilitiesDock();
-    renderDailyActions();
     renderBento();
     renderCmdResults();
     syncTrinityBar();
@@ -4827,17 +4424,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
   function updateDropTarget(clientX, clientY, directTarget) {
     if (!dragState) return;
-    var sep = directTarget && directTarget.closest ? directTarget.closest('.tiles-sep[data-section]') : null;
-    if (sep && sep.parentNode === tilesDiv) {
-      if (dropIndicatorEl !== sep) {
-        clearDropIndicator();
-        dropIndicatorEl = sep;
-      }
-      sep.classList.add('drop-over');
-      dragState.section = sep.dataset.section;
-      dragState.targetName = null;
-      return;
-    }
     var tile = directTarget && directTarget.closest ? directTarget.closest('.tile.reorderable[data-tile]') : null;
     if (!tile || tile.parentNode !== tilesDiv) {
       tile = nearestTileAt(clientX, clientY);
@@ -4874,7 +4460,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
   }
   tilesDiv.addEventListener('dragstart', function(e) {
-    if (showingHidden) return;
     var target = e.target;
     if (target && target.closest && target.closest('.tile-actions, .tile-warn')) {
       e.preventDefault();
@@ -4928,7 +4513,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     touchStartPos = null;
   }
   tilesDiv.addEventListener('touchstart', function(e) {
-    if (showingHidden || !e.touches || e.touches.length !== 1) return;
+    if (!e.touches || e.touches.length !== 1) return;
     var target = e.target;
     if (target && target.closest && target.closest('.tile-actions, .tile-warn')) return;
     var tile = target && target.closest ? target.closest('.tile.reorderable[data-tile]') : null;
@@ -4975,7 +4560,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   // keyboard reordering: Alt+ArrowLeft / Alt+ArrowRight moves the focused
   // tile within its section (pinned or unpinned).
   tilesDiv.addEventListener('keydown', function(e) {
-    if (showingHidden || !e.altKey) return;
+    if (!e.altKey) return;
     var delta = e.key === 'ArrowLeft' ? -1 : (e.key === 'ArrowRight' ? 1 : 0);
     if (!delta) return;
     var tile = e.target && e.target.closest ? e.target.closest('.tile.reorderable[data-tile]') : null;
@@ -5014,33 +4599,21 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     tiles.forEach(function(t) { tileData[t.name] = t; });
     allTiles = tiles;
     tileEls = {};  // fresh data: drop cached nodes so edits/new tiles rebuild
-    suiteEls = {};
     paintTiles();
     prewarmTiles();
     loadWidgets();
   }
 
   function loadTiles() {
-    // a reload with tiles already up keeps showing them; only a cold load
-    // has nothing to show and needs the spinner -- and it has to paint now,
-    // because otherwise the first paint is the one that lands with the data
-    // and the spinner never appears
     if (!allTiles.length) { tilesState = 'loading'; paintTiles(); }
     Promise.all([
       loadPrefs(),
       fetch('/grubbery/tiles/tiles.json').then(function(r) { return r.json(); }),
-      // a failed read must not cost us the tiles: no warnings is the safe
-      // way to be wrong here, since the grid still works without them
-      unansweredAsks().catch(function() { return []; }),
-      // the desks, for the Suites tab. Same rule: losing them costs the
-      // suites view, not the grid
-      fetch('/grubbery/tiles/desks/list').then(function(r) { return r.json(); })
-        .catch(function() { return []; })
+      unansweredAsks().catch(function() { return []; })
     ])
       .then(function(res) {
         needsGrant = {};
         (res[2] || []).forEach(function(a) { needsGrant[a.app] = true; });
-        deskCards = (res[3] || []).filter(function(d) { return d.name !== 'grubbery.desk'; });
         renderTiles(res[1]);
       })
       .catch(function() {
@@ -5066,6 +4639,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function hideActionLabel(t) {
     if (isAppTile(t)) return t.hidden ? 'Unhide app' : 'Hide app';
     return t.hidden ? 'Unhide tile' : 'Hide tile';
+  }
+  function suiteOf(t) {
+    var m = /^\/apps\/shell\/desks\/([^/]+)(\/|$)/.exec((t && t.root) || '');
+    return m ? m[1] : null;
   }
   function uninstallConfirmInfo(t, tiles) {
     var label = t.title || t.name;
@@ -5097,12 +4674,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       body: JSON.stringify({ name: t.name, hidden: nextHidden })
     }).then(function(r) {
       if (!r.ok) {
+        syncTrinityBar();
         return r.text().then(function(err) {
           dialog((nextHidden ? 'hide' : 'unhide') + ' failed (' + r.status + '): ' + (err || 'no reason given'), { notice: true });
         });
       }
       loadTiles();
     }).catch(function(e) {
+      syncTrinityBar();
       dialog((nextHidden ? 'hide' : 'unhide') + ' failed: ' + String((e && e.message) || e), { notice: true });
     });
   }
@@ -5194,6 +4773,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return items;
   }
 
+  function isTriggerButton(el) {
+    if (!el || !el.setAttribute) return false;
+    var tag = String(el.tagName || '').toLowerCase();
+    return tag !== 'grubbery-trinity' && tag !== 'grubbery-topbar';
+  }
   function closeTileMenu(restoreFocus) {
     if (tileMenuEl) {
       tileMenuEl.remove();
@@ -5202,7 +4786,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (tileMenuState) {
       if (tileMenuState.tileEl) tileMenuState.tileEl.classList.remove('menu-open');
       if (tileMenuState.triggerEl) {
-        tileMenuState.triggerEl.setAttribute('aria-expanded', 'false');
+        if (isTriggerButton(tileMenuState.triggerEl)) {
+          tileMenuState.triggerEl.setAttribute('aria-expanded', 'false');
+        }
         if (restoreFocus && tileMenuState.triggerEl.focus) tileMenuState.triggerEl.focus();
       }
       tileMenuState = null;
@@ -5304,7 +4890,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     tileMenuEl = menu;
     tileMenuState = { name: name, tileEl: tileEl, triggerEl: triggerEl };
     if (tileEl) tileEl.classList.add('menu-open');
-    if (triggerEl) triggerEl.setAttribute('aria-expanded', 'true');
+    if (isTriggerButton(triggerEl)) triggerEl.setAttribute('aria-expanded', 'true');
     var first = menu.querySelector('.tile-menu-item');
     if (first && first.focus) first.focus();
   }
@@ -5497,58 +5083,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     // image is something you chose
     if (t.image && t.image.indexOf('/grubbery/tiles/icon/') !== 0) row('Image', mono(t.image));
     if (t.suspended) row('Status', text('Suspended'));
-    if (isTilePinned(t.name)) row('Pinned', text('pinned to top of grid'));
-    if (t.hidden) row('Shown', text('hidden from the home grid'));
-  }
-
-  // the same modal a tile uses, filled from a desk. A desk is not a tile:
-  // nothing here is editable, hideable or deletable, so the header
-  // buttons stay down and the desk itself is reached from a row.
-  function viewSuite(d, kids) {
-    closeTileMenu(false);
-    editTitle.textContent = d.title || d.name;
-    editStatus.textContent = '';
-    show('edit-edit', false);
-    show('edit-uninstall', false);
-    show('edit-pin', false);
-    show('edit-hide', false);
-    var pv = document.getElementById('edit-preview');
-    pv.style.backgroundColor = d.color || '#333';
-    var old = pv.querySelector('img');
-    if (old) old.remove();
-    if (d.icon) {
-      var im = document.createElement('img');
-      im.src = d.icon;
-      im.onerror = function() { this.remove(); };
-      pv.insertBefore(im, pv.firstChild);
-    }
-    document.getElementById('edit-preview-title').textContent = d.title || d.name;
-    var dl = document.getElementById('edit-fields');
-    dl.innerHTML = '';
-    function row(label, node) {
-      var dt = document.createElement('dt');
-      dt.textContent = label;
-      var dd = document.createElement('dd');
-      dd.appendChild(node);
-      dl.appendChild(dt);
-      dl.appendChild(dd);
-    }
-    if (d.info) row('About', document.createTextNode(d.info));
-    row('Kind', document.createTextNode('Suite'));
-    var dcode = document.createElement('code');
-    dcode.textContent = d.name;
-    row('Desk', dcode);
-    row('Apps', document.createTextNode(kids.length
-      ? kids.length + (kids.length === 1 ? ' app' : ' apps') + ' \u2014 ' +
-        kids.map(function(t) { return t.title || t.name; }).join(', ')
-      : 'nothing running yet'));
-    if (d.url && safeUrl(d.url)) {
-      var a = document.createElement('a');
-      a.href = d.url;
-      a.textContent = 'open the desk';
-      row('Opens', a);
-    }
-    editBack.classList.add('open');
+    if (isTilePinned(t.name)) row('Pinned', text('pinned to Home'));
+    if (t.hidden) row('Shown', text('hidden from the app drawer'));
   }
 
   function viewTile(el, name) {
@@ -5724,11 +5260,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
   };
 
-  // -- Trinity top bar sync, Daily Actions launchpad, Quick Call dialer --
-  var DAILY_ICO_AI = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/></svg>';
-  var DAILY_ICO_CHAT = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
-  var DAILY_ICO_PHONE = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>';
-
+  // -- Shared top bar sync, fuzzy Call dialer, and Trunk WebRTC voice calls --
   function syncTrinityBar() {
     var tb = document.getElementById('trinity-bar');
     if (!tb || typeof tb.setData !== 'function') return;
@@ -5760,6 +5292,31 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (d.openTopup) openHelperTopup(d.prompt || '');
       else openAskJake(d.prompt || '');
     });
+    tb.addEventListener('trinity-pin-toggle', function(e) {
+      e.preventDefault();
+      var d = (e && e.detail) || {};
+      if (d.name && typeof d.pinned === 'boolean') setPinTile(d.name, d.pinned);
+      else if (d.name) togglePinTile(d.name);
+    });
+    tb.addEventListener('trinity-unhide', function(e) {
+      e.preventDefault();
+      var d = (e && e.detail) || {};
+      var t = d.name && tileData[d.name];
+      if (t && t.hidden) toggleHideTile(t);
+    });
+    tb.addEventListener('trinity-tile-manage', function(e) {
+      e.preventDefault();
+      var d = (e && e.detail) || {};
+      var t = d.tile && tileData[d.tile.name];
+      if (!t) return;
+      var coords = null;
+      if (d.anchor && typeof d.anchor.getBoundingClientRect === 'function') {
+        var r = d.anchor.getBoundingClientRect();
+        if (r && (r.width || r.height)) coords = { x: r.left, y: r.bottom + 4 };
+      }
+      var fallbackTrigger = document.getElementById('trinity-bar') || document.getElementById('cmd-input');
+      openTileMenu(null, fallbackTrigger, t.name, coords);
+    });
     tb.addEventListener('trinity-settings', function(e) {
       e.preventDefault();
       openSettings();
@@ -5785,163 +5342,360 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     });
   }
 
-  function resolveHomeDailyActions() {
-    var res;
-    if (typeof window !== 'undefined' && window.grubberyTrinity && typeof window.grubberyTrinity.resolveDailyActions === 'function') {
-      res = window.grubberyTrinity.resolveDailyActions(allTiles, helperStatus, prefs);
-      if (res && res.ai) res.ai.label = getAssistantTitle();
-      return res;
-    }
-    var hs = helperStatus || {};
-    return {
-      ai: {
-        id: 'ask-jake',
-        label: getAssistantTitle(),
-        subtitle: hs.ready ? 'Full-page streaming AI chat' : (helperNeedsTopup() ? 'Add Armillary credit to chat' : 'Connect Armillary to start chatting'),
-        badge: hs.ready ? (hs.free ? 'Free' : (hs.balance_text || 'Ready')) : (helperNeedsTopup() ? 'Top up' : 'AI'),
-        tone: hs.ready ? (hs.free ? 'accent' : 'green') : (helperNeedsTopup() ? 'amber' : 'muted'),
-        ready: !!hs.ready,
-        needsTopup: helperNeedsTopup()
-      },
-      chat: {
-        id: 'chat',
-        label: 'Groundwire Chat',
-        subtitle: 'Contacts & direct messages',
-        href: '/grubbery/contacts',
-        image: '',
-        color: '#176b46',
-        installed: false
-      },
-      dialer: {
-        id: 'dialer',
-        label: 'Quick Call',
-        subtitle: 'Dial a @p or contact',
-        href: '',
-        image: '',
-        color: '#2563eb',
-        installed: false
-      }
-    };
-  }
+  var CALL_RECENTS_KEY = 'grubbery-call-recents';
+  var CALL_MIC_KEY = 'grubbery-call-mic';
+  var CALL_SPK_KEY = 'grubbery-call-spk';
+  var MAX_CALL_RECENTS = 12;
+  var CALL_RING_TIMEOUT_MS = 45000;
+  var CALL_ICE_GATHER_TIMEOUT_MS = 6000;
+  var CALL_POKE_TIMEOUT_MS = 12000;
+  var ICO_MIC_ON = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>';
+  var ICO_MIC_OFF = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>';
 
-  function buildDailyCard(opts) {
-    var isLink = !!(opts.href && safeUrl(opts.href));
-    var el = document.createElement(isLink ? 'a' : 'button');
-    el.className = 'daily-card' + (opts.extraClass ? (' ' + opts.extraClass) : '');
-    el.dataset.daily = opts.id;
-    if (isLink) {
-      el.href = opts.href;
-      if (/^https?:/i.test(opts.href)) {
-        el.target = '_blank';
-        el.rel = 'noopener';
+  var dialerUtil = (function() {
+    function contactField(obj, keys) {
+      if (!obj || typeof obj !== 'object') return '';
+      for (var i = 0; i < keys.length; i++) {
+        var v = obj[keys[i]];
+        if (typeof v === 'string' && v.trim()) return v.trim();
+        if (v && typeof v === 'object') {
+          if (typeof v.s === 'string' && v.s.trim()) return v.s.trim();
+          if (typeof v.value === 'string' && v.value.trim()) return v.value.trim();
+        }
       }
-    } else {
-      el.type = 'button';
-      if (opts.onClick) el.onclick = opts.onClick;
+      return '';
     }
 
-    var top = document.createElement('span');
-    top.className = 'daily-card-top';
-    var ico = document.createElement('span');
-    ico.className = 'daily-ico' + (opts.icoClass ? (' ' + opts.icoClass) : '');
-    if (opts.color) ico.style.backgroundColor = opts.color;
-    if (opts.image && safeUrl(opts.image)) {
-      var img = document.createElement('img');
-      img.src = opts.image;
-      img.alt = '';
-      img.onerror = function() {
-        this.remove();
-        ico.innerHTML = opts.svg || '';
+    function normalizeShipKey(raw) {
+      var s = String(raw || '').trim().toLowerCase();
+      if (!s) return '';
+      return s.charAt(0) === '~' ? s : ('~' + s);
+    }
+
+    function isSep(ch) {
+      return ch === ' ' || ch === '-' || ch === '_' || ch === '~' || ch === '.' || ch === '/';
+    }
+
+    function fuzzyScore(rawQuery, rawText) {
+      var q = String(rawQuery || '').trim().toLowerCase();
+      var t = String(rawText || '').trim().toLowerCase();
+      if (!q || !t) return -1;
+      if (t === q) return 1000;
+      if (t.indexOf(q) === 0) return Math.max(600, 800 - (t.length - q.length));
+      var subIdx = t.indexOf(q);
+      if (subIdx > 0) {
+        if (isSep(t.charAt(subIdx - 1))) return Math.max(520, 680 - subIdx * 2);
+        return Math.max(360, 520 - subIdx * 2);
+      }
+      var qi = 0;
+      var score = 0;
+      var streak = 0;
+      var prevIdx = -2;
+      for (var ti = 0; ti < t.length && qi < q.length; ti++) {
+        if (t.charAt(ti) === q.charAt(qi)) {
+          if (ti === 0 || isSep(t.charAt(ti - 1))) score += 26;
+          if (ti === prevIdx + 1) {
+            streak++;
+            score += 18 + Math.min(streak * 4, 24);
+          } else {
+            streak = 0;
+            score += 8;
+            if (prevIdx >= 0) score -= Math.min(ti - prevIdx - 1, 8);
+          }
+          prevIdx = ti;
+          qi++;
+        }
+      }
+      if (qi !== q.length) return -1;
+      return Math.max(10, Math.min(450, 120 + score - Math.min(t.length, 40)));
+    }
+
+    function scoreContact(contact, rawQuery) {
+      var q = String(rawQuery || '').trim().toLowerCase();
+      if (!q) return 0;
+      var qBare = q.replace(/[~-]/g, '');
+      var best = -1;
+      var check = function(val, boost) {
+        if (!val) return;
+        var s = fuzzyScore(q, val);
+        if (s >= 0 && s + boost > best) best = s + boost;
       };
-      ico.appendChild(img);
-    } else {
-      ico.innerHTML = opts.svg || '';
+      check(contact.petName, 20);
+      check(contact.nick, 10);
+      check(contact.ship, 0);
+      if (contact.ship) {
+        var shipNoTilde = contact.ship.replace(/^~/, '');
+        check(shipNoTilde, 5);
+        if (qBare) {
+          var shipCompact = shipNoTilde.replace(/-/g, '');
+          var sc = fuzzyScore(qBare, shipCompact);
+          if (sc >= 0 && sc > best) best = sc;
+        }
+      }
+      if (contact.phone) check(contact.phone, 0);
+      return best;
     }
-    top.appendChild(ico);
 
-    if (opts.badge) {
-      var bdg = document.createElement('span');
-      bdg.className = 'daily-badge' + (opts.tone ? (' ' + opts.tone) : '');
-      bdg.textContent = opts.badge;
-      top.appendChild(bdg);
+    function mergeContacts(sources) {
+      sources = sources || {};
+      var byShip = Object.create(null);
+      var ensure = function(rawShip) {
+        var ship = normalizeShipKey(rawShip);
+        if (!ship) return null;
+        if (!byShip[ship]) {
+          byShip[ship] = { ship: ship, petName: '', nick: '', avatar: '', color: '', phone: '' };
+        }
+        return byShip[ship];
+      };
+
+      var overlays = sources.overlays && typeof sources.overlays === 'object' ? sources.overlays : {};
+      Object.keys(overlays).forEach(function(k) {
+        var c = ensure(k);
+        if (!c) return;
+        var f = overlays[k] || {};
+        c.petName = contactField(f, ['nickname', 'petname', 'petName', 'name']) || c.petName;
+        c.phone = contactField(f, ['phone', 'tel']) || c.phone;
+        c.avatar = contactField(f, ['avatar', 'image', 'picture']) || c.avatar;
+        c.color = contactField(f, ['color']) || c.color;
+      });
+
+      var profiles = sources.profiles && typeof sources.profiles === 'object' ? sources.profiles : {};
+      Object.keys(profiles).forEach(function(k) {
+        var c = ensure(k);
+        if (!c) return;
+        var f = profiles[k] || {};
+        c.nick = contactField(f, ['nickname', 'name']) || c.nick;
+        c.avatar = c.avatar || contactField(f, ['avatar', 'image', 'picture']);
+        c.color = c.color || contactField(f, ['color']);
+        c.phone = c.phone || contactField(f, ['phone', 'tel']);
+      });
+
+      var book = sources.book && typeof sources.book === 'object' ? sources.book : {};
+      Object.keys(book).forEach(function(id) {
+        var f = book[id] || {};
+        var ship = contactField(f, ['ship', 'patp']);
+        if (!ship) return;
+        var c = ensure(ship);
+        if (!c) return;
+        c.petName = c.petName || contactField(f, ['nickname', 'name']);
+        c.phone = c.phone || contactField(f, ['phone', 'tel']);
+      });
+
+      // Only enrich ships already known in Grubbery contacts so Tlon group strangers do not flood the dialer
+      var tlon = sources.tlon && typeof sources.tlon === 'object' ? sources.tlon : {};
+      Object.keys(tlon).forEach(function(k) {
+        var ship = normalizeShipKey(k);
+        var c = ship && byShip[ship];
+        if (!c) return;
+        var f = tlon[k] || {};
+        c.nick = c.nick || contactField(f, ['nickname', 'name']);
+        c.avatar = c.avatar || contactField(f, ['avatar', 'image']);
+        c.color = c.color || contactField(f, ['color']);
+      });
+
+      return Object.keys(byShip).map(function(ship) {
+        return byShip[ship];
+      }).sort(function(a, b) {
+        return (a.petName || a.nick || a.ship).localeCompare(b.petName || b.nick || b.ship);
+      });
     }
-    el.appendChild(top);
 
-    var body = document.createElement('span');
-    body.className = 'daily-body';
-    var ttl = document.createElement('span');
-    ttl.className = 'daily-title';
-    ttl.textContent = opts.label || '';
-    body.appendChild(ttl);
-    if (opts.subtitle) {
-      var sub = document.createElement('span');
-      sub.className = 'daily-sub';
-      sub.textContent = opts.subtitle;
-      body.appendChild(sub);
+    function filterContacts(contacts, query) {
+      var list = Array.isArray(contacts) ? contacts : [];
+      var q = String(query || '').trim();
+      if (!q) return list.slice();
+      var scored = [];
+      for (var i = 0; i < list.length; i++) {
+        var c = list[i];
+        var sc = scoreContact(c, q);
+        if (sc >= 0) scored.push({ contact: c, score: sc });
+      }
+      scored.sort(function(a, b) {
+        if (b.score !== a.score) return b.score - a.score;
+        var la = a.contact.petName || a.contact.nick || a.contact.ship;
+        var lb = b.contact.petName || b.contact.nick || b.contact.ship;
+        return la.localeCompare(lb);
+      });
+      return scored.map(function(x) { return x.contact; });
     }
-    el.appendChild(body);
-    return el;
-  }
 
-  var dailyActionsSig = '';
-  function renderDailyActions() {
-    var sec = document.getElementById('daily-actions');
-    if (!sec) return;
-    if (showingHidden) {
-      sec.classList.add('is-hidden');
-      return;
+    function filterRecents(recents, contacts, query) {
+      var byShip = Object.create(null);
+      (Array.isArray(contacts) ? contacts : []).forEach(function(c) {
+        if (c && c.ship) byShip[c.ship] = c;
+      });
+      var q = String(query || '').trim();
+      var out = [];
+      (Array.isArray(recents) ? recents : []).forEach(function(r) {
+        if (!r || !r.ship) return;
+        var ship = normalizeShipKey(r.ship);
+        var live = byShip[ship] || {};
+        var merged = {
+          ship: ship,
+          petName: live.petName || r.petName || '',
+          nick: live.nick || r.nick || '',
+          avatar: live.avatar || r.avatar || '',
+          color: live.color || r.color || '',
+          phone: live.phone || '',
+          ts: Number(r.ts) || 0,
+          kind: r.kind || 'outgoing'
+        };
+        if (!q || scoreContact(merged, q) >= 0) out.push(merged);
+      });
+      return out;
     }
-    sec.classList.remove('is-hidden');
-    var acts = resolveHomeDailyActions();
-    var nextSig = JSON.stringify(acts);
-    if (nextSig === dailyActionsSig && sec.children && sec.children.length === 3) {
-      return;
+
+    function rankMatches(recents, contacts, query) {
+      var q = String(query || '').trim();
+      if (!q) return [];
+      var byShip = Object.create(null);
+      filterRecents(recents, contacts, q).forEach(function(r) {
+        var sc = scoreContact(r, q);
+        if (sc < 0) return;
+        byShip[r.ship] = { item: r, score: sc, isRecent: true, ts: Number(r.ts) || 0 };
+      });
+      filterContacts(contacts, q).forEach(function(c) {
+        if (byShip[c.ship]) return;
+        var sc = scoreContact(c, q);
+        if (sc < 0) return;
+        byShip[c.ship] = { item: c, score: sc, isRecent: false, ts: 0 };
+      });
+      return Object.keys(byShip).map(function(k) { return byShip[k]; }).sort(function(a, b) {
+        if (b.score !== a.score) return b.score - a.score;
+        if (a.isRecent !== b.isRecent) return a.isRecent ? -1 : 1;
+        if (b.ts !== a.ts) return b.ts - a.ts;
+        var la = a.item.petName || a.item.nick || a.item.ship;
+        var lb = b.item.petName || b.item.nick || b.item.ship;
+        return la.localeCompare(lb);
+      }).map(function(x) { return x.item; });
     }
-    dailyActionsSig = nextSig;
-    sec.innerHTML = '';
 
-    sec.appendChild(buildDailyCard({
-      id: 'ai',
-      extraClass: 'is-ai',
-      svg: DAILY_ICO_AI,
-      label: acts.ai.label,
-      subtitle: acts.ai.subtitle,
-      badge: acts.ai.badge,
-      tone: acts.ai.tone,
-      onClick: function() { openAskJake(''); }
-    }));
+    function pickBestDialMatch(recents, contacts, rawInput, isValidPatp) {
+      var raw = String(rawInput || '').trim();
+      if (!raw) return null;
+      if (raw.charAt(0) === '~' && isValidPatp(raw)) {
+        var ship = raw.toLowerCase();
+        var known = (Array.isArray(contacts) ? contacts : []).filter(function(c) { return c.ship === ship; })[0] || null;
+        return known || { ship: ship, petName: '', nick: '', avatar: '', color: '' };
+      }
+      var ranked = rankMatches(recents, contacts, raw);
+      return ranked.length ? ranked[0] : null;
+    }
 
-    sec.appendChild(buildDailyCard({
-      id: 'chat',
-      icoClass: 'is-chat',
-      svg: DAILY_ICO_CHAT,
-      image: acts.chat.image,
-      color: acts.chat.installed ? acts.chat.color : '',
-      label: acts.chat.label,
-      subtitle: acts.chat.subtitle,
-      badge: acts.chat.installed ? 'Chat' : 'People',
-      tone: acts.chat.installed ? 'green' : '',
-      href: acts.chat.href
-    }));
+    function sdpFingerprint(sdp) {
+      var lines = String(sdp || '').replace(/\r\n/g, '\n').split('\n');
+      for (var i = 0; i < lines.length; i++) {
+        if (lines[i].indexOf('a=fingerprint:') === 0) {
+          return lines[i].slice('a=fingerprint:'.length).trim();
+        }
+      }
+      return '';
+    }
 
-    sec.appendChild(buildDailyCard({
-      id: 'dialer',
-      icoClass: 'is-dialer',
-      svg: DAILY_ICO_PHONE,
-      image: acts.dialer.image,
-      color: acts.dialer.installed ? acts.dialer.color : '',
-      label: acts.dialer.label,
-      subtitle: acts.dialer.subtitle,
-      badge: acts.dialer.installed ? 'Call' : 'Lookup',
-      href: acts.dialer.installed ? acts.dialer.href : '',
-      onClick: acts.dialer.installed ? null : function() { openQuickDialer(); }
-    }));
-  }
+    function normalizeIceServers(rawList) {
+      var out = [];
+      if (Array.isArray(rawList)) {
+        for (var i = 0; i < rawList.length; i++) {
+          var s = rawList[i];
+          if (!s || typeof s !== 'object') continue;
+          var url = String(s.url || s.urls || '').trim();
+          if (!url) continue;
+          var entry = { urls: url };
+          if (s.user || s.username) entry.username = String(s.user || s.username);
+          if (s.cred || s.credential) entry.credential = String(s.cred || s.credential);
+          out.push(entry);
+        }
+      }
+      return out;
+    }
+
+    function formatCallDuration(ms) {
+      var secs = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+      var h = Math.floor(secs / 3600);
+      var m = Math.floor((secs % 3600) / 60);
+      var s = secs % 60;
+      var pad = function(n) { return n < 10 ? ('0' + n) : String(n); };
+      return h > 0 ? (h + ':' + pad(m) + ':' + pad(s)) : (pad(m) + ':' + pad(s));
+    }
+
+    function formatRecentAge(ts, now) {
+      var n = typeof now === 'number' ? now : Date.now();
+      var t = Number(ts) || 0;
+      if (!t || t > n) return 'now';
+      var diff = Math.floor((n - t) / 1000);
+      if (diff < 60) return 'now';
+      if (diff < 3600) return Math.floor(diff / 60) + 'm';
+      if (diff < 86400) return Math.floor(diff / 3600) + 'h';
+      if (diff < 86400 * 30) return Math.floor(diff / 86400) + 'd';
+      return Math.floor(diff / (86400 * 30)) + 'mo';
+    }
+
+    return {
+      fuzzyScore: fuzzyScore,
+      scoreContact: scoreContact,
+      mergeContacts: mergeContacts,
+      filterContacts: filterContacts,
+      filterRecents: filterRecents,
+      rankMatches: rankMatches,
+      pickBestDialMatch: pickBestDialMatch,
+      sdpFingerprint: sdpFingerprint,
+      normalizeIceServers: normalizeIceServers,
+      formatCallDuration: formatCallDuration,
+      formatRecentAge: formatRecentAge
+    };
+  })();
 
   var dialerContacts = [];
   var dialerContactsLoaded = false;
   var dialerOpener = null;
   var dialerFetchSeq = 0;
+
+  var callState = {
+    active: false,
+    phase: 'idle', // idle | calling | ringing | connecting | connected | ended | error
+    seq: 0,
+    callId: '',
+    peer: '',
+    peerName: '',
+    contact: null,
+    muted: false,
+    answerApplied: false,
+    micId: '',
+    spkId: '',
+    ownShip: '',
+    channelUid: '',
+    channelReqId: 0,
+    es: null,
+    pc: null,
+    localStream: null,
+    deviceChangeHandler: null,
+    pendingPokes: {},
+    ringTimer: null,
+    connectTimer: null,
+    durationTimer: null,
+    connectedAt: 0
+  };
+
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage) {
+      callState.micId = localStorage.getItem(CALL_MIC_KEY) || '';
+      callState.spkId = localStorage.getItem(CALL_SPK_KEY) || '';
+    }
+  } catch (e) {}
+
+  function makeCallUuid() {
+    if (typeof crypto !== 'undefined' && crypto && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    var hex = '0123456789abcdef';
+    var out = '';
+    for (var i = 0; i < 32; i++) {
+      if (i === 8 || i === 12 || i === 16 || i === 20) out += '-';
+      out += hex.charAt(Math.floor(Math.random() * 16));
+    }
+    return out;
+  }
+
   function isValidShipPatp(raw) {
     if (typeof window !== 'undefined' && window.grubberyTrinity && typeof window.grubberyTrinity.isValidPatp === 'function') {
       return window.grubberyTrinity.isValidPatp(raw);
@@ -5949,8 +5703,174 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var s = String(raw || '').trim().toLowerCase().replace(/^~/, '');
     return /^[a-z]{3}(?:[a-z]{3}(?:-[a-z]{6})*(?:--[a-z]{6}(?:-[a-z]{6})*)?)?$/.test(s);
   }
+  function readCallRecents() {
+    try {
+      if (typeof localStorage === 'undefined' || !localStorage) return [];
+      var raw = localStorage.getItem(CALL_RECENTS_KEY);
+      if (!raw) return [];
+      var parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter(function(r) { return r && typeof r.ship === 'string'; }) : [];
+    } catch (e) { return []; }
+  }
+  function saveCallRecents(list) {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) {
+        localStorage.setItem(CALL_RECENTS_KEY, JSON.stringify(list.slice(0, MAX_CALL_RECENTS)));
+      }
+    } catch (e) {}
+  }
+  function recordCallRecent(entry) {
+    if (!entry || !entry.ship) return;
+    var ship = entry.ship.toLowerCase();
+    var next = [{
+      ship: ship,
+      petName: entry.petName || '',
+      nick: entry.nick || '',
+      ts: Date.now(),
+      kind: entry.kind || 'outgoing'
+    }].concat(readCallRecents().filter(function(r) {
+      return String(r.ship || '').toLowerCase() !== ship;
+    }));
+    saveCallRecents(next);
+  }
+  function clearCallRecents() {
+    saveCallRecents([]);
+    var inp = document.getElementById('dialer-input');
+    renderDialerContacts(inp ? inp.value : '');
+  }
+  function fillCallAvatar(el, contact, ship, primary) {
+    if (!el) return;
+    el.innerHTML = '';
+    var init = (String(primary || ship || '~').replace(/^~/, '').trim().charAt(0) || '~').toUpperCase();
+    var col = parseProfileHex((contact && contact.color) || '');
+    if (col) {
+      el.style.backgroundColor = col;
+      el.style.color = isLightColor(col) ? '#14161c' : '#ffffff';
+    } else {
+      el.style.backgroundColor = '';
+      el.style.color = '';
+    }
+    if (contact && contact.avatar && safeUrl(contact.avatar)) {
+      var img = document.createElement('img');
+      img.referrerPolicy = 'no-referrer';
+      img.src = contact.avatar;
+      img.alt = '';
+      img.onerror = function() {
+        this.remove();
+        el.textContent = init;
+      };
+      el.appendChild(img);
+    } else {
+      el.textContent = init;
+    }
+  }
+  function buildDialerRow(c, metaText) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'dialer-row';
+    btn.dataset.ship = c.ship;
+
+    var av = document.createElement('span');
+    av.className = 'dialer-row-av';
+    var primary = c.petName || c.nick || c.ship;
+    fillCallAvatar(av, c, c.ship, primary);
+    btn.appendChild(av);
+
+    var info = document.createElement('span');
+    info.className = 'dialer-row-info';
+    var nm = document.createElement('span');
+    nm.className = 'dialer-row-name';
+    nm.textContent = primary;
+    info.appendChild(nm);
+
+    var subParts = [];
+    if (c.petName && c.nick && c.petName.toLowerCase() !== c.nick.toLowerCase()) {
+      subParts.push(c.nick);
+    }
+    if (c.petName || c.nick) subParts.push(c.ship);
+    if (subParts.length) {
+      var sub = document.createElement('span');
+      sub.className = 'dialer-row-sub';
+      sub.textContent = subParts.join(' \u00b7 ');
+      info.appendChild(sub);
+    }
+    btn.appendChild(info);
+
+    if (metaText) {
+      var meta = document.createElement('span');
+      meta.className = 'dialer-row-meta';
+      meta.textContent = metaText;
+      btn.appendChild(meta);
+    }
+
+    btn.onclick = function() { startQuickCall(c.ship, c.petName || c.nick, c); };
+    return btn;
+  }
   function renderDialerContacts(filter) {
+    var q = String(filter || '').trim();
+    var recBox = document.getElementById('dialer-recents');
     var box = document.getElementById('dialer-contacts');
+    var recents = readCallRecents();
+
+    // When filtering, render a single score-ranked Matches list so Enter always
+    // calls the exact top row shown on screen.
+    if (q) {
+      if (recBox) recBox.innerHTML = '';
+      if (!box) return;
+      box.innerHTML = '';
+      if (!dialerContactsLoaded && !recents.length) {
+        var ldq = document.createElement('div');
+        ldq.className = 'dialer-empty';
+        ldq.textContent = 'Loading contacts\u2026';
+        box.appendChild(ldq);
+        return;
+      }
+      var ranked = dialerUtil.rankMatches(recents, dialerContacts, q).slice(0, 12);
+      if (!ranked.length) {
+        var empq = document.createElement('div');
+        empq.className = 'dialer-empty';
+        empq.textContent = 'No matching contacts. Start with ~ for a direct ship @p.';
+        box.appendChild(empq);
+        return;
+      }
+      var mHead = document.createElement('div');
+      mHead.className = 'dialer-sec-head';
+      var mLbl = document.createElement('span');
+      mLbl.className = 'dialer-sec-label';
+      mLbl.textContent = 'Matches';
+      mHead.appendChild(mLbl);
+      box.appendChild(mHead);
+      ranked.forEach(function(item) {
+        box.appendChild(buildDialerRow(item, item.ts ? dialerUtil.formatRecentAge(item.ts) : ''));
+      });
+      return;
+    }
+
+    var filteredRecents = dialerUtil.filterRecents(recents, dialerContacts, '');
+    var shownRecentShips = Object.create(null);
+    if (recBox) {
+      recBox.innerHTML = '';
+      if (filteredRecents.length) {
+        var rHead = document.createElement('div');
+        rHead.className = 'dialer-sec-head';
+        var rLbl = document.createElement('span');
+        rLbl.className = 'dialer-sec-label';
+        rLbl.textContent = 'Recents';
+        rHead.appendChild(rLbl);
+        var clr = document.createElement('button');
+        clr.type = 'button';
+        clr.className = 'dialer-clear-btn';
+        clr.textContent = 'Clear';
+        clr.onclick = clearCallRecents;
+        rHead.appendChild(clr);
+        recBox.appendChild(rHead);
+        filteredRecents.slice(0, 6).forEach(function(r) {
+          shownRecentShips[r.ship] = true;
+          recBox.appendChild(buildDialerRow(r, dialerUtil.formatRecentAge(r.ts)));
+        });
+      }
+    }
+
     if (!box) return;
     box.innerHTML = '';
     if (!dialerContactsLoaded) {
@@ -5960,38 +5880,30 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       box.appendChild(ld);
       return;
     }
-    var q = String(filter || '').trim().toLowerCase().replace(/^~/, '');
-    var matches = dialerContacts.filter(function(c) {
-      if (!q) return true;
-      return c.ship.replace(/^~/, '').toLowerCase().indexOf(q) >= 0 ||
-        (c.nick && c.nick.toLowerCase().indexOf(q) >= 0);
-    }).slice(0, 8);
+    var matches = dialerUtil.filterContacts(dialerContacts, '').filter(function(c) {
+      return !shownRecentShips[c.ship];
+    }).slice(0, 10);
     if (!matches.length) {
-      var emp = document.createElement('div');
-      emp.className = 'dialer-empty';
-      emp.textContent = q
-        ? 'No matching contacts. Enter a valid ~ship above to copy its @p.'
-        : 'No saved contacts yet. Enter a valid ~ship above.';
-      box.appendChild(emp);
+      if (!filteredRecents.length) {
+        var emp = document.createElement('div');
+        emp.className = 'dialer-empty';
+        emp.textContent = 'No saved contacts yet. Enter a ~ship above to call.';
+        box.appendChild(emp);
+      }
       return;
     }
+    var cHead = document.createElement('div');
+    cHead.className = 'dialer-sec-head';
+    var cLbl = document.createElement('span');
+    cLbl.className = 'dialer-sec-label';
+    cLbl.textContent = 'Contacts';
+    cHead.appendChild(cLbl);
+    box.appendChild(cHead);
     matches.forEach(function(c) {
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'dialer-row';
-      var nm = document.createElement('span');
-      nm.className = 'dialer-row-name';
-      nm.textContent = c.nick || c.ship;
-      var sp = document.createElement('span');
-      sp.className = 'dialer-row-ship';
-      sp.textContent = c.ship;
-      btn.appendChild(nm);
-      btn.appendChild(sp);
-      btn.onclick = function() { startQuickCall(c.ship, c.nick); };
-      box.appendChild(btn);
+      box.appendChild(buildDialerRow(c, ''));
     });
   }
-  function setDialerStatus(text, isBad, linkHref, linkLabel) {
+  function setDialerStatus(text, isBad) {
     var st = document.getElementById('dialer-status');
     if (!st) return;
     if (!text) {
@@ -6002,48 +5914,766 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     st.style.display = '';
     st.className = 'dialer-status' + (isBad ? ' bad' : '');
-    st.innerHTML = '';
-    st.appendChild(document.createTextNode(text));
-    if (linkHref && safeUrl(linkHref) && linkLabel) {
-      st.appendChild(document.createTextNode(' '));
-      var a = document.createElement('a');
-      a.href = linkHref;
-      a.textContent = linkLabel;
-      st.appendChild(a);
+    st.textContent = text;
+  }
+
+  function showDialerStage(inCall) {
+    var picker = document.getElementById('dialer-picker');
+    var stage = document.getElementById('call-stage');
+    var closeBtn = document.getElementById('dialer-close-btn');
+    if (picker) picker.style.display = inCall ? 'none' : '';
+    if (stage) stage.style.display = inCall ? '' : 'none';
+    if (closeBtn) closeBtn.style.display = (inCall && callState.active) ? 'none' : '';
+  }
+
+  function setCallNotice(text, isBad, showCopy) {
+    var el = document.getElementById('call-notice');
+    if (!el) return;
+    if (!text) {
+      el.style.display = 'none';
+      el.className = 'dialer-status';
+      el.innerHTML = '';
+      return;
+    }
+    el.style.display = '';
+    el.className = 'dialer-status' + (isBad ? ' bad' : '');
+    el.innerHTML = '';
+    el.appendChild(document.createTextNode(text));
+    if (showCopy && callState.peer) {
+      el.appendChild(document.createTextNode(' '));
+      var cb = document.createElement('button');
+      cb.type = 'button';
+      cb.className = 'hdr-btn';
+      cb.textContent = 'Copy ' + callState.peer;
+      cb.onclick = function() {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(callState.peer).then(
+            function() { cb.textContent = 'Copied'; },
+            function() { cb.textContent = 'Copy failed'; }
+          );
+        }
+      };
+      el.appendChild(cb);
     }
   }
-  function startQuickCall(rawShip, nick) {
+
+  function renderCallUI() {
+    var stateEl = document.getElementById('call-state');
+    var timerEl = document.getElementById('call-timer');
+    var muteBtn = document.getElementById('call-mute-btn');
+    var muteIco = document.getElementById('call-mute-ico');
+    var muteLbl = document.getElementById('call-mute-lbl');
+    var hangBtn = document.getElementById('call-hangup-btn');
+    var retryBtn = document.getElementById('call-retry-btn');
+    var backBtn = document.getElementById('call-back-btn');
+    var ioBox = document.getElementById('call-io');
+    var closeBtn = document.getElementById('dialer-close-btn');
+    var live = callState.active;
+
+    if (closeBtn) closeBtn.style.display = live ? 'none' : '';
+    if (stateEl) {
+      var labelMap = {
+        calling: 'Calling\u2026',
+        ringing: 'Ringing\u2026',
+        connecting: 'Connecting\u2026',
+        connected: 'Connected',
+        ended: 'Ended',
+        error: 'Unavailable'
+      };
+      stateEl.textContent = labelMap[callState.phase] || 'Call';
+      stateEl.className = 'call-state' +
+        (callState.phase === 'connected' ? ' live' :
+         (callState.phase === 'error' ? ' bad' :
+          (callState.phase === 'ended' ? ' ended' : '')));
+    }
+    if (timerEl) {
+      if (callState.phase === 'connected' && callState.connectedAt) {
+        timerEl.style.display = '';
+        timerEl.textContent = dialerUtil.formatCallDuration(Date.now() - callState.connectedAt);
+      } else {
+        timerEl.style.display = 'none';
+      }
+    }
+    if (muteBtn) {
+      muteBtn.style.display = live ? '' : 'none';
+      muteBtn.classList.toggle('is-muted', !!callState.muted);
+      muteBtn.setAttribute('aria-pressed', callState.muted ? 'true' : 'false');
+    }
+    if (muteIco) muteIco.innerHTML = callState.muted ? ICO_MIC_OFF : ICO_MIC_ON;
+    if (muteLbl) muteLbl.textContent = callState.muted ? 'Unmute' : 'Mute';
+    if (hangBtn) hangBtn.style.display = live ? '' : 'none';
+    if (retryBtn) retryBtn.style.display = live ? 'none' : '';
+    if (backBtn) backBtn.style.display = live ? 'none' : '';
+    if (ioBox) ioBox.style.display = live ? '' : 'none';
+  }
+
+  function clearCallTimers() {
+    if (callState.ringTimer) {
+      clearTimeout(callState.ringTimer);
+      callState.ringTimer = null;
+    }
+    if (callState.connectTimer) {
+      clearTimeout(callState.connectTimer);
+      callState.connectTimer = null;
+    }
+    if (callState.durationTimer) {
+      clearInterval(callState.durationTimer);
+      callState.durationTimer = null;
+    }
+  }
+
+  function channelPut(uid, actions, keepalive) {
+    if (!uid || typeof fetch !== 'function') return Promise.resolve(false);
+    var opts = {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(actions)
+    };
+    if (keepalive) opts.keepalive = true;
+    return fetch('/~/channel/' + encodeURIComponent(uid), opts)
+      .then(function(r) { return !!(r && r.ok); })
+      .catch(function() { return false; });
+  }
+
+  function closeCallResources(sendHangup, keepalive) {
+    clearCallTimers();
+    var uid = callState.channelUid;
+    var peer = callState.peer;
+    var cid = callState.callId;
+    var own = callState.ownShip;
+    callState.channelUid = '';
+    callState.callId = '';
+    callState.answerApplied = false;
+
+    if (callState.deviceChangeHandler && navigator.mediaDevices && navigator.mediaDevices.removeEventListener) {
+      try { navigator.mediaDevices.removeEventListener('devicechange', callState.deviceChangeHandler); } catch (e) {}
+      callState.deviceChangeHandler = null;
+    }
+
+    Object.keys(callState.pendingPokes).forEach(function(k) {
+      var p = callState.pendingPokes[k];
+      if (p && p.timer) clearTimeout(p.timer);
+      if (p && p.resolve) p.resolve(false);
+    });
+    callState.pendingPokes = {};
+
+    if (callState.es) {
+      try { callState.es.close(); } catch (e) {}
+      callState.es = null;
+    }
+    if (callState.pc) {
+      try { callState.pc.close(); } catch (e) {}
+      callState.pc = null;
+    }
+    if (callState.localStream) {
+      try {
+        callState.localStream.getTracks().forEach(function(tr) { tr.stop(); });
+      } catch (e) {}
+      callState.localStream = null;
+    }
+    var audioEl = document.getElementById('call-remote-audio');
+    if (audioEl) {
+      try { audioEl.srcObject = null; } catch (e) {}
+    }
+    if (uid) {
+      var finalActs = [];
+      if (sendHangup && own && peer && cid) {
+        finalActs.push({
+          id: ++callState.channelReqId,
+          action: 'poke',
+          ship: own,
+          app: 'trunk',
+          mark: 'trunk-action',
+          json: { send: { ship: peer, sig: { hangup: { id: cid } } } }
+        });
+      }
+      finalActs.push({ id: ++callState.channelReqId, action: 'delete' });
+      channelPut(uid, finalActs, keepalive);
+    }
+  }
+
+  function endVoiceCall(reason, isError, sendHangup, showCopy) {
+    callState.seq++;
+    callState.active = false;
+    callState.phase = isError ? 'error' : 'ended';
+    callState.connectedAt = 0;
+    closeCallResources(!!sendHangup, false);
+    setCallNotice(reason || 'Call ended.', !!isError, !!showCopy);
+    renderCallUI();
+  }
+
+  function hangupVoiceCall() {
+    if (!callState.active) return;
+    endVoiceCall('Call ended.', false, true, false);
+  }
+
+  function returnToDialerPicker() {
+    if (callState.active) return;
+    callState.phase = 'idle';
+    setCallNotice('');
+    showDialerStage(false);
+    var inp = document.getElementById('dialer-input');
+    renderDialerContacts(inp ? inp.value : '');
+    if (inp && inp.focus) inp.focus();
+  }
+
+  function retryVoiceCall() {
+    if (!callState.peer) return;
+    startVoiceCall(callState.peer, callState.peerName, callState.contact);
+  }
+
+  function toggleCallMute() {
+    if (!callState.active) return;
+    callState.muted = !callState.muted;
+    if (callState.localStream) {
+      callState.localStream.getAudioTracks().forEach(function(tr) {
+        tr.enabled = !callState.muted;
+      });
+    }
+    renderCallUI();
+  }
+
+  function applyCallSpeaker(deviceId) {
+    callState.spkId = deviceId || '';
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) {
+        localStorage.setItem(CALL_SPK_KEY, callState.spkId);
+      }
+    } catch (e) {}
+    var audioEl = document.getElementById('call-remote-audio');
+    if (audioEl && typeof audioEl.setSinkId === 'function' && callState.spkId) {
+      audioEl.setSinkId(callState.spkId).catch(function() {});
+    }
+  }
+
+  function switchCallMic(deviceId) {
+    callState.micId = deviceId || '';
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) {
+        localStorage.setItem(CALL_MIC_KEY, callState.micId);
+      }
+    } catch (e) {}
+    if (!callState.active || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      return Promise.resolve();
+    }
+    var seq = callState.seq;
+    var constraints = { audio: callState.micId ? { deviceId: { exact: callState.micId } } : true };
+    return navigator.mediaDevices.getUserMedia(constraints).then(function(stream) {
+      if (seq !== callState.seq || !callState.active) {
+        stream.getTracks().forEach(function(tr) { tr.stop(); });
+        return;
+      }
+      var newTrack = stream.getAudioTracks()[0];
+      if (!newTrack) {
+        stream.getTracks().forEach(function(tr) { tr.stop(); });
+        return;
+      }
+      newTrack.enabled = !callState.muted;
+      var oldStream = callState.localStream;
+      var replacePromise = Promise.resolve();
+      if (callState.pc && typeof callState.pc.getSenders === 'function') {
+        var sender = callState.pc.getSenders().filter(function(s) {
+          return s && s.track && s.track.kind === 'audio';
+        })[0];
+        if (sender && typeof sender.replaceTrack === 'function') {
+          replacePromise = Promise.resolve(sender.replaceTrack(newTrack));
+        }
+      }
+      return replacePromise.then(function() {
+        if (seq !== callState.seq || !callState.active) {
+          stream.getTracks().forEach(function(tr) { tr.stop(); });
+          return;
+        }
+        callState.localStream = stream;
+        if (oldStream && oldStream !== stream) {
+          oldStream.getTracks().forEach(function(tr) { tr.stop(); });
+        }
+      }, function(err) {
+        stream.getTracks().forEach(function(tr) { tr.stop(); });
+        throw err;
+      });
+    }).catch(function() {
+      var micSel = document.getElementById('call-mic-select');
+      var curTrack = callState.localStream && callState.localStream.getAudioTracks()[0];
+      var curId = curTrack && curTrack.getSettings && curTrack.getSettings().deviceId;
+      if (micSel && curId) micSel.value = curId;
+      setCallNotice('Could not switch microphone.', true, false);
+    });
+  }
+
+  function refreshCallDevices() {
+    var micSel = document.getElementById('call-mic-select');
+    var spkSel = document.getElementById('call-spk-select');
+    var spkRow = document.getElementById('call-spk-row');
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+      return Promise.resolve();
+    }
+    return navigator.mediaDevices.enumerateDevices().then(function(devs) {
+      devs = Array.isArray(devs) ? devs : [];
+      var mics = devs.filter(function(d) { return d && d.kind === 'audioinput'; });
+      var spks = devs.filter(function(d) { return d && d.kind === 'audiooutput'; });
+      if (micSel) {
+        micSel.innerHTML = '';
+        if (!mics.length) {
+          var o0 = document.createElement('option');
+          o0.value = '';
+          o0.textContent = 'Default microphone';
+          micSel.appendChild(o0);
+        } else {
+          mics.forEach(function(d, idx) {
+            var opt = document.createElement('option');
+            opt.value = d.deviceId || '';
+            opt.textContent = d.label || ('Microphone ' + (idx + 1));
+            micSel.appendChild(opt);
+          });
+        }
+        var activeTrack = callState.localStream && callState.localStream.getAudioTracks()[0];
+        var activeId = (activeTrack && activeTrack.getSettings && activeTrack.getSettings().deviceId) || callState.micId;
+        if (activeId && mics.some(function(d) { return d.deviceId === activeId; })) {
+          micSel.value = activeId;
+        }
+        micSel.onchange = function() { switchCallMic(micSel.value); };
+      }
+      var audioEl = document.getElementById('call-remote-audio');
+      var canSink = !!(audioEl && typeof audioEl.setSinkId === 'function' && spks.length);
+      if (spkRow) spkRow.style.display = canSink ? '' : 'none';
+      if (spkSel && canSink) {
+        spkSel.innerHTML = '';
+        spks.forEach(function(d, idx) {
+          var opt = document.createElement('option');
+          opt.value = d.deviceId || '';
+          opt.textContent = d.label || ('Speaker ' + (idx + 1));
+          spkSel.appendChild(opt);
+        });
+        if (callState.spkId && spks.some(function(d) { return d.deviceId === callState.spkId; })) {
+          spkSel.value = callState.spkId;
+        }
+        spkSel.onchange = function() { applyCallSpeaker(spkSel.value); };
+      }
+    }).catch(function() {});
+  }
+
+  function resolveOwnShipForCall() {
+    var known = (profShip || meShip || '').replace(/^~/, '').trim();
+    if (known) return Promise.resolve(known);
+    return fetch('/apps/grubbery/profile.json')
+      .then(function(r) { return r && r.ok ? r.json() : {}; })
+      .then(function(p) {
+        var s = String((p && p.ship) || '').replace(/^~/, '').trim();
+        if (s) { profShip = '~' + s; meShip = '~' + s; }
+        return s;
+      })
+      .catch(function() { return ''; });
+  }
+
+  function trunkPokeChecked(seq, sig) {
+    if (seq !== callState.seq || !callState.active || !callState.channelUid) {
+      return Promise.resolve(false);
+    }
+    var reqId = ++callState.channelReqId;
+    return new Promise(function(resolve) {
+      var timer = setTimeout(function() {
+        delete callState.pendingPokes[reqId];
+        resolve(false);
+      }, CALL_POKE_TIMEOUT_MS);
+      callState.pendingPokes[reqId] = { resolve: resolve, timer: timer };
+      channelPut(callState.channelUid, [{
+        id: reqId,
+        action: 'poke',
+        ship: callState.ownShip,
+        app: 'trunk',
+        mark: 'trunk-action',
+        json: { send: { ship: callState.peer, sig: sig } }
+      }], false).then(function(ok) {
+        if (!ok && callState.pendingPokes[reqId]) {
+          clearTimeout(callState.pendingPokes[reqId].timer);
+          delete callState.pendingPokes[reqId];
+          resolve(false);
+        }
+      });
+    });
+  }
+
+  function waitForIceGathering(pc) {
+    if (!pc || pc.iceGatheringState === 'complete') return Promise.resolve();
+    return new Promise(function(resolve) {
+      var done = false;
+      var finish = function() {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        if (pc.removeEventListener) {
+          pc.removeEventListener('icegatheringstatechange', onState);
+          pc.removeEventListener('icecandidate', onCand);
+        }
+        resolve();
+      };
+      var onState = function() {
+        if (pc.iceGatheringState === 'complete') finish();
+      };
+      var onCand = function(ev) {
+        if (!ev || ev.candidate === null) finish();
+      };
+      var t = setTimeout(finish, CALL_ICE_GATHER_TIMEOUT_MS);
+      if (pc.addEventListener) {
+        pc.addEventListener('icegatheringstatechange', onState);
+        pc.addEventListener('icecandidate', onCand);
+      } else {
+        finish();
+      }
+    });
+  }
+
+  function markCallConnected(seq) {
+    if (seq !== callState.seq || !callState.active) return;
+    if (callState.ringTimer) {
+      clearTimeout(callState.ringTimer);
+      callState.ringTimer = null;
+    }
+    if (callState.connectTimer) {
+      clearTimeout(callState.connectTimer);
+      callState.connectTimer = null;
+    }
+    callState.phase = 'connected';
+    if (!callState.connectedAt) callState.connectedAt = Date.now();
+    setCallNotice('');
+    renderCallUI();
+    if (!callState.durationTimer) {
+      callState.durationTimer = setInterval(function() {
+        if (callState.phase !== 'connected') {
+          clearInterval(callState.durationTimer);
+          callState.durationTimer = null;
+          return;
+        }
+        renderCallUI();
+      }, 1000);
+    }
+  }
+
+  function handleTrunkUpdate(seq, data) {
+    if (seq !== callState.seq || !callState.active || !data || typeof data !== 'object') return;
+    if (data.handled && data.handled === callState.callId) {
+      endVoiceCall('Handled on another device.', false, false, false);
+      return;
+    }
+    var recv = data.recv;
+    if (!recv || typeof recv !== 'object' || !recv.sig) return;
+    var fromShip = String(recv.from || '').trim().toLowerCase();
+    if (fromShip && fromShip.charAt(0) !== '~') fromShip = '~' + fromShip;
+    if (!fromShip || fromShip !== callState.peer) return;
+    var sig = recv.sig;
+    if (sig.accept && sig.accept.id === callState.callId) {
+      // Ignore duplicate accepts (e.g. two callee devices answering simultaneously)
+      if (callState.answerApplied || (callState.phase !== 'ringing' && callState.phase !== 'calling')) return;
+      if (!callState.pc) return;
+      if (callState.pc.signalingState && callState.pc.signalingState !== 'have-local-offer') return;
+      var ans = sig.accept;
+      if (!ans.sdp || !ans.fpr || dialerUtil.sdpFingerprint(ans.sdp) !== ans.fpr) {
+        endVoiceCall('Security check failed (DTLS fingerprint mismatch).', true, true, false);
+        return;
+      }
+      callState.answerApplied = true;
+      Promise.resolve(callState.pc.setRemoteDescription({ type: 'answer', sdp: ans.sdp }))
+        .then(function() {
+          if (seq !== callState.seq || !callState.active) return;
+          if (callState.ringTimer) {
+            clearTimeout(callState.ringTimer);
+            callState.ringTimer = null;
+          }
+          var st = callState.pc && callState.pc.connectionState;
+          var iceSt = callState.pc && callState.pc.iceConnectionState;
+          if (st === 'connected' || iceSt === 'connected' || iceSt === 'completed') {
+            markCallConnected(seq);
+          } else {
+            callState.phase = 'connecting';
+            renderCallUI();
+            callState.connectTimer = setTimeout(function() {
+              if (seq === callState.seq && callState.active && callState.phase === 'connecting') {
+                endVoiceCall('Could not establish audio connection.', true, true, false);
+              }
+            }, 20000);
+          }
+        })
+        .catch(function() {
+          if (seq === callState.seq && callState.active) {
+            endVoiceCall('Could not establish audio connection.', true, true, false);
+          }
+        });
+      return;
+    }
+    if (sig.reject && (sig.reject.id === callState.callId || sig.reject.id === 'unknown')) {
+      var why = String(sig.reject.reason || '').toLowerCase();
+      var msg = why === 'declined' ? 'Call declined.'
+        : (why === 'busy' ? 'Peer is busy.'
+        : (why === 'unreachable' || sig.reject.id === 'unknown' ? 'Peer is unreachable or does not have Trunk installed.'
+        : ('Call rejected' + (why ? (': ' + why) : '.'))));
+      endVoiceCall(msg, false, false, false);
+      return;
+    }
+    if (sig.hangup && sig.hangup.id === callState.callId) {
+      endVoiceCall('Call ended by ' + (callState.peerName || callState.peer) + '.', false, false, false);
+    }
+  }
+
+  function openTrunkCallChannel(seq, ownShip) {
+    var uid = 'gcall-' + Date.now() + '-' + Math.floor(Math.random() * 1e6).toString(16);
+    callState.channelUid = uid;
+    callState.ownShip = ownShip;
+    callState.channelReqId = 0;
+    var subId = ++callState.channelReqId;
+    return channelPut(uid, [{
+      id: subId,
+      action: 'subscribe',
+      ship: ownShip,
+      app: 'trunk',
+      path: '/calls'
+    }], false).then(function(ok) {
+      if (!ok || seq !== callState.seq) throw new Error('Could not open ship signaling channel.');
+      if (typeof EventSource !== 'function') throw new Error('Browser does not support EventSource.');
+      var es = new EventSource('/~/channel/' + encodeURIComponent(uid));
+      callState.es = es;
+      es.onmessage = function(ev) {
+        if (seq !== callState.seq) return;
+        var evId = (ev && ev.lastEventId != null && ev.lastEventId !== '') ? parseInt(ev.lastEventId, 10) : NaN;
+        if (isFinite(evId) && evId > 0) {
+          channelPut(uid, [{ id: ++callState.channelReqId, action: 'ack', 'event-id': evId }], false);
+        }
+        var msg = null;
+        try { msg = JSON.parse(ev.data); } catch (e) { return; }
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.response === 'poke') {
+          var p = callState.pendingPokes[msg.id];
+          if (p) {
+            clearTimeout(p.timer);
+            delete callState.pendingPokes[msg.id];
+            p.resolve(!!msg.ok);
+          }
+          return;
+        }
+        if (msg.response === 'subscribe' && !msg.ok) {
+          endVoiceCall('Could not subscribe to Trunk calls on this ship.', true, false, true);
+          return;
+        }
+        if (msg.response === 'quit') {
+          endVoiceCall('Call signaling channel was closed by your ship.', true, false, false);
+          return;
+        }
+        if (msg.response === 'diff' && msg.json) {
+          handleTrunkUpdate(seq, msg.json);
+        }
+      };
+    });
+  }
+
+  function startVoiceCall(rawShip, nick, contact) {
     var trimmed = String(rawShip || '').trim().toLowerCase();
     if (!isValidShipPatp(trimmed)) {
       setDialerStatus('Enter a valid Urbit @p (for example, ~sampel-palnet).', true);
       return;
     }
-    var s = trimmed.charAt(0) === '~' ? trimmed : ('~' + trimmed);
-    var label = nick ? (nick + ' (' + s + ')') : s;
-    var acts = resolveHomeDailyActions();
-    var followHref = acts.chat && acts.chat.href ? acts.chat.href : '/grubbery/contacts';
-    var followLabel = acts.chat && acts.chat.installed ? ('Open ' + acts.chat.label) : 'Open Contacts';
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(s).then(
-        function() { setDialerStatus('Copied ' + label + ' to clipboard.', false, followHref, followLabel); },
-        function() { setDialerStatus('Could not copy ' + label + ' automatically.', true, followHref, followLabel); }
-      );
-    } else {
-      setDialerStatus('Selected ' + label + '.', false, followHref, followLabel);
+    var peerShip = trimmed.charAt(0) === '~' ? trimmed : ('~' + trimmed);
+    var found = contact || dialerContacts.filter(function(c) { return c.ship === peerShip; })[0] || null;
+    var displayName = nick || (found && (found.petName || found.nick)) || peerShip;
+
+    recordCallRecent({
+      ship: peerShip,
+      petName: (found && found.petName) || '',
+      nick: (found && found.nick) || (found ? '' : (displayName !== peerShip ? displayName : '')),
+      kind: 'outgoing'
+    });
+    var inp = document.getElementById('dialer-input');
+    if (inp) inp.value = '';
+    renderDialerContacts('');
+
+    // Clean up any previous call before starting a new one
+    if (callState.active) closeCallResources(true, false);
+    var seq = ++callState.seq;
+    callState.active = true;
+    callState.phase = 'calling';
+    callState.callId = makeCallUuid();
+    callState.peer = peerShip;
+    callState.peerName = displayName;
+    callState.contact = found;
+    callState.muted = false;
+    callState.answerApplied = false;
+    callState.connectedAt = 0;
+
+    var peerAv = document.getElementById('call-peer-av');
+    var peerNm = document.getElementById('call-peer-name');
+    var peerSp = document.getElementById('call-peer-ship');
+    fillCallAvatar(peerAv, found, peerShip, displayName);
+    if (peerNm) peerNm.textContent = displayName;
+    if (peerSp) peerSp.textContent = displayName !== peerShip ? peerShip : '';
+    setCallNotice('');
+    showDialerStage(true);
+    renderCallUI();
+
+    if (typeof RTCPeerConnection !== 'function' || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      endVoiceCall('Voice calls require WebRTC and microphone access in this browser.', true, false, true);
+      return;
     }
+
+    Promise.all([
+      resolveOwnShipForCall(),
+      fetch('/~/scry/trunk/ice.json').then(function(r) {
+        if (!r) return { networkErr: true };
+        if (r.status === 404) return { missingTrunk: true };
+        if (!r.ok) return { servers: [] };
+        return r.json().then(function(j) { return { servers: j }; }).catch(function() { return { servers: [] }; });
+      }).catch(function() { return { networkErr: true }; })
+    ]).then(function(setup) {
+      if (seq !== callState.seq || !callState.active) return;
+      var ownShip = setup[0];
+      var iceRes = setup[1] || {};
+      if (iceRes.networkErr) {
+        endVoiceCall('Could not reach your ship. Check your connection and try again.', true, false, true);
+        return;
+      }
+      if (iceRes.missingTrunk) {
+        endVoiceCall('Trunk is not installed on this ship. Install Trunk to place voice calls.', true, false, true);
+        return;
+      }
+      if (!ownShip) {
+        endVoiceCall('Could not determine your ship identity.', true, false, true);
+        return;
+      }
+      var iceServers = dialerUtil.normalizeIceServers(iceRes.servers);
+      var micConstraint = callState.micId ? { deviceId: { exact: callState.micId } } : true;
+      return navigator.mediaDevices.getUserMedia({ audio: micConstraint })
+        .catch(function() {
+          if (!callState.micId) throw new Error('Microphone permission denied.');
+          callState.micId = '';
+          return navigator.mediaDevices.getUserMedia({ audio: true });
+        })
+        .then(function(stream) {
+          if (seq !== callState.seq || !callState.active) {
+            stream.getTracks().forEach(function(tr) { tr.stop(); });
+            return;
+          }
+          callState.localStream = stream;
+          refreshCallDevices();
+          if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+            callState.deviceChangeHandler = function() {
+              if (seq === callState.seq && callState.active) refreshCallDevices();
+            };
+            navigator.mediaDevices.addEventListener('devicechange', callState.deviceChangeHandler);
+          }
+          return openTrunkCallChannel(seq, ownShip).then(function() {
+            if (seq !== callState.seq || !callState.active) return;
+            callState.ringTimer = setTimeout(function() {
+              if (seq === callState.seq && callState.active && callState.phase !== 'connected' && callState.phase !== 'connecting') {
+                endVoiceCall('No answer.', false, true, false);
+              }
+            }, CALL_RING_TIMEOUT_MS);
+            return trunkPokeChecked(seq, { ring: { id: callState.callId } }).then(function(ringOk) {
+              if (seq !== callState.seq || !callState.active) return;
+              if (!ringOk) {
+                endVoiceCall('Could not ring ' + peerShip + ' through your ship.', true, false, true);
+                return;
+              }
+              callState.phase = 'ringing';
+              renderCallUI();
+              var pc = new RTCPeerConnection({ iceServers: iceServers });
+              callState.pc = pc;
+              var activeStream = callState.localStream || stream;
+              activeStream.getAudioTracks().forEach(function(tr) {
+                tr.enabled = !callState.muted;
+                pc.addTrack(tr, activeStream);
+              });
+              pc.ontrack = function(ev) {
+                var audioEl = document.getElementById('call-remote-audio');
+                if (!audioEl) return;
+                var remoteStream = (ev && ev.streams && ev.streams[0]) || null;
+                if (remoteStream) {
+                  audioEl.srcObject = remoteStream;
+                  if (callState.spkId && typeof audioEl.setSinkId === 'function') {
+                    audioEl.setSinkId(callState.spkId).catch(function() {});
+                  }
+                  if (typeof audioEl.play === 'function') {
+                    audioEl.play().catch(function() {});
+                  }
+                }
+              };
+              pc.onconnectionstatechange = function() {
+                if (seq !== callState.seq || !callState.active) return;
+                var st = pc.connectionState;
+                if (st === 'connected') markCallConnected(seq);
+                else if (st === 'disconnected') {
+                  setCallNotice('Connection interrupted, reconnecting\u2026', false, false);
+                } else if (st === 'failed' || st === 'closed') {
+                  endVoiceCall('Connection lost.', true, true, false);
+                }
+              };
+              return pc.createOffer({ offerToReceiveAudio: true })
+                .then(function(offer) { return pc.setLocalDescription(offer); })
+                .then(function() { return waitForIceGathering(pc); })
+                .then(function() {
+                  if (seq !== callState.seq || !callState.active) return;
+                  var desc = pc.localDescription;
+                  var sdp = desc && desc.sdp ? desc.sdp : '';
+                  var fpr = dialerUtil.sdpFingerprint(sdp);
+                  if (!sdp || !fpr) throw new Error('Could not prepare encrypted audio offer.');
+                  return trunkPokeChecked(seq, { offer: { id: callState.callId, sdp: sdp, fpr: fpr } }).then(function(ok) {
+                    if (seq !== callState.seq || !callState.active) return;
+                    if (!ok) endVoiceCall('Could not send call offer to ' + peerShip + '.', true, true, true);
+                  });
+                });
+            });
+          });
+        });
+    }).catch(function(err) {
+      if (seq !== callState.seq || !callState.active) return;
+      var msg = (err && err.message) ? err.message : 'Could not start call.';
+      endVoiceCall(msg, true, true, true);
+    });
   }
+
+  function startQuickCall(rawShip, nick, contact) {
+    return startVoiceCall(rawShip, nick, contact);
+  }
+
   function submitQuickDial(e) {
     if (e && e.preventDefault) e.preventDefault();
     var inp = document.getElementById('dialer-input');
     if (!inp) return;
-    startQuickCall(inp.value, '');
+    var raw = String(inp.value || '').trim();
+    if (!raw) {
+      setDialerStatus('Enter a contact name or ~ship to call.', true);
+      return;
+    }
+    var match = dialerUtil.pickBestDialMatch(readCallRecents(), dialerContacts, raw, isValidShipPatp);
+    if (match) {
+      startVoiceCall(match.ship, match.petName || match.nick, match);
+      return;
+    }
+    setDialerStatus('No matching contact. Start with ~ for a direct ship @p (for example, ~sampel-palnet).', true);
   }
+
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('pagehide', function() {
+      if (!callState.active) return;
+      callState.seq++;
+      callState.active = false;
+      callState.phase = 'ended';
+      callState.connectedAt = 0;
+      closeCallResources(true, true);
+      setCallNotice('Call ended.', false, false);
+      renderCallUI();
+    });
+  }
+
   function openQuickDialer() {
     var back = document.getElementById('dialer-backdrop');
     if (!back) return;
     if (!back.classList.contains('open')) dialerOpener = activeFocusEl();
     back.classList.add('open');
     setDialerStatus('');
+    if (callState.active) {
+      showDialerStage(true);
+      renderCallUI();
+      return;
+    }
+    showDialerStage(false);
     dialerContacts = [];
     dialerContactsLoaded = false;
     var inp = document.getElementById('dialer-input');
@@ -6054,33 +6684,39 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     renderDialerContacts('');
     var seq = ++dialerFetchSeq;
-    fetch('/grubbery/contacts/api/overlays')
-      .then(function(r) { return r.ok ? r.json() : {}; })
-      .then(function(data) {
-        if (seq !== dialerFetchSeq) return;
-        data = data || {};
-        dialerContacts = Object.keys(data).map(function(ship) {
-          var f = data[ship] || {};
-          var nick = (f.nickname && f.nickname.s) || f.nickname || '';
-          if (typeof nick !== 'string') nick = '';
-          return { ship: ship, nick: nick };
-        }).sort(function(a, b) {
-          return (a.nick || a.ship).localeCompare(b.nick || b.ship);
-        });
-        dialerContactsLoaded = true;
-        renderDialerContacts(inp ? inp.value : '');
-      })
-      .catch(function() {
-        if (seq !== dialerFetchSeq) return;
-        dialerContacts = [];
-        dialerContactsLoaded = true;
-        renderDialerContacts('');
+    var fJson = function(url) {
+      return fetch(url)
+        .then(function(r) { return r && r.ok ? r.json() : {}; })
+        .catch(function() { return {}; });
+    };
+    Promise.all([
+      fJson('/grubbery/contacts/api/overlays'),
+      fJson('/grubbery/contacts/api/profiles'),
+      fJson('/~/scry/contacts/v1/all.json'),
+      fJson('/grubbery/contacts/api/book')
+    ]).then(function(res) {
+      if (seq !== dialerFetchSeq) return;
+      dialerContacts = dialerUtil.mergeContacts({
+        overlays: res[0],
+        profiles: res[1],
+        tlon: res[2],
+        book: res[3]
       });
+      dialerContactsLoaded = true;
+      renderDialerContacts(inp ? inp.value : '');
+    }).catch(function() {
+      if (seq !== dialerFetchSeq) return;
+      dialerContacts = [];
+      dialerContactsLoaded = true;
+      renderDialerContacts(inp ? inp.value : '');
+    });
   }
   function closeDialer(e) {
+    if (callState.active) return;
     if (e.target === document.getElementById('dialer-backdrop')) closeDialerNow(true);
   }
   function closeDialerNow(restoreFocus) {
+    if (callState.active) return;
     var back = document.getElementById('dialer-backdrop');
     if (back) back.classList.remove('open');
     if (restoreFocus && dialerOpener && dialerOpener.focus) {
@@ -6151,7 +6787,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     try { history.replaceState(null, '', pathOut + nextSearch); } catch (e) {}
   }
 
-  // Runs before loadTiles so modals and full-page Ask Jake open immediately.
+  // Runs before loadTiles so modals and full-page AI chat open immediately.
   // URL ?q=... only prefills the composer (never auto-sends a billable prompt).
   function handleInitialHash() {
     if (typeof location === 'undefined' || !location) return;
@@ -6203,7 +6839,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   wireTrinityBar();
   wireAskComposer();
-  renderDailyActions();
   handleInitialHash();
   loadTiles();
   loadHeaderMeta();
@@ -6220,9 +6855,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   });
 
   // Quick-jump command bar: Cmd/Ctrl+K or '/' focuses, shows ranked apps,
-  // utilities, and Ask Jake in #cmd-results directly beneath #cmd-bar.
+  // utilities, and AI chat in #cmd-results directly beneath #cmd-bar.
   // Arrow keys move selection, Enter activates the highlighted item, and
-  // prefix '?' or Shift/Cmd/Ctrl+Enter opens Ask Jake directly.
+  // prefix '?' or Shift/Cmd/Ctrl+Enter opens AI chat directly.
   (function wireCommandBar() {
     var inp = document.getElementById('cmd-input');
     var clr = document.getElementById('cmd-clear');

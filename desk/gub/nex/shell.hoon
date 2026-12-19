@@ -662,7 +662,7 @@
         ::  and configured assistant name (never includes keys)
         ?:  &(=('GET' method.request.req) ?=([%helper %status ~] suffix))
           (serve-helper-status rail eyre-id)
-        ::  POST /apps/grubbery/helper/ask {prompt, history?} → ask Ask Jake
+        ::  POST /apps/grubbery/helper/ask {prompt, history?} → ask shell AI assistant
         ::  with live ship context (non-streaming JSON compatibility route)
         ?:  &(=('POST' method.request.req) ?=([%helper %ask ~] suffix))
           (serve-helper-ask rail eyre-id req)
@@ -820,8 +820,9 @@
           ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[200 ~] `(as-octs:mimes:html 'ok')])
           (pure:m ~)
         ::  POST /launcher {<pref>: <value>}: set launcher preferences. The
-        ::  keys sent are merged into what is there, so a page that knows
-        ::  one preference never clobbers another.
+        ::  keys sent are merged into the stored map (never baking defaults
+        ::  onto disk), so a page that knows one preference never clobbers
+        ::  another and future default changes reach existing ships.
         ?:  &(=('POST' method.request.req) ?=([%launcher ~] suffix))
           =/  jon=json
             %+  fall  (de:json:html ?~(body.request.req '' q.u.body.request.req))
@@ -829,12 +830,27 @@
           ?.  ?=([%o *] jon)
             ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'object required')])
             (pure:m ~)
-          ;<  cur=json  bind:m  (read-launcher rail)
-          =/  base=(map @t json)  ?.(?=([%o *] cur) ~ p.cur)
-          =/  next=json  (clean-launcher (~(uni by base) p.jon))
+          ;<  raw=(unit json)  bind:m
+            (peek-as:io (nex-road:io rail [%& / %'launcher.json']) ,json)
+          =/  base=(map @t json)  ?.(?=([~ %o *] raw) ~ p.u.raw)
+          ::  Drop legacy auto-persisted 'Jake' default so existing ships
+          ::  pick up the new default cleanly on next save too.
+          =?  base  =('Jake' (gs:helper [%o base] 'assistant-name'))
+            (~(del by base) 'assistant-name')
+          =/  merged=(map @t json)  (~(uni by base) p.jon)
+          =?  merged  (~(has by merged) 'pinned')
+            (~(put by merged) 'pinned' (clean-name-list (~(got by merged) 'pinned')))
+          =?  merged  (~(has by merged) 'order')
+            (~(put by merged) 'order' (clean-name-list (~(got by merged) 'order')))
+          =?  merged  (~(has by merged) 'assistant-name')
+            =/  raw-nm=@t  (gs:helper [%o merged] 'assistant-name')
+            =/  cln-nm=@t  (clean-assistant-name:helper raw-nm)
+            ?:  |(=('' raw-nm) =('Jake' raw-nm) =('Assistant' cln-nm))
+              (~(del by merged) 'assistant-name')
+            (~(put by merged) 'assistant-name' s+cln-nm)
           ;<  ~  bind:m
             %+  over:io  (nex-road:io rail [%& / %'launcher.json'])
-            [[/ %json] next]
+            [[/ %json] [%o merged]]
           ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[200 ~] `(as-octs:mimes:html 'ok')])
           (pure:m ~)
         ::  POST /desks/peers {add|del: ship}: forward to our own peers.json
@@ -5103,15 +5119,14 @@
   =/  dflt=(map @t json)
     %-  malt
     ^-  (list [@t json])
-    :~  ['hide-solo-suites' b+&]
-        ['pinned' a+~]
+    :~  ['pinned' a+~]
         ['order' a+~]
-        ::  bento-collapsed: Today is shut, and the tile grid -- the one
-        ::  thing that scrolls -- has its height. Off: a ship you have
-        ::  not told otherwise opens showing what is waiting.
+        ::  bento-collapsed: Today is shut, and the pinned row keeps its
+        ::  height. Off: a ship you have not told otherwise opens showing
+        ::  what is waiting.
         ['bento-collapsed' b+|]
         ::  assistant-name: configurable name for the built-in AI assistant
-        ['assistant-name' s+'Jake']
+        ['assistant-name' s+'Assistant']
     ==
   =/  merged=(map @t json)  (~(uni by dflt) have)
   =.  merged
@@ -5121,18 +5136,15 @@
     %+  ~(put by merged)  'order'
     (clean-name-list (fall (~(get by merged) 'order') a+~))
   =.  merged
-    %+  ~(put by merged)  'assistant-name'
-    s+(clean-assistant-name:helper (gs:helper [%o merged] 'assistant-name'))
+    =/  raw-nm=@t  (gs:helper [%o merged] 'assistant-name')
+    =/  cln-nm=@t
+      ?:  =('Jake' raw-nm)  'Assistant'
+      (clean-assistant-name:helper raw-nm)
+    (~(put by merged) 'assistant-name' s+cln-nm)
   [%o merged]
 ::  +read-launcher: the launcher's preferences, defaults filled in.
 ::
-::    hide-solo-suites: a desk that installs exactly ONE app is not a
-::    suite worth a card — its app is already in the grid, and listing it
-::    twice makes the Suites tab a copy of Apps. Default on; empty desks
-::    (no visible apps) are always hidden from Suites and remain visible
-::    under Installed Apps.
-::
-::    pinned: ordered list of tile names kept at the top of the grid.
+::    pinned: ordered list of tile names shown in the Home pinned row.
 ::
 ::    order: ordered list of tile names recording user arrangement; any
 ::    tile absent from it falls back to alphabetical order.
@@ -5187,7 +5199,7 @@
     (peek-as:io (nex-road:io rail [%& / %'tile-kinds.json']) ,json)
   ?~  kv  (pure:m ~)
   (pure:m (tile-picks:tile-cat u.kv))
-::  === Ask Jake (Armillary-backed shell AI assistant) ===
+::  === Shell AI Assistant (Armillary-backed) ===
 ::
 ::  +read-assistant-name: configured assistant name from launcher.json
 ::
