@@ -441,3 +441,75 @@ test('contacts UI paginates large previews and chunks >1000 contact imports sequ
   assert.equal(byId['import-result'].classList.contains('hidden'), false);
   assert.ok(byId['import-result'].textContent.includes('1250 added'));
 });
+
+test('contacts UI preserves adding custom profile fields and supports deleting existing custom facet fields', async () => {
+  const state = {
+    facets: { '/public': { name: 'Alice', website: 'https://alice.example', bio: 'Ship owner' } },
+    groups: ['/public', '/friends']
+  };
+  const pokes = [];
+  const fetchMock = async (url, opts = {}) => {
+    if (url === '/~/host') return { ok: true, text: async () => '~mun' };
+    if (url === '/grubbery/contacts/api/facets') return { ok: true, json: async () => state.facets };
+    if (url === '/apps/grubbery/groups.json') return { ok: true, json: async () => state.groups };
+    if (url === '/grubbery/contacts/api/peers') return { ok: true, json: async () => ({}) };
+    if (url === '/grubbery/contacts/api/overlays') return { ok: true, json: async () => ({}) };
+    if (url === '/grubbery/contacts/api/book') return { ok: true, json: async () => ({}) };
+    if (url.includes('/poke/apps/shell/contacts/main.sig')) {
+      const body = JSON.parse(opts.body);
+      pokes.push(body);
+      if (body.action === 'facet' && !body.remove) {
+        state.facets[body.group] = body.profile;
+      }
+      return { ok: true, json: async () => ({}) };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+
+  const { byId, timers } = bootContactsApp(fetchMock);
+  await flush();
+
+  const facetForm = byId['facets'].querySelector('form');
+  assert.ok(facetForm, 'public facet form rendered');
+
+  // Base field 'name' has no delete button; custom fields 'website' and 'bio' each have one
+  const delBtns = facetForm.querySelectorAll('.field-del');
+  assert.deepEqual(delBtns.map((b) => b.getAttribute('data-del-key')), ['website', 'bio']);
+
+  // Adding a new custom field via __k/__v still works on submit
+  facetForm.elements['__k'].value = 'matrix';
+  facetForm.elements['__v'].value = '@alice:matrix.org';
+  facetForm.dispatch('submit');
+  await flush();
+  assert.equal(pokes.length, 1);
+  assert.equal(pokes[0].action, 'facet');
+  assert.equal(pokes[0].group, '/public');
+  assert.equal(pokes[0].profile.matrix, '@alice:matrix.org');
+  assert.equal(pokes[0].profile.website, 'https://alice.example');
+
+  // Trigger reload timer to re-render with the new custom field
+  while (timers.length) timers.shift()();
+  await flush();
+
+  const refreshedForm = byId['facets'].querySelector('form');
+  const refreshedDels = refreshedForm.querySelectorAll('.field-del');
+  assert.deepEqual(refreshedDels.map((b) => b.getAttribute('data-del-key')), ['website', 'bio', 'matrix']);
+
+  // Half-typed new field is NOT committed when deleting an existing custom field
+  refreshedForm.elements['__k'].value = 'draft';
+  refreshedForm.elements['__v'].value = 'unsaved';
+
+  // Click delete on 'website'
+  const websiteDel = refreshedDels.find((b) => b.getAttribute('data-del-key') === 'website');
+  websiteDel.click();
+  await flush();
+
+  assert.equal(pokes.length, 2);
+  assert.equal(pokes[1].action, 'facet');
+  assert.equal(pokes[1].group, '/public');
+  assert.equal(Object.prototype.hasOwnProperty.call(pokes[1].profile, 'website'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(pokes[1].profile, 'draft'), false);
+  assert.equal(pokes[1].profile.name, 'Alice');
+  assert.equal(pokes[1].profile.bio, 'Ship owner');
+  assert.equal(pokes[1].profile.matrix, '@alice:matrix.org');
+});

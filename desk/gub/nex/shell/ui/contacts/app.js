@@ -102,15 +102,76 @@ function esc(s) {
   return d.innerHTML;
 }
 
-// a form of key/value fields over an object, with a row to add a key
-function fieldForm(form, obj, onSave, saveLabel) {
+function isUnsafeKey(k) {
+  return !k || k === '__proto__' || k === 'constructor' || k === 'prototype';
+}
+
+// a form of key/value fields over an object, with a row to add a key and
+// delete buttons for custom fields
+function fieldForm(form, obj, onSave, saveLabel, baseKeys) {
   form.innerHTML = '';
-  var keys = Object.keys(obj);
+  var fixed = Object.create(null);
+  (baseKeys || []).forEach(function(bk) { fixed[bk] = true; });
+  var keys = Object.keys(obj).filter(function(k) { return !isUnsafeKey(k); });
+  var activeKeys = keys.slice();
+  var inputsByKey = Object.create(null);
+
+  // a field that came in as a list goes back out as one; 'labels' is a
+  // list even when it is empty and has no shape of its own yet
+  function val(k, v) {
+    if (k !== 'labels' && !Array.isArray(obj[k])) return v;
+    return v.split(',').map(function(x) { return x.trim(); }).filter(Boolean);
+  }
+
+  function collectOut(includeNew) {
+    var out = {};
+    activeKeys.forEach(function(k) {
+      var inp = inputsByKey[k] || (form.elements && form.elements[k]);
+      if (!inp) return;
+      var v = inp.value;
+      if (v === '') return;
+      out[k] = val(k, v);
+    });
+    if (includeNew) {
+      var nkEl = form.elements && form.elements['__k'];
+      var nvEl = form.elements && form.elements['__v'];
+      var k = nkEl ? nkEl.value.trim() : '';
+      var v = nvEl ? nvEl.value : '';
+      if (k && !isUnsafeKey(k) && v !== '') out[k] = val(k, v);
+    }
+    return out;
+  }
+
   keys.forEach(function(k) {
-    var l = document.createElement('label'); l.textContent = k; form.appendChild(l);
+    var l = document.createElement('label'); l.textContent = k;
     var i = document.createElement('input'); i.name = k;
     i.value = Array.isArray(obj[k]) ? obj[k].join(', ') : (obj[k] == null ? '' : String(obj[k]));
-    form.appendChild(i);
+    inputsByKey[k] = i;
+    if (fixed[k]) {
+      form.appendChild(l);
+      form.appendChild(i);
+      return;
+    }
+    var row = document.createElement('div');
+    row.className = 'field-input-row';
+    row.appendChild(i);
+    var delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'field-del';
+    delBtn.setAttribute('data-del-key', k);
+    delBtn.title = 'Delete field';
+    delBtn.setAttribute('aria-label', 'Delete ' + k);
+    delBtn.textContent = '\u00d7';
+    delBtn.onclick = function() {
+      activeKeys = activeKeys.filter(function(ak) { return ak !== k; });
+      delete inputsByKey[k];
+      if (l.parentNode && l.parentNode.removeChild) l.parentNode.removeChild(l);
+      if (row.parentNode && row.parentNode.removeChild) row.parentNode.removeChild(row);
+      onSave(collectOut(false));
+    };
+    row.appendChild(delBtn);
+    form.appendChild(l);
+    form.appendChild(row);
   });
   var nk = document.createElement('div'); nk.className = 'newkey';
   nk.innerHTML = '<input placeholder="field" name="__k"><input placeholder="value" name="__v">';
@@ -119,23 +180,9 @@ function fieldForm(form, obj, onSave, saveLabel) {
   var save = document.createElement('button'); save.type = 'submit'; save.className = 'primary';
   save.textContent = saveLabel; act.appendChild(save);
   form.appendChild(act);
-  // a field that came in as a list goes back out as one; 'labels' is a
-  // list even when it is empty and has no shape of its own yet
-  function val(k, v) {
-    if (k !== 'labels' && !Array.isArray(obj[k])) return v;
-    return v.split(',').map(function(x) { return x.trim(); }).filter(Boolean);
-  }
   form.onsubmit = function(e) {
     e.preventDefault();
-    var out = {};
-    keys.forEach(function(k) {
-      var v = form.elements[k].value;
-      if (v === '') return;
-      out[k] = val(k, v);
-    });
-    var k = form.elements['__k'].value.trim(), v = form.elements['__v'].value;
-    if (k) out[k] = val(k, v);
-    onSave(out);
+    onSave(collectOut(true));
   };
 }
 
@@ -157,7 +204,7 @@ function renderFacets() {
     fieldForm(f, Object.assign({ name: '' }, facets[g]), function(out) {
       status('saving');
       poke({ action: 'facet', group: g, profile: out }).then(reload);
-    }, 'Save');
+    }, 'Save', ['name']);
     var del = document.createElement('button'); del.type = 'button'; del.className = 'danger';
     del.textContent = 'Unpublish'; del.onclick = function() {
       status('unpublishing');
@@ -242,7 +289,7 @@ function renderShipCard(s) {
   fieldForm(f, ovSeed, function(out) {
     status('saving');
     poke({ action: 'set', ship: '~' + s, overlay: out }).then(reload);
-  }, 'Save');
+  }, 'Save', ['name', 'nickname', 'labels']);
   var del = document.createElement('button'); del.type = 'button'; del.className = 'danger';
   del.textContent = 'Remove'; del.onclick = function() {
     status('removing');
@@ -281,7 +328,7 @@ function renderBookCard(id) {
   fieldForm(f, seed, function(out) {
     status('saving');
     poke({ action: 'set-book', id: id, contact: out }).then(reload);
-  }, 'Save');
+  }, 'Save', ['nickname', 'email', 'phone', 'org', 'notes', 'labels']);
   var del = document.createElement('button'); del.type = 'button'; del.className = 'danger';
   del.textContent = 'Remove'; del.onclick = function() {
     status('removing');
