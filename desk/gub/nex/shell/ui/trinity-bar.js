@@ -2173,6 +2173,19 @@
         if (lightBtn) lightBtn.addEventListener('click', function() { self.setTheme('light', true); });
         if (darkBtn) darkBtn.addEventListener('click', function() { self.setTheme('dark', true); });
 
+        var isSamePageHashHref = function(href) {
+          if (!href) return false;
+          if (href.charAt(0) === '#') return true;
+          if (typeof global.URL !== 'function' || !global.location || !global.location.href) return false;
+          try {
+            var parsed = new global.URL(href, global.location.href);
+            var curUrl = new global.URL(global.location.href);
+            return parsed.origin === curUrl.origin && parsed.pathname === curUrl.pathname &&
+              parsed.search === curUrl.search && !!parsed.hash;
+          } catch (err) { return false; }
+        };
+        this._isSamePageHashHref = isSamePageHashHref;
+
         if (this.shadowRoot && this.shadowRoot.addEventListener) {
           this.shadowRoot.addEventListener('click', function(e) {
             if (!self._state.callActive || !e || e.defaultPrevented) return;
@@ -2195,17 +2208,7 @@
             var tgt = String(a.target || (a.getAttribute && a.getAttribute('target')) || '').toLowerCase();
             if (tgt === '_blank') return;
             var href = (a.getAttribute && a.getAttribute('href')) || a.href || '';
-            if (!href || href.charAt(0) === '#' || !safeUrl(href)) return;
-            if (typeof global.URL === 'function' && global.location && global.location.href) {
-              try {
-                var parsed = new global.URL(href, global.location.href);
-                var curUrl = new global.URL(global.location.href);
-                if (parsed.origin === curUrl.origin && parsed.pathname === curUrl.pathname &&
-                    parsed.search === curUrl.search && parsed.hash) {
-                  return;
-                }
-              } catch (err) {}
-            }
+            if (!href || !safeUrl(href) || isSamePageHashHref(href)) return;
             if (e.preventDefault) e.preventDefault();
             if (typeof global.open === 'function') global.open(href, '_blank', 'noopener');
             self.closePanels(false);
@@ -2791,7 +2794,8 @@
             cell.title = t.info ? ((t.title || t.name) + ': ' + t.info) : (t.title || t.name || '');
             if (hasHref) {
               cell.href = t.href;
-              if (/^https?:/i.test(t.href) || this._state.callActive) {
+              var sameHash = this._isSamePageHashHref ? this._isSamePageHashHref(t.href) : false;
+              if (/^https?:/i.test(t.href) || (this._state.callActive && !sameHash)) {
                 cell.target = '_blank';
                 cell.rel = 'noopener';
               }

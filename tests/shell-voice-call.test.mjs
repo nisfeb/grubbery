@@ -218,12 +218,33 @@ function makeVoiceEnv(opts = {}) {
     getSenders() { return this.senders; }
     createOffer(options) {
       this.offerCalls.push(options || {});
+      this._pendingRestartOffer = !!(options && options.iceRestart);
       return Promise.resolve({ type: 'offer', sdp: OFFER_SDP });
     }
     setLocalDescription(desc) {
+      if (desc && desc.type === 'rollback') {
+        this.signalingState = 'stable';
+        return Promise.resolve();
+      }
       this.localDescription = desc;
       if (desc && desc.type === 'offer') this.signalingState = 'have-local-offer';
-      if (state.asyncGather) {
+      const isRestart = !!this._pendingRestartOffer;
+      this._pendingRestartOffer = false;
+      if (isRestart) {
+        // Real browsers keep iceGatheringState === 'complete' synchronously when setLocalDescription
+        // resolves on an ICE restart, then transition to 'gathering' -> 'complete' asynchronously.
+        this.iceGatheringState = 'complete';
+        setTimeout(() => {
+          this.iceGatheringState = 'gathering';
+          this.emitEvent('icegatheringstatechange', {});
+          setTimeout(() => {
+            this.localDescription = { type: 'offer', sdp: OFFER_SDP + 'a=candidate:restart 1 udp 1 198.51.100.1 5000 typ srflx\r\n' };
+            this.iceGatheringState = 'complete';
+            this.emitEvent('icecandidate', { candidate: null });
+            this.emitEvent('icegatheringstatechange', {});
+          }, 8);
+        }, 4);
+      } else if (state.asyncGather) {
         this.iceGatheringState = 'gathering';
         setTimeout(() => {
           this.iceGatheringState = 'complete';
@@ -336,7 +357,13 @@ function makeVoiceEnv(opts = {}) {
       requestIdleCallback: () => {},
       grubberyTrinity: trSandbox.grubberyTrinity,
       open: (url, target, features) => { state.openedTabs.push({ url, target, features }); return {}; },
-      addEventListener: (ev, fn) => { (state.winListeners[ev] = state.winListeners[ev] || []).push(fn); }
+      addEventListener: (ev, fn) => { (state.winListeners[ev] = state.winListeners[ev] || []).push(fn); },
+      removeEventListener: (ev, fn) => {
+        const arr = state.winListeners[ev];
+        if (!arr) return;
+        const i = arr.indexOf(fn);
+        if (i >= 0) arr.splice(i, 1);
+      }
     },
     console,
     fetch: (url, init) => {
@@ -523,16 +550,21 @@ test('Comet-to-comet calls with empty %trunk ice.json use Trunk STUN fallback, a
   assert.deepEqual(connectNotes, [587.33, 880], 'rising 2-note connected chime plays once on connect');
 
   // Mid-call ICE failure triggers one automatic ICE restart offer instead of dropping immediately,
-  // even when BOTH oniceconnectionstatechange and onconnectionstatechange fire 'failed' back-to-back
+  // even when BOTH oniceconnectionstatechange and onconnectionstatechange fire 'failed' back-to-back,
+  // and waits for fresh restart candidates even though iceGatheringState starts at 'complete'
+  const pokesBeforeRestart = state.channelPuts.flatMap((p) => p.body).filter((a) => a.action === 'poke' && a.mark === 'trunk-action').length;
   pc.iceConnectionState = 'failed';
   pc.connectionState = 'failed';
   pc.oniceconnectionstatechange();
   pc.onconnectionstatechange();
-  await new Promise((r) => setTimeout(r, 30));
+  await new Promise((r) => setTimeout(r, 40));
   assert.ok(pc.offerCalls.some((o) => o && o.iceRestart === true), 'mid-call ICE failure attempts iceRestart offer');
   assert.equal(vm.runInContext('callState.active', sandbox), true, 'simultaneous failed events during restart do not drop call');
   assert.equal(vm.runInContext('callState.restarting', sandbox), true);
   assert.ok(vm.runInContext('callState.restartTimer !== null', sandbox), 'restart timeout is armed');
+  const restartPokes = state.channelPuts.flatMap((p) => p.body).filter((a) => a.action === 'poke' && a.mark === 'trunk-action').slice(pokesBeforeRestart);
+  assert.equal(restartPokes.length, 1);
+  assert.match(restartPokes[0].json.send.sig.offer.sdp, /a=candidate:restart/, 'restart offer waited for newly gathered candidates');
 
   // Receiving the peer's restart answer applies setRemoteDescription without clearing restarting
   // while pc still transiently reports 'failed'
@@ -760,19 +792,26 @@ test('<grubbery-topbar> opens App Drawer and Profile links in new tabs while cal
   bar.setAttribute('no-auto-fetch', '');
   bar.connectedCallback();
   bar.setData({
-    tiles: [{ name: 'lattice', title: 'Lattice', kind: 'app', href: '/apps/lattice' }],
+    tiles: [
+      { name: 'lattice', title: 'Lattice', kind: 'app', href: '/apps/lattice' },
+      { name: 'settings-anchor', title: 'Settings', kind: 'app', href: '/apps/grubbery#settings' }
+    ],
     prefs: { pinned: [] },
     callActive: false
   });
   bar.openPanel('matrix');
-  let cell = bar.$('gtb-matrix-body').querySelectorAll('.gtb-m-cell')[0];
-  assert.equal(cell.target, '', 'internal app link stays same-tab when idle');
+  let cells = bar.$('gtb-matrix-body').querySelectorAll('.gtb-m-cell');
+  assert.equal(cells[0].target, '', 'internal app link stays same-tab when idle');
 
-  // Turning callActive on switches App Drawer links to target="_blank" rel="noopener"
+  // Turning callActive on switches navigating App Drawer links to target="_blank" rel="noopener",
+  // while leaving same-page hash links in-page
   bar.setData({ callActive: true });
-  cell = bar.$('gtb-matrix-body').querySelectorAll('.gtb-m-cell')[0];
-  assert.equal(cell.target, '_blank');
-  assert.equal(cell.rel, 'noopener');
+  cells = bar.$('gtb-matrix-body').querySelectorAll('.gtb-m-cell');
+  const latticeCell = cells.find((c) => c.dataset.tile === 'lattice');
+  const hashCell = cells.find((c) => c.dataset.tile === 'settings-anchor');
+  assert.equal(latticeCell.target, '_blank');
+  assert.equal(latticeCell.rel, 'noopener');
+  assert.equal(hashCell.target, '', 'same-page hash tile does not get target="_blank"');
 
   // Clicking a non-cancelable Shadow DOM link opens in a new tab instead of navigating away
   const keysLink = bar.$('gtb-p-keys');
@@ -848,16 +887,17 @@ test('Review hardening: ICE restart edge cases, SSE drop scoping, fingerprint pi
   assert.equal(baseEnv.byId.get('call-notice').textContent, '');
 
   // 5. Late restart answer arriving AFTER ICE self-recovered (phase === 'connected', signalingState === 'have-local-offer')
-  // still applies setRemoteDescription and returns signalingState to 'stable'
+  // still applies setRemoteDescription and returns signalingState to 'stable', AND recovering allows a second drop to restart
   pc1.connectionState = 'failed';
   pc1.iceConnectionState = 'failed';
   pc1.oniceconnectionstatechange();
-  await new Promise((r) => setTimeout(r, 25));
+  await new Promise((r) => setTimeout(r, 40));
   assert.equal(pc1.signalingState, 'have-local-offer');
   pc1.connectionState = 'connected';
   pc1.iceConnectionState = 'connected';
   pc1.onconnectionstatechange();
   assert.equal(vm.runInContext('callState.restarting', baseEnv.sandbox), false);
+  assert.equal(vm.runInContext('callState.iceRestartTried', baseEnv.sandbox), false, 'recovery allows restarting on a subsequent drop');
   es1.emit({
     id: 1,
     response: 'diff',
@@ -866,7 +906,31 @@ test('Review hardening: ICE restart edge cases, SSE drop scoping, fingerprint pi
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(pc1.signalingState, 'stable', 'late restart answer applied cleanly even after self-recovery');
 
-  // 6. DTLS fingerprint pinning: restart answer with a DIFFERENT fingerprint aborts the call
+  // 5b. Self-recovery DURING restart gathering rolls back local offer cleanly and never tears down the call
+  pc1.connectionState = 'failed';
+  pc1.iceConnectionState = 'failed';
+  pc1.oniceconnectionstatechange();
+  // Recover immediately before the 12ms async restart gather completes
+  await new Promise((r) => setTimeout(r, 2));
+  assert.equal(vm.runInContext('callState.restartOfferSent', baseEnv.sandbox), false, 'restartOfferSent stays false while gathering');
+  // An accept arriving before restartOfferSent is ignored
+  const beforeSdp = pc1.remoteDescription && pc1.remoteDescription.sdp;
+  es1.emit({
+    id: 1,
+    response: 'diff',
+    json: { recv: { from: '~zod', sig: { accept: { id: cid1, sdp: baseEnv.state.ANSWER_SDP, fpr: baseEnv.state.ANSWER_FPR } } } }
+  }, 8021);
+  pc1.connectionState = 'connected';
+  pc1.iceConnectionState = 'connected';
+  pc1.onconnectionstatechange();
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(vm.runInContext('callState.active', baseEnv.sandbox), true, 'self-recovery during restart gather keeps call live');
+  assert.equal(pc1.signalingState, 'stable', 'local restart offer rolled back cleanly on self-recovery');
+  assert.equal(pc1.remoteDescription && pc1.remoteDescription.sdp, beforeSdp);
+
+  // 6. DTLS fingerprint pinning during restart: mismatched/stray accept (e.g. second callee device)
+  // is ignored rather than applied or killing a live/recovering call; remote hangup while minimized
+  // reopens the dialer AND focuses #dialer-panel
   vm.runInContext(`hangupVoiceCall(); startVoiceCall('~zod', 'Zod');`, baseEnv.sandbox);
   await new Promise((r) => setTimeout(r, 35));
   const pcPin = baseEnv.state.pcInstances[baseEnv.state.pcInstances.length - 1];
@@ -884,7 +948,7 @@ test('Review hardening: ICE restart edge cases, SSE drop scoping, fingerprint pi
   pcPin.connectionState = 'failed';
   pcPin.iceConnectionState = 'failed';
   pcPin.oniceconnectionstatechange();
-  await new Promise((r) => setTimeout(r, 25));
+  await new Promise((r) => setTimeout(r, 40));
   const spoofFpr = 'sha-256 99:99:99:99:99:99';
   const spoofSdp = `v=0\r\no=- 3 3 IN IP4 127.0.0.1\r\na=fingerprint:${spoofFpr}\r\n`;
   vm.runInContext('minimizeVoiceCall();', baseEnv.sandbox);
@@ -894,16 +958,28 @@ test('Review hardening: ICE restart edge cases, SSE drop scoping, fingerprint pi
     json: { recv: { from: '~zod', sig: { accept: { id: cidPin, sdp: spoofSdp, fpr: spoofFpr } } } }
   }, 803);
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(vm.runInContext('callState.active', baseEnv.sandbox), false);
-  assert.match(baseEnv.byId.get('call-notice').textContent, /DTLS fingerprint mismatch/i);
-  // Ended while minimized -> dialer reopens so the user sees the failure notice
-  assert.equal(baseEnv.byId.get('dialer-backdrop').classList.contains('open'), true);
+  assert.equal(vm.runInContext('callState.active', baseEnv.sandbox), true, 'stray/mismatched restart accept does not kill call');
+  assert.equal(pcPin.signalingState, 'have-local-offer', 'mismatched restart accept SDP was not applied');
+  assert.notEqual(pcPin.remoteDescription && pcPin.remoteDescription.sdp, spoofSdp);
 
-  // 7. User-initiated hangup while minimized keeps dialer closed
+  // Remote hangup while minimized reopens dialer and moves focus to #dialer-panel
+  baseEnv.byId.get('dialer-panel')._focused = false;
+  esPin.emit({
+    id: 1,
+    response: 'diff',
+    json: { recv: { from: '~zod', sig: { hangup: { id: cidPin } } } }
+  }, 8035);
+  assert.equal(vm.runInContext('callState.active', baseEnv.sandbox), false);
+  assert.equal(baseEnv.byId.get('dialer-backdrop').classList.contains('open'), true);
+  assert.equal(baseEnv.byId.get('dialer-panel')._focused, true, 'reopened dialer focuses #dialer-panel');
+
+  // 7. User-initiated hangup while minimized keeps dialer closed and restores focus to #call-btn
   vm.runInContext(`startVoiceCall('~zod', 'Zod');`, baseEnv.sandbox);
   await new Promise((r) => setTimeout(r, 30));
+  baseEnv.byId.get('call-btn')._focused = false;
   vm.runInContext('minimizeVoiceCall(); hangupVoiceCall();', baseEnv.sandbox);
   assert.equal(baseEnv.byId.get('dialer-backdrop').classList.contains('open'), false);
+  assert.equal(baseEnv.byId.get('call-btn')._focused, true, 'hanging up from pill restores focus');
 
   // 8. Non-OK ice.json (500) does not falsely blame "no TURN relay configured in Trunk"
   const errIceEnv = makeVoiceEnv({ ownShip: '~bus', iceStatus: 500, devicesLabeled: true });
@@ -930,13 +1006,29 @@ test('Review hardening: ICE restart edge cases, SSE drop scoping, fingerprint pi
   assert.equal(noTrunkEnv.state.gumCalls.length, 0, 'no mic prompt when %trunk is missing');
   assert.match(noTrunkEnv.byId.get('call-notice').textContent, /Trunk is not installed/i);
 
-  // 10. NotFoundError does not mark mic as permission-denied; permissions.query('denied') skips getUserMedia
+  // 10. NotFoundError and AbortError do not mark mic as permission-denied; saved micId is preserved
+  // on busy/denied errors and only cleared on OverconstrainedError/NotFoundError; permissions.query('denied') skips getUserMedia
   const noMicEnv = makeVoiceEnv({ devicesLabeled: false, micError: { name: 'NotFoundError', message: 'No mic' } });
   await new Promise((r) => setTimeout(r, 15));
   vm.runInContext('openQuickDialer();', noMicEnv.sandbox);
   await new Promise((r) => setTimeout(r, 25));
   assert.equal(vm.runInContext('callState.micPermission', noMicEnv.sandbox), 'unknown');
   assert.match(noMicEnv.byId.get('dialer-status').textContent, /No microphone found/i);
+
+  const abortMicEnv = makeVoiceEnv({ devicesLabeled: false, micError: { name: 'AbortError', message: 'Aborted' } });
+  await new Promise((r) => setTimeout(r, 15));
+  vm.runInContext('openQuickDialer();', abortMicEnv.sandbox);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(vm.runInContext('callState.micPermission', abortMicEnv.sandbox), 'unknown', 'AbortError does not set denied');
+  assert.doesNotMatch(abortMicEnv.byId.get('dialer-status').textContent, /denied/i);
+
+  // Saved micId is preserved when mic is busy (NotReadableError)
+  const busyEnv = makeVoiceEnv({ devicesLabeled: true, micError: { name: 'NotReadableError', message: 'Busy' } });
+  await new Promise((r) => setTimeout(r, 15));
+  vm.runInContext(`saveSelectedMicId('mic-2'); startVoiceCall('~zod', 'Zod');`, busyEnv.sandbox);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(vm.runInContext('callState.micId', busyEnv.sandbox), 'mic-2', 'saved mic preference preserved on NotReadableError');
+  assert.equal(busyEnv.state.gumCalls.length, 1, 'does not retry default mic on NotReadableError');
 
   const preDeniedEnv = makeVoiceEnv({ devicesLabeled: false, permState: 'denied' });
   await new Promise((r) => setTimeout(r, 15));
@@ -945,17 +1037,15 @@ test('Review hardening: ICE restart edge cases, SSE drop scoping, fingerprint pi
   assert.equal(preDeniedEnv.state.gumCalls.length, 0, 'skips getUserMedia when permissions API already reports denied');
   assert.equal(preDeniedEnv.byId.get('dialer-mic-allow').style.display, '');
 
-  // 11. Light-DOM same-page hash & download links are NOT hijacked; beforeunload guards active call only
+  // 11. Light-DOM same-page hash & download links are NOT hijacked; beforeunload attached ONLY during active calls (bfcache-safe)
   const navEnv = makeVoiceEnv({ ownShip: '~bus', iceServers: [{ url: 'stun:example.org:3478' }], devicesLabeled: true });
   await new Promise((r) => setTimeout(r, 15));
-  let unloaded = false;
-  for (const fn of navEnv.state.winListeners.beforeunload || []) {
-    fn({ preventDefault() { unloaded = true; } });
-  }
-  assert.equal(unloaded, false, 'beforeunload does not fire when idle');
+  assert.equal((navEnv.state.winListeners.beforeunload || []).length, 0, 'no beforeunload listener when idle');
 
   vm.runInContext(`startVoiceCall('~zod', 'Zod');`, navEnv.sandbox);
   await new Promise((r) => setTimeout(r, 30));
+  assert.equal((navEnv.state.winListeners.beforeunload || []).length, 1, 'beforeunload listener attached during call');
+  let unloaded = false;
   for (const fn of navEnv.state.winListeners.beforeunload || []) {
     fn({ preventDefault() { unloaded = true; } });
   }
@@ -980,4 +1070,5 @@ test('Review hardening: ICE restart edge cases, SSE drop scoping, fingerprint pi
   assert.equal(navEnv.state.openedTabs.length, 0);
 
   vm.runInContext('hangupVoiceCall();', navEnv.sandbox);
+  assert.equal((navEnv.state.winListeners.beforeunload || []).length, 0, 'beforeunload listener detached after call ends');
 });
