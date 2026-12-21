@@ -92,7 +92,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   function openShellUrl(url, forceNewTab) {
     if (!url || !safeUrl(url)) return;
-    if (forceNewTab || (typeof callState !== 'undefined' && callState && callState.active)) {
+    var sameHash = (typeof isSamePageHashHref === 'function') ? isSamePageHashHref(url) : false;
+    if (forceNewTab || (!sameHash && typeof callState !== 'undefined' && callState && callState.active)) {
       if (typeof window !== 'undefined' && typeof window.open === 'function') {
         window.open(url, '_blank', 'noopener');
         return;
@@ -7496,21 +7497,21 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
 
     function normalizeIceServers(rawList) {
+      var cleanUrls = function(val) {
+        if (Array.isArray(val)) {
+          var cleaned = val.map(function(u) { return String(u || '').trim(); }).filter(Boolean);
+          if (!cleaned.length) return '';
+          return cleaned.length === 1 ? cleaned[0] : cleaned;
+        }
+        return String(val || '').trim();
+      };
       var out = [];
       if (Array.isArray(rawList)) {
         for (var i = 0; i < rawList.length; i++) {
           var s = rawList[i];
           if (!s || typeof s !== 'object') continue;
-          var rawUrls = (s.url && (!Array.isArray(s.url) || s.url.length)) ? s.url : s.urls;
-          var urlsVal = '';
-          if (Array.isArray(rawUrls)) {
-            var cleaned = rawUrls.map(function(u) { return String(u || '').trim(); }).filter(Boolean);
-            if (!cleaned.length) continue;
-            urlsVal = cleaned.length === 1 ? cleaned[0] : cleaned;
-          } else {
-            urlsVal = String(rawUrls || '').trim();
-            if (!urlsVal) continue;
-          }
+          var urlsVal = cleanUrls(s.url) || cleanUrls(s.urls);
+          if (!urlsVal) continue;
           var entry = { urls: urlsVal };
           if (s.user || s.username) entry.username = String(s.user || s.username);
           if (s.cred || s.credential) entry.credential = String(s.cred || s.credential);
@@ -7591,6 +7592,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     peerFingerprint: '',
     restarting: false,
     restartOfferSent: false,
+    restartGen: 0,
     iceRestartTried: false,
     beforeUnloadBound: false,
     usedFallbackIce: false,
@@ -8312,6 +8314,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     callState.peerFingerprint = '';
     callState.restarting = false;
     callState.restartOfferSent = false;
+    callState.restartGen++;
     callState.iceRestartTried = false;
 
     if (callState.deviceChangeHandler && navigator.mediaDevices && navigator.mediaDevices.removeEventListener) {
@@ -8386,7 +8389,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var panel = document.getElementById('dialer-panel');
       if (panel && panel.focus) panel.focus();
     } else if (wasMinimized && opts && opts.keepClosed) {
-      var ret = (dialerOpener && dialerOpener.focus) ? dialerOpener : document.getElementById('call-btn');
+      var openerConnected = !!(dialerOpener && dialerOpener.focus &&
+        (!document.body || !document.body.contains || document.body.contains(dialerOpener)));
+      var ret = openerConnected ? dialerOpener : document.getElementById('call-btn');
       if (ret && ret.focus) ret.focus();
       dialerOpener = null;
     }
@@ -8522,7 +8527,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function populateMicSelect(sel, mics, activeId, onChange) {
     if (!sel) return;
     sel.innerHTML = '';
-    if (!mics.length) {
+    var hasUsableMics = Array.isArray(mics) && mics.some(function(d) {
+      return d && (d.deviceId || d.label);
+    });
+    if (callState.micPermission === 'denied' || !hasUsableMics) {
       var o0 = document.createElement('option');
       o0.value = '';
       o0.textContent = callState.micPermission === 'denied' ? 'Microphone access blocked' : 'Default microphone';
@@ -8535,7 +8543,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         sel.appendChild(opt);
       });
     }
-    if (activeId && mics.some(function(d) { return d.deviceId === activeId; })) {
+    if (activeId && hasUsableMics && mics.some(function(d) { return d.deviceId === activeId; })) {
       sel.value = activeId;
     }
     sel.onchange = onChange;
@@ -8742,6 +8750,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
       resolveGather();
     };
+    if (callState.gatherCancel) {
+      var prevCancel = callState.gatherCancel;
+      callState.gatherCancel = null;
+      try { prevCancel(); } catch (e) {}
+    }
     callState.gatherCancel = finish;
     var onState = function() {
       if (pc.iceGatheringState === 'gathering') sawRestartProgress = true;
@@ -8808,19 +8821,23 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     callState.iceRestartTried = true;
     callState.restarting = true;
     callState.restartOfferSent = false;
+    var rGen = ++callState.restartGen;
     setCallNotice('Connection interrupted, reconnecting\u2026', false, false, null, true);
     if (callState.restartTimer) clearTimeout(callState.restartTimer);
     callState.restartTimer = setTimeout(function() {
       callState.restartTimer = null;
-      if (seq === callState.seq && callState.active && callState.restarting) {
+      if (seq === callState.seq && rGen === callState.restartGen && callState.active && callState.restarting) {
         endVoiceCall('Connection lost.', true, true, false);
       }
     }, CALL_RESTART_TIMEOUT_MS);
     var gatherTimeout = callState.usedFallbackIce ? CALL_FALLBACK_ICE_GATHER_TIMEOUT_MS : CALL_ICE_GATHER_TIMEOUT_MS;
     Promise.resolve(pc.createOffer({ offerToReceiveAudio: true, iceRestart: true }))
-      .then(function(offer) { return setLocalAndGather(pc, offer, gatherTimeout, true); })
+      .then(function(offer) {
+        if (seq !== callState.seq || rGen !== callState.restartGen || !callState.active) return;
+        return setLocalAndGather(pc, offer, gatherTimeout, true);
+      })
       .then(function() {
-        if (seq !== callState.seq || !callState.active) return;
+        if (seq !== callState.seq || rGen !== callState.restartGen || !callState.active) return;
         if (!callState.restarting) {
           if (pc.signalingState === 'have-local-offer' && typeof pc.setLocalDescription === 'function') {
             Promise.resolve(pc.setLocalDescription({ type: 'rollback' })).catch(function() {});
@@ -8833,13 +8850,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         if (!sdp || !fpr) throw new Error('ICE restart offer failed.');
         callState.restartOfferSent = true;
         return trunkPokeChecked(seq, { offer: { id: callState.callId, sdp: sdp, fpr: fpr } }).then(function(ok) {
-          if (seq === callState.seq && callState.active && callState.restarting && !ok) {
+          if (seq === callState.seq && rGen === callState.restartGen && callState.active && callState.restarting && !ok) {
             endVoiceCall('Connection lost.', true, true, false);
           }
         });
       })
       .catch(function() {
-        if (seq === callState.seq && callState.active && callState.restarting) {
+        if (seq === callState.seq && rGen === callState.restartGen && callState.active && callState.restarting) {
           endVoiceCall('Connection lost.', true, true, false);
         }
       });
@@ -8986,8 +9003,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       es.onerror = function() {
         if (seq !== callState.seq || !callState.active) return;
         // Once P2P media is connected, keep the live call running even if SSE drops.
-        if (es.readyState === 2 && callState.phase !== 'connected') {
-          endVoiceCall('Call signaling channel was closed by your ship.', true, false, false);
+        if (es.readyState === 2) {
+          if (callState.phase !== 'connected') {
+            endVoiceCall('Call signaling channel was closed by your ship.', true, false, false);
+          } else {
+            setCallNotice('Ship signaling interrupted; audio is still live.', false, false, null, false);
+          }
         }
       };
       es.onmessage = function(ev) {
@@ -9076,6 +9097,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     callState.peerFingerprint = '';
     callState.restarting = false;
     callState.restartOfferSent = false;
+    callState.restartGen++;
     callState.iceRestartTried = false;
     callState.usedFallbackIce = false;
     callState.iceConfiguredEmpty = false;
@@ -9085,6 +9107,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     attachCallBeforeUnload();
     callSounds.unlock();
     callSounds.setSink(callState.spkId);
+
+    var back = document.getElementById('dialer-backdrop');
+    if (back) back.classList.add('open');
 
     var peerAv = document.getElementById('call-peer-av');
     var peerNm = document.getElementById('call-peer-name');

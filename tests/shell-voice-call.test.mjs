@@ -447,12 +447,13 @@ test('Opening dialer requests microphone permission before dialing so mic select
   assert.deepEqual(lastGum, { audio: { deviceId: { exact: 'mic-2' } } });
   vm.runInContext('hangupVoiceCall();', sandbox);
 
-  // Denied mic permission shows Allow mic retry button and blocks dialing before sending Trunk pokes
+  // Denied mic permission shows Allow mic retry button, 'Microphone access blocked' in selector, and blocks dialing
   const deniedEnv = makeVoiceEnv({ devicesLabeled: false, denyMic: true });
   await new Promise((r) => setTimeout(r, 15));
   vm.runInContext('openQuickDialer();', deniedEnv.sandbox);
   await new Promise((r) => setTimeout(r, 25));
   assert.equal(deniedEnv.byId.get('dialer-mic-allow').style.display, '');
+  assert.equal(deniedEnv.byId.get('dialer-mic-select').children[0].textContent, 'Microphone access blocked');
   assert.match(deniedEnv.byId.get('dialer-status').textContent, /microphone/i);
 
   vm.runInContext(`startVoiceCall('~zod', 'Zod');`, deniedEnv.sandbox);
@@ -850,11 +851,19 @@ test('<grubbery-topbar> opens App Drawer and Profile links in new tabs while cal
 });
 
 test('Review hardening: ICE restart edge cases, SSE drop scoping, fingerprint pinning, mic error classification, and minimized end visibility', async () => {
-  // 1. normalizeIceServers falls back to urls when url is empty string
+  // 1. normalizeIceServers falls back to urls when url is empty, whitespace-only, or array of blanks
   const baseEnv = makeVoiceEnv({ ownShip: '~bus', iceServers: [{ url: '', urls: 'stun:example.org:3478' }], devicesLabeled: true });
   await new Promise((r) => setTimeout(r, 15));
-  const norm = JSON.parse(JSON.stringify(vm.runInContext(`dialerUtil.normalizeIceServers([{ url: '', urls: 'stun:example.org:3478' }])`, baseEnv.sandbox)));
-  assert.deepEqual(norm, [{ urls: 'stun:example.org:3478' }]);
+  const norm = JSON.parse(JSON.stringify(vm.runInContext(`dialerUtil.normalizeIceServers([
+    { url: '', urls: 'stun:example.org:3478' },
+    { url: '   ', urls: 'stun:b.example.org:3478' },
+    { url: ['', '  '], urls: 'stun:c.example.org:3478' }
+  ])`, baseEnv.sandbox)));
+  assert.deepEqual(norm, [
+    { urls: 'stun:example.org:3478' },
+    { urls: 'stun:b.example.org:3478' },
+    { urls: 'stun:c.example.org:3478' }
+  ]);
 
   // 2. Legacy browser without pc.connectionState still connects on iceConnectionState === 'completed'
   vm.runInContext(`startVoiceCall('~zod', 'Zod');`, baseEnv.sandbox);
@@ -872,11 +881,12 @@ test('Review hardening: ICE restart edge cases, SSE drop scoping, fingerprint pi
   pc1.oniceconnectionstatechange();
   assert.equal(baseEnv.byId.get('call-state').textContent, 'Connected');
 
-  // 3. Connected call survives SSE drop (es.onerror with readyState === 2)
+  // 3. Connected call survives SSE drop (es.onerror with readyState === 2) and surfaces quiet notice
   const es1 = baseEnv.state.esInstances[0];
   es1.readyState = 2;
   es1.onerror();
   assert.equal(vm.runInContext('callState.active', baseEnv.sandbox), true, 'live P2P call survives SSE drop');
+  assert.match(baseEnv.byId.get('call-notice').textContent, /signaling interrupted/i);
 
   // 4. Non-transient notice is preserved across reconnect events; transient notice is cleared
   vm.runInContext(`setCallNotice('Could not switch microphone.', true);`, baseEnv.sandbox);
@@ -907,11 +917,12 @@ test('Review hardening: ICE restart edge cases, SSE drop scoping, fingerprint pi
   assert.equal(pc1.signalingState, 'stable', 'late restart answer applied cleanly even after self-recovery');
 
   // 5b. Self-recovery DURING restart gathering rolls back local offer cleanly and never tears down the call
+  // Use deterministic microtask-only timing (recover immediately after setLocalDescription resolves, before setTimeout fires)
   pc1.connectionState = 'failed';
   pc1.iceConnectionState = 'failed';
   pc1.oniceconnectionstatechange();
-  // Recover immediately before the 12ms async restart gather completes
-  await new Promise((r) => setTimeout(r, 2));
+  await Promise.resolve();
+  await Promise.resolve();
   assert.equal(vm.runInContext('callState.restartOfferSent', baseEnv.sandbox), false, 'restartOfferSent stays false while gathering');
   // An accept arriving before restartOfferSent is ignored
   const beforeSdp = pc1.remoteDescription && pc1.remoteDescription.sdp;
@@ -927,6 +938,23 @@ test('Review hardening: ICE restart edge cases, SSE drop scoping, fingerprint pi
   assert.equal(vm.runInContext('callState.active', baseEnv.sandbox), true, 'self-recovery during restart gather keeps call live');
   assert.equal(pc1.signalingState, 'stable', 'local restart offer rolled back cleanly on self-recovery');
   assert.equal(pc1.remoteDescription && pc1.remoteDescription.sdp, beforeSdp);
+
+  // 5c. Overlapping restarts (fail -> recover -> fail while first gather is still in flight) send only ONE restart offer
+  const pokesBeforeOverlap = baseEnv.state.channelPuts.flatMap((p) => p.body).filter((a) => a.action === 'poke' && a.mark === 'trunk-action').length;
+  pc1.connectionState = 'failed';
+  pc1.iceConnectionState = 'failed';
+  pc1.oniceconnectionstatechange();
+  await Promise.resolve();
+  await Promise.resolve();
+  pc1.connectionState = 'connected';
+  pc1.iceConnectionState = 'connected';
+  pc1.onconnectionstatechange();
+  pc1.connectionState = 'failed';
+  pc1.iceConnectionState = 'failed';
+  pc1.oniceconnectionstatechange();
+  await new Promise((r) => setTimeout(r, 45));
+  const overlapPokes = baseEnv.state.channelPuts.flatMap((p) => p.body).filter((a) => a.action === 'poke' && a.mark === 'trunk-action').slice(pokesBeforeOverlap);
+  assert.equal(overlapPokes.length, 1, 'overlapping restarts cancel previous gather and send only one offer');
 
   // 6. DTLS fingerprint pinning during restart: mismatched/stray accept (e.g. second callee device)
   // is ignored rather than applied or killing a live/recovering call; remote hangup while minimized
@@ -973,13 +1001,14 @@ test('Review hardening: ICE restart edge cases, SSE drop scoping, fingerprint pi
   assert.equal(baseEnv.byId.get('dialer-backdrop').classList.contains('open'), true);
   assert.equal(baseEnv.byId.get('dialer-panel')._focused, true, 'reopened dialer focuses #dialer-panel');
 
-  // 7. User-initiated hangup while minimized keeps dialer closed and restores focus to #call-btn
+  // 7. User-initiated hangup while minimized keeps dialer closed and falls back to #call-btn when opener was detached
   vm.runInContext(`startVoiceCall('~zod', 'Zod');`, baseEnv.sandbox);
   await new Promise((r) => setTimeout(r, 30));
+  vm.runInContext(`dialerOpener = document.createElement('button');`, baseEnv.sandbox);
   baseEnv.byId.get('call-btn')._focused = false;
   vm.runInContext('minimizeVoiceCall(); hangupVoiceCall();', baseEnv.sandbox);
   assert.equal(baseEnv.byId.get('dialer-backdrop').classList.contains('open'), false);
-  assert.equal(baseEnv.byId.get('call-btn')._focused, true, 'hanging up from pill restores focus');
+  assert.equal(baseEnv.byId.get('call-btn')._focused, true, 'hanging up from pill falls back to #call-btn when opener is detached');
 
   // 8. Non-OK ice.json (500) does not falsely blame "no TURN relay configured in Trunk"
   const errIceEnv = makeVoiceEnv({ ownShip: '~bus', iceStatus: 500, devicesLabeled: true });
@@ -1068,6 +1097,11 @@ test('Review hardening: ICE restart edge cases, SSE drop scoping, fingerprint pi
   }
   assert.equal(dlPrev, false, 'download link is not hijacked into a new tab');
   assert.equal(navEnv.state.openedTabs.length, 0);
+
+  // openShellUrl also leaves same-page hash URLs in-page during an active call
+  vm.runInContext(`openShellUrl('/apps/grubbery#settings', false);`, navEnv.sandbox);
+  assert.equal(navEnv.state.openedTabs.length, 0, 'openShellUrl does not open a new tab for same-page hash URL');
+  assert.equal(navEnv.state.locationObj.href, '/apps/grubbery#settings');
 
   vm.runInContext('hangupVoiceCall();', navEnv.sandbox);
   assert.equal((navEnv.state.winListeners.beforeunload || []).length, 0, 'beforeunload listener detached after call ends');
