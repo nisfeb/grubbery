@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHELL_UI = path.join(ROOT, 'desk/gub/nex/shell/ui');
 
 const homeHtml = fs.readFileSync(path.join(SHELL_UI, 'home.html'), 'utf8');
@@ -63,6 +64,7 @@ class StubNode {
     return this.attributes[k] ?? null;
   }
   removeAttribute(k) { delete this.attributes[k]; }
+  hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k); }
   addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); }
   removeEventListener(ev, fn) {
     const arr = this._listeners[ev];
@@ -132,8 +134,11 @@ function makeVoiceEnv(opts = {}) {
   const state = {
     ownShip: opts.ownShip || '~dozzod-dozzod-dozzod-dozzod--dozzod-dozzod-dozzod-dozzod',
     iceServers: opts.iceServers !== undefined ? opts.iceServers : [],
+    iceStatus: opts.iceStatus !== undefined ? opts.iceStatus : 200,
     devicesLabeled: opts.devicesLabeled !== undefined ? opts.devicesLabeled : false,
     denyMic: !!opts.denyMic,
+    micError: opts.micError || null,
+    permState: opts.permState || null,
     asyncGather: !!opts.asyncGather,
     gumCalls: [],
     createdTracks: [],
@@ -144,7 +149,13 @@ function makeVoiceEnv(opts = {}) {
     oscBursts: [],
     docListeners: {},
     winListeners: {},
-    locationObj: { hash: '', pathname: '/apps/grubbery', search: '', href: '/apps/grubbery' },
+    locationObj: {
+      origin: 'https://urbit.example',
+      hash: '',
+      pathname: '/apps/grubbery',
+      search: '',
+      href: 'https://urbit.example/apps/grubbery'
+    },
     OFFER_FPR, OFFER_SDP, ANSWER_FPR, ANSWER_SDP
   };
 
@@ -232,6 +243,8 @@ function makeVoiceEnv(opts = {}) {
   class FakeAudioContext {
     constructor() { this.state = 'running'; this.currentTime = 0; this.destination = {}; }
     resume() { this.state = 'running'; return Promise.resolve(); }
+    suspend() { this.state = 'suspended'; return Promise.resolve(); }
+    setSinkId() { return Promise.resolve(); }
     createGain() {
       return {
         gain: {
@@ -287,10 +300,22 @@ function makeVoiceEnv(opts = {}) {
     location: state.locationObj,
     history: { replaceState: () => {} },
     navigator: {
+      permissions: state.permState ? {
+        query: () => Promise.resolve({ state: state.permState })
+      } : undefined,
       mediaDevices: {
         getUserMedia: (constraints) => {
           state.gumCalls.push(constraints);
-          if (state.denyMic) return Promise.reject(new Error('Permission denied'));
+          if (state.micError) {
+            const err = new Error(state.micError.message || state.micError.name);
+            err.name = state.micError.name;
+            return Promise.reject(err);
+          }
+          if (state.denyMic) {
+            const err = new Error('Permission denied');
+            err.name = 'NotAllowedError';
+            return Promise.reject(err);
+          }
           state.devicesLabeled = true;
           const devId = constraints && constraints.audio && constraints.audio.deviceId && constraints.audio.deviceId.exact;
           return Promise.resolve(new FakeStream(new FakeTrack('track-' + (++trackSeq), devId || 'mic-1')));
@@ -319,7 +344,8 @@ function makeVoiceEnv(opts = {}) {
         return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ship: state.ownShip }) });
       }
       if (url === '/~/scry/trunk/ice.json') {
-        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(state.iceServers) });
+        const ok = state.iceStatus >= 200 && state.iceStatus < 300;
+        return Promise.resolve({ ok, status: state.iceStatus, json: () => Promise.resolve(state.iceServers) });
       }
       if (String(url).startsWith('/~/channel/')) {
         const body = JSON.parse(init.body);
@@ -338,6 +364,7 @@ function makeVoiceEnv(opts = {}) {
     clearInterval,
     setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); if (t && t.unref) t.unref(); return t; },
     clearTimeout,
+    URL,
     Promise, Date, Object, Array, String, Number, Math, JSON, encodeURIComponent, parseInt, parseFloat, isFinite
   };
   sandbox.window.document = document;
@@ -477,11 +504,17 @@ test('Comet-to-comet calls with empty %trunk ice.json use Trunk STUN fallback, a
   assert.ok(remoteAudio.srcObject && remoteAudio.srcObject.getAudioTracks()[0] === remoteTrack,
     'streamless remote track attaches to <audio>');
 
-  // Transition via iceConnectionState === 'completed' connects even if connectionState lags at 'connecting'
+  // When connectionState is supported and still 'connecting', iceConnectionState === 'completed'
+  // does NOT prematurely mark Connected before DTLS completes
   const oscBeforeConnect = state.oscBursts.length;
   pc.connectionState = 'connecting';
   pc.iceConnectionState = 'completed';
   pc.oniceconnectionstatechange();
+  assert.equal(byId.get('call-state').textContent, 'Connecting\u2026', 'waits for DTLS when connectionState is supported');
+
+  // Once connectionState reaches 'connected', call transitions cleanly and plays rising chime once
+  pc.connectionState = 'connected';
+  pc.onconnectionstatechange();
 
   assert.equal(byId.get('call-state').textContent, 'Connected');
   assert.equal(byId.get('call-peer-av-wrap').classList.contains('is-live'), true);
@@ -489,12 +522,36 @@ test('Comet-to-comet calls with empty %trunk ice.json use Trunk STUN fallback, a
   const connectNotes = state.oscBursts.slice(oscBeforeConnect).map((b) => b.freq);
   assert.deepEqual(connectNotes, [587.33, 880], 'rising 2-note connected chime plays once on connect');
 
-  // Mid-call ICE failure triggers one automatic ICE restart offer instead of dropping immediately
+  // Mid-call ICE failure triggers one automatic ICE restart offer instead of dropping immediately,
+  // even when BOTH oniceconnectionstatechange and onconnectionstatechange fire 'failed' back-to-back
   pc.iceConnectionState = 'failed';
+  pc.connectionState = 'failed';
   pc.oniceconnectionstatechange();
+  pc.onconnectionstatechange();
   await new Promise((r) => setTimeout(r, 30));
   assert.ok(pc.offerCalls.some((o) => o && o.iceRestart === true), 'mid-call ICE failure attempts iceRestart offer');
-  assert.equal(vm.runInContext('callState.active', sandbox), true);
+  assert.equal(vm.runInContext('callState.active', sandbox), true, 'simultaneous failed events during restart do not drop call');
+  assert.equal(vm.runInContext('callState.restarting', sandbox), true);
+  assert.ok(vm.runInContext('callState.restartTimer !== null', sandbox), 'restart timeout is armed');
+
+  // Receiving the peer's restart answer applies setRemoteDescription without clearing restarting
+  // while pc still transiently reports 'failed'
+  state.esInstances[0].emit({
+    id: 1,
+    response: 'diff',
+    json: { recv: { from: cometB, sig: { accept: { id: callId, sdp: state.ANSWER_SDP, fpr: state.ANSWER_FPR } } } }
+  }, 6011);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(pc.signalingState, 'stable', 'restart answer applied cleanly');
+  pc.onconnectionstatechange();
+  assert.equal(vm.runInContext('callState.active', sandbox), true, 'failed state immediately after restart answer does not drop call');
+
+  // ICE recovery back to connected clears restarting and restartTimer
+  pc.connectionState = 'connected';
+  pc.iceConnectionState = 'connected';
+  pc.onconnectionstatechange();
+  assert.equal(vm.runInContext('callState.restarting', sandbox), false);
+  assert.equal(vm.runInContext('callState.restartTimer === null', sandbox), true);
 
   // Hangup plays falling ended chime and clears animations
   const oscBeforeEnd = state.oscBursts.length;
@@ -585,7 +642,7 @@ test('Active call is minimizable into floating pill and active-call links open i
 
   // openShellUrl opens in a new tab during active call instead of overwriting location.href
   vm.runInContext(`openShellUrl('/grubbery/contacts', false);`, sandbox);
-  assert.equal(state.locationObj.href, '/apps/grubbery');
+  assert.equal(state.locationObj.href, 'https://urbit.example/apps/grubbery');
   assert.equal(state.openedTabs[state.openedTabs.length - 1].url, '/grubbery/contacts');
 
   // Restoring from pill or #call-btn reopens call stage and hides pill without interrupting call
@@ -688,7 +745,8 @@ test('<grubbery-topbar> opens App Drawer and Profile links in new tabs while cal
       addEventListener() {},
       removeEventListener() {}
     },
-    location: { pathname: '/apps/grubbery', href: '/apps/grubbery' },
+    location: { origin: 'https://urbit.example', pathname: '/apps/grubbery', search: '', href: 'https://urbit.example/apps/grubbery' },
+    URL,
     open: (url, target, features) => { opened.push({ url, target, features }); return {}; },
     console,
     Object, Array, String, Number, Math, JSON, Date, RegExp, parseInt, parseFloat, isFinite, encodeURIComponent
@@ -731,5 +789,195 @@ test('<grubbery-topbar> opens App Drawer and Profile links in new tabs while cal
   assert.equal(setEv.defaultPrevented, true);
   assert.equal(opened.length, 1, 'in-page settings modal did not open an extra browser tab');
 
+  // Same-page hash links and download links in Shadow DOM are NOT hijacked into new tabs
+  const hashLink = new MiniNode('a');
+  hashLink.setAttribute('href', '/apps/grubbery#contacts');
+  bar.shadowRoot.appendChild(hashLink);
+  const hashEv = new FakeEvent('click', { cancelable: true });
+  hashLink.dispatchEvent(hashEv);
+  assert.equal(hashEv.defaultPrevented, false);
+  assert.equal(opened.length, 1);
+
+  const dlLink = new MiniNode('a');
+  dlLink.setAttribute('href', '/apps/grubbery/export.json');
+  dlLink.setAttribute('download', 'export.json');
+  bar.shadowRoot.appendChild(dlLink);
+  const dlEv = new FakeEvent('click', { cancelable: true });
+  dlLink.dispatchEvent(dlEv);
+  assert.equal(dlEv.defaultPrevented, false);
+  assert.equal(opened.length, 1);
+
   bar.disconnectedCallback();
+});
+
+test('Review hardening: ICE restart edge cases, SSE drop scoping, fingerprint pinning, mic error classification, and minimized end visibility', async () => {
+  // 1. normalizeIceServers falls back to urls when url is empty string
+  const baseEnv = makeVoiceEnv({ ownShip: '~bus', iceServers: [{ url: '', urls: 'stun:example.org:3478' }], devicesLabeled: true });
+  await new Promise((r) => setTimeout(r, 15));
+  const norm = JSON.parse(JSON.stringify(vm.runInContext(`dialerUtil.normalizeIceServers([{ url: '', urls: 'stun:example.org:3478' }])`, baseEnv.sandbox)));
+  assert.deepEqual(norm, [{ urls: 'stun:example.org:3478' }]);
+
+  // 2. Legacy browser without pc.connectionState still connects on iceConnectionState === 'completed'
+  vm.runInContext(`startVoiceCall('~zod', 'Zod');`, baseEnv.sandbox);
+  await new Promise((r) => setTimeout(r, 35));
+  const pc1 = baseEnv.state.pcInstances[0];
+  const cid1 = vm.runInContext('callState.callId', baseEnv.sandbox);
+  baseEnv.state.esInstances[0].emit({
+    id: 1,
+    response: 'diff',
+    json: { recv: { from: '~zod', sig: { accept: { id: cid1, sdp: baseEnv.state.ANSWER_SDP, fpr: baseEnv.state.ANSWER_FPR } } } }
+  }, 801);
+  await new Promise((r) => setTimeout(r, 20));
+  pc1.connectionState = undefined;
+  pc1.iceConnectionState = 'completed';
+  pc1.oniceconnectionstatechange();
+  assert.equal(baseEnv.byId.get('call-state').textContent, 'Connected');
+
+  // 3. Connected call survives SSE drop (es.onerror with readyState === 2)
+  const es1 = baseEnv.state.esInstances[0];
+  es1.readyState = 2;
+  es1.onerror();
+  assert.equal(vm.runInContext('callState.active', baseEnv.sandbox), true, 'live P2P call survives SSE drop');
+
+  // 4. Non-transient notice is preserved across reconnect events; transient notice is cleared
+  vm.runInContext(`setCallNotice('Could not switch microphone.', true);`, baseEnv.sandbox);
+  pc1.oniceconnectionstatechange();
+  assert.equal(baseEnv.byId.get('call-notice').textContent, 'Could not switch microphone.');
+  vm.runInContext(`setCallNotice('Reconnecting\u2026', false, false, null, true);`, baseEnv.sandbox);
+  pc1.oniceconnectionstatechange();
+  assert.equal(baseEnv.byId.get('call-notice').textContent, '');
+
+  // 5. Late restart answer arriving AFTER ICE self-recovered (phase === 'connected', signalingState === 'have-local-offer')
+  // still applies setRemoteDescription and returns signalingState to 'stable'
+  pc1.connectionState = 'failed';
+  pc1.iceConnectionState = 'failed';
+  pc1.oniceconnectionstatechange();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(pc1.signalingState, 'have-local-offer');
+  pc1.connectionState = 'connected';
+  pc1.iceConnectionState = 'connected';
+  pc1.onconnectionstatechange();
+  assert.equal(vm.runInContext('callState.restarting', baseEnv.sandbox), false);
+  es1.emit({
+    id: 1,
+    response: 'diff',
+    json: { recv: { from: '~zod', sig: { accept: { id: cid1, sdp: baseEnv.state.ANSWER_SDP, fpr: baseEnv.state.ANSWER_FPR } } } }
+  }, 802);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(pc1.signalingState, 'stable', 'late restart answer applied cleanly even after self-recovery');
+
+  // 6. DTLS fingerprint pinning: restart answer with a DIFFERENT fingerprint aborts the call
+  vm.runInContext(`hangupVoiceCall(); startVoiceCall('~zod', 'Zod');`, baseEnv.sandbox);
+  await new Promise((r) => setTimeout(r, 35));
+  const pcPin = baseEnv.state.pcInstances[baseEnv.state.pcInstances.length - 1];
+  const esPin = baseEnv.state.esInstances[baseEnv.state.esInstances.length - 1];
+  const cidPin = vm.runInContext('callState.callId', baseEnv.sandbox);
+  esPin.emit({
+    id: 1,
+    response: 'diff',
+    json: { recv: { from: '~zod', sig: { accept: { id: cidPin, sdp: baseEnv.state.ANSWER_SDP, fpr: baseEnv.state.ANSWER_FPR } } } }
+  }, 8025);
+  await new Promise((r) => setTimeout(r, 20));
+  pcPin.connectionState = 'connected';
+  pcPin.iceConnectionState = 'connected';
+  pcPin.onconnectionstatechange();
+  pcPin.connectionState = 'failed';
+  pcPin.iceConnectionState = 'failed';
+  pcPin.oniceconnectionstatechange();
+  await new Promise((r) => setTimeout(r, 25));
+  const spoofFpr = 'sha-256 99:99:99:99:99:99';
+  const spoofSdp = `v=0\r\no=- 3 3 IN IP4 127.0.0.1\r\na=fingerprint:${spoofFpr}\r\n`;
+  vm.runInContext('minimizeVoiceCall();', baseEnv.sandbox);
+  esPin.emit({
+    id: 1,
+    response: 'diff',
+    json: { recv: { from: '~zod', sig: { accept: { id: cidPin, sdp: spoofSdp, fpr: spoofFpr } } } }
+  }, 803);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(vm.runInContext('callState.active', baseEnv.sandbox), false);
+  assert.match(baseEnv.byId.get('call-notice').textContent, /DTLS fingerprint mismatch/i);
+  // Ended while minimized -> dialer reopens so the user sees the failure notice
+  assert.equal(baseEnv.byId.get('dialer-backdrop').classList.contains('open'), true);
+
+  // 7. User-initiated hangup while minimized keeps dialer closed
+  vm.runInContext(`startVoiceCall('~zod', 'Zod');`, baseEnv.sandbox);
+  await new Promise((r) => setTimeout(r, 30));
+  vm.runInContext('minimizeVoiceCall(); hangupVoiceCall();', baseEnv.sandbox);
+  assert.equal(baseEnv.byId.get('dialer-backdrop').classList.contains('open'), false);
+
+  // 8. Non-OK ice.json (500) does not falsely blame "no TURN relay configured in Trunk"
+  const errIceEnv = makeVoiceEnv({ ownShip: '~bus', iceStatus: 500, devicesLabeled: true });
+  await new Promise((r) => setTimeout(r, 15));
+  vm.runInContext(`startVoiceCall('~zod', 'Zod');`, errIceEnv.sandbox);
+  await new Promise((r) => setTimeout(r, 35));
+  const pcErr = errIceEnv.state.pcInstances[0];
+  const cidErr = vm.runInContext('callState.callId', errIceEnv.sandbox);
+  errIceEnv.state.esInstances[0].emit({
+    id: 1,
+    response: 'diff',
+    json: { recv: { from: '~zod', sig: { accept: { id: cidErr, sdp: errIceEnv.state.ANSWER_SDP, fpr: errIceEnv.state.ANSWER_FPR } } } }
+  }, 804);
+  await new Promise((r) => setTimeout(r, 20));
+  pcErr.connectionState = 'failed';
+  pcErr.onconnectionstatechange();
+  assert.doesNotMatch(errIceEnv.byId.get('call-notice').textContent, /no TURN relay configured/i);
+
+  // 9. Missing %trunk (404) does NOT trigger a wasted getUserMedia prompt
+  const noTrunkEnv = makeVoiceEnv({ ownShip: '~bus', iceStatus: 404, devicesLabeled: false });
+  await new Promise((r) => setTimeout(r, 15));
+  vm.runInContext(`startVoiceCall('~zod', 'Zod');`, noTrunkEnv.sandbox);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(noTrunkEnv.state.gumCalls.length, 0, 'no mic prompt when %trunk is missing');
+  assert.match(noTrunkEnv.byId.get('call-notice').textContent, /Trunk is not installed/i);
+
+  // 10. NotFoundError does not mark mic as permission-denied; permissions.query('denied') skips getUserMedia
+  const noMicEnv = makeVoiceEnv({ devicesLabeled: false, micError: { name: 'NotFoundError', message: 'No mic' } });
+  await new Promise((r) => setTimeout(r, 15));
+  vm.runInContext('openQuickDialer();', noMicEnv.sandbox);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(vm.runInContext('callState.micPermission', noMicEnv.sandbox), 'unknown');
+  assert.match(noMicEnv.byId.get('dialer-status').textContent, /No microphone found/i);
+
+  const preDeniedEnv = makeVoiceEnv({ devicesLabeled: false, permState: 'denied' });
+  await new Promise((r) => setTimeout(r, 15));
+  vm.runInContext('openQuickDialer();', preDeniedEnv.sandbox);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(preDeniedEnv.state.gumCalls.length, 0, 'skips getUserMedia when permissions API already reports denied');
+  assert.equal(preDeniedEnv.byId.get('dialer-mic-allow').style.display, '');
+
+  // 11. Light-DOM same-page hash & download links are NOT hijacked; beforeunload guards active call only
+  const navEnv = makeVoiceEnv({ ownShip: '~bus', iceServers: [{ url: 'stun:example.org:3478' }], devicesLabeled: true });
+  await new Promise((r) => setTimeout(r, 15));
+  let unloaded = false;
+  for (const fn of navEnv.state.winListeners.beforeunload || []) {
+    fn({ preventDefault() { unloaded = true; } });
+  }
+  assert.equal(unloaded, false, 'beforeunload does not fire when idle');
+
+  vm.runInContext(`startVoiceCall('~zod', 'Zod');`, navEnv.sandbox);
+  await new Promise((r) => setTimeout(r, 30));
+  for (const fn of navEnv.state.winListeners.beforeunload || []) {
+    fn({ preventDefault() { unloaded = true; } });
+  }
+  assert.equal(unloaded, true, 'beforeunload warns when closing tab during active call');
+
+  const sameHash = new StubNode('a');
+  sameHash.setAttribute('href', '/apps/grubbery#settings');
+  let hashPrev = false;
+  for (const fn of navEnv.state.docListeners.click || []) {
+    fn({ target: sameHash, button: 0, defaultPrevented: false, preventDefault() { hashPrev = true; } });
+  }
+  assert.equal(hashPrev, false, 'same-page hash link stays in-page');
+
+  const dlNode = new StubNode('a');
+  dlNode.setAttribute('href', '/apps/grubbery/file.bin');
+  dlNode.setAttribute('download', 'file.bin');
+  let dlPrev = false;
+  for (const fn of navEnv.state.docListeners.click || []) {
+    fn({ target: dlNode, button: 0, defaultPrevented: false, preventDefault() { dlPrev = true; } });
+  }
+  assert.equal(dlPrev, false, 'download link is not hijacked into a new tab');
+  assert.equal(navEnv.state.openedTabs.length, 0);
+
+  vm.runInContext('hangupVoiceCall();', navEnv.sandbox);
 });

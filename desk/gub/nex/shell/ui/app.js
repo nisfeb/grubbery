@@ -1416,7 +1416,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         e.stopPropagation();
         if (callState && callState.active) {
           e.preventDefault();
-          openShellUrl(warn.href, true);
+          openShellUrl((warn.getAttribute && warn.getAttribute('href')) || warn.href, true);
         }
       };
       warn.title = 'WARNING: Outstanding permission requests. Interface may not function as expected.';
@@ -7041,6 +7041,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var MAX_CALL_RECENTS = 12;
   var CALL_RING_TIMEOUT_MS = 45000;
   var CALL_ICE_GATHER_TIMEOUT_MS = 6000;
+  var CALL_FALLBACK_ICE_GATHER_TIMEOUT_MS = 2500;
+  var CALL_RESTART_TIMEOUT_MS = 15000;
   var CALL_POKE_TIMEOUT_MS = 12000;
   var CALL_RINGBACK_CADENCE_MS = 4000;
   var DEFAULT_TRUNK_ICE_SERVERS = [
@@ -7499,7 +7501,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         for (var i = 0; i < rawList.length; i++) {
           var s = rawList[i];
           if (!s || typeof s !== 'object') continue;
-          var rawUrls = s.url !== undefined ? s.url : s.urls;
+          var rawUrls = (s.url && (!Array.isArray(s.url) || s.url.length)) ? s.url : s.urls;
           var urlsVal = '';
           if (Array.isArray(rawUrls)) {
             var cleaned = rawUrls.map(function(u) { return String(u || '').trim(); }).filter(Boolean);
@@ -7586,9 +7588,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     contact: null,
     muted: false,
     answerApplied: false,
+    peerFingerprint: '',
     restarting: false,
     iceRestartTried: false,
     usedFallbackIce: false,
+    iceConfiguredEmpty: false,
+    transientNotice: false,
+    micStatusShown: false,
     micId: '',
     spkId: '',
     micPermission: 'unknown', // unknown | prompting | granted | denied
@@ -7604,6 +7610,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     pendingPokes: {},
     ringTimer: null,
     connectTimer: null,
+    restartTimer: null,
     durationTimer: null,
     gatherCancel: null,
     connectedAt: 0
@@ -7612,8 +7619,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var callSounds = (function() {
     var ctx = null;
     var ringTimer = null;
+    var suspendTimer = null;
     var activeNodes = [];
     var isRinging = false;
+    var sinkId = '';
 
     function getAudioCtor() {
       if (typeof AudioContext === 'function') return AudioContext;
@@ -7625,11 +7634,37 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       return null;
     }
 
+    function cancelSuspend() {
+      if (suspendTimer) {
+        clearTimeout(suspendTimer);
+        suspendTimer = null;
+      }
+    }
+
+    function scheduleSuspend(delayMs) {
+      cancelSuspend();
+      if (!ctx || typeof ctx.suspend !== 'function') return;
+      suspendTimer = setTimeout(function() {
+        suspendTimer = null;
+        if (!isRinging && ctx && ctx.state === 'running' && typeof ctx.suspend === 'function') {
+          try { Promise.resolve(ctx.suspend()).catch(function() {}); } catch (e) {}
+        }
+      }, delayMs || 450);
+    }
+
+    function applySinkToCtx(ac) {
+      if (ac && sinkId && typeof ac.setSinkId === 'function') {
+        try { Promise.resolve(ac.setSinkId(sinkId)).catch(function() {}); } catch (e) {}
+      }
+    }
+
     function ensureContext() {
+      cancelSuspend();
       var Ctor = getAudioCtor();
       if (!Ctor) return null;
       if (!ctx || ctx.state === 'closed') {
         try { ctx = new Ctor(); } catch (e) { return null; }
+        applySinkToCtx(ctx);
       }
       if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
         try { Promise.resolve(ctx.resume()).catch(function() {}); } catch (e) {}
@@ -7697,13 +7732,17 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     function playRingbackBurst() {
       if (!isRinging) return;
       stopActiveNodes();
-      // Classic 440Hz + 480Hz ringback chime (matching Talon's CallSounds.ringback)
+      // 440Hz + 480Hz dual-tone ringback, 1.4s pulse every 4s (matches Talon's CallSounds.ringback)
       playPartialBurst([440, 480], 0, 1.4, 0.09, true);
     }
 
     return {
       get ringing() { return isRinging; },
       unlock: function() { ensureContext(); },
+      setSink: function(id) {
+        sinkId = id || '';
+        applySinkToCtx(ctx);
+      },
       startRingback: function() {
         if (isRinging) return;
         isRinging = true;
@@ -7729,17 +7768,37 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         this.stopRingback();
         playPartialBurst([587.33], 0, 0.11, 0.11, false);
         playPartialBurst([880], 0.11, 0.16, 0.11, false);
+        scheduleSuspend(500);
       },
       playEnded: function() {
         this.stopRingback();
         playPartialBurst([880], 0, 0.11, 0.09, false);
         playPartialBurst([587.33], 0.11, 0.16, 0.09, false);
+        scheduleSuspend(500);
       },
       stopAll: function() {
         this.stopRingback();
+        scheduleSuspend(100);
       }
     };
   })();
+
+  function syncCallRingback() {
+    if (callState.active && callState.phase === 'ringing') callSounds.startRingback();
+    else callSounds.stopRingback();
+  }
+
+  function isSamePageHashHref(href) {
+    if (!href) return false;
+    if (href.charAt(0) === '#') return true;
+    if (typeof URL !== 'function' || typeof location === 'undefined' || !location || !location.href) return false;
+    try {
+      var parsed = new URL(href, location.href);
+      var cur = new URL(location.href);
+      return parsed.origin === cur.origin && parsed.pathname === cur.pathname &&
+        parsed.search === cur.search && !!parsed.hash;
+    } catch (e) { return false; }
+  }
 
   function findAnchorFromEvent(e) {
     if (!e) return null;
@@ -7771,10 +7830,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       var a = findAnchorFromEvent(e);
       if (!a) return;
+      if (a.hasAttribute && a.hasAttribute('download')) return;
       var tgt = String(a.target || (a.getAttribute && a.getAttribute('target')) || '').toLowerCase();
       if (tgt === '_blank') return;
       var href = (a.getAttribute && a.getAttribute('href')) || a.href || '';
-      if (!href || href.charAt(0) === '#' || !safeUrl(href)) return;
+      if (!href || isSamePageHashHref(href) || !safeUrl(href)) return;
       if (e.preventDefault) e.preventDefault();
       if (typeof window !== 'undefined' && typeof window.open === 'function') {
         window.open(href, '_blank', 'noopener');
@@ -8005,8 +8065,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       box.appendChild(buildDialerRow(c, ''));
     });
   }
-  function setDialerStatus(text, isBad) {
+  function setDialerStatus(text, isBad, isMicHint) {
     var st = document.getElementById('dialer-status');
+    callState.micStatusShown = !!(text && isMicHint);
     if (!st) return;
     if (!text) {
       st.style.display = 'none';
@@ -8030,8 +8091,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (minBtn) minBtn.style.display = (inCall && callState.active) ? '' : 'none';
   }
 
-  function setCallNotice(text, isBad, showCopy, actionLink) {
+  function setCallNotice(text, isBad, showCopy, actionLink, isTransient) {
     var el = document.getElementById('call-notice');
+    callState.transientNotice = !!(text && isTransient);
     if (!el) return;
     if (!text) {
       el.style.display = 'none';
@@ -8167,9 +8229,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
       if (pillMuteIco) pillMuteIco.innerHTML = callState.muted ? ICO_MIC_OFF : ICO_MIC_ON;
     }
-
-    if (live && callState.phase === 'ringing') callSounds.startRingback();
-    else callSounds.stopRingback();
   }
 
   function minimizeVoiceCall() {
@@ -8184,6 +8243,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   function restoreVoiceCall() {
     if (!callState.active) return;
+    var curFocus = activeFocusEl();
+    var pill = document.getElementById('call-pill');
+    if (curFocus && (!pill || !pill.contains || !pill.contains(curFocus))) {
+      dialerOpener = curFocus;
+    } else if (!dialerOpener) {
+      dialerOpener = document.getElementById('call-btn');
+    }
     callState.minimized = false;
     var back = document.getElementById('dialer-backdrop');
     if (back) back.classList.add('open');
@@ -8201,6 +8267,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (callState.connectTimer) {
       clearTimeout(callState.connectTimer);
       callState.connectTimer = null;
+    }
+    if (callState.restartTimer) {
+      clearTimeout(callState.restartTimer);
+      callState.restartTimer = null;
     }
     if (callState.durationTimer) {
       clearInterval(callState.durationTimer);
@@ -8236,6 +8306,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     callState.channelUid = '';
     callState.callId = '';
     callState.answerApplied = false;
+    callState.peerFingerprint = '';
     callState.restarting = false;
     callState.iceRestartTried = false;
 
@@ -8286,9 +8357,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
   }
 
-  function endVoiceCall(reason, isError, sendHangup, showCopy, actionLink) {
+  function endVoiceCall(reason, isError, sendHangup, showCopy, actionLink, opts) {
     var wasLive = callState.active;
     var wasConnected = callState.phase === 'connected';
+    var wasMinimized = !!callState.minimized;
     callState.seq++;
     callState.active = false;
     callState.minimized = false;
@@ -8297,13 +8369,29 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     closeCallResources(!!sendHangup, false);
     if (wasLive && wasConnected) callSounds.playEnded();
     setCallNotice(reason || 'Call ended.', !!isError, !!showCopy, actionLink);
+    if (wasMinimized && (!opts || !opts.keepClosed)) {
+      var back = document.getElementById('dialer-backdrop');
+      if (back) back.classList.add('open');
+      showDialerStage(true);
+    }
     renderCallUI();
     syncTrinityBar();
   }
 
+  function endConnectFailure() {
+    if (callState.usedFallbackIce && callState.iceConfiguredEmpty) {
+      endVoiceCall(
+        'Could not establish audio connection. Your ship has no TURN relay configured in Trunk.',
+        true, true, false, { label: 'Open Trunk', href: '/apps/trunk' }
+      );
+      return;
+    }
+    endVoiceCall('Could not establish audio connection.', true, true, false);
+  }
+
   function hangupVoiceCall() {
     if (!callState.active) return;
-    endVoiceCall('Call ended.', false, true, false);
+    endVoiceCall('Call ended.', false, true, false, null, { keepClosed: true });
   }
 
   function returnToDialerPicker() {
@@ -8339,6 +8427,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         localStorage.setItem(CALL_SPK_KEY, callState.spkId);
       }
     } catch (e) {}
+    callSounds.setSink(callState.spkId);
     var audioEl = document.getElementById('call-remote-audio');
     if (audioEl && typeof audioEl.setSinkId === 'function' && callState.spkId) {
       audioEl.setSinkId(callState.spkId).catch(function() {});
@@ -8482,6 +8571,32 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }).catch(function() { return []; });
   }
 
+  function classifyMicError(err) {
+    var name = String((err && err.name) || '');
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return { kind: 'missing', message: 'No microphone found. Connect a microphone and try again.' };
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      return { kind: 'busy', message: 'Microphone is busy or unavailable in another app.' };
+    }
+    return { kind: 'denied', message: 'Microphone permission denied. Allow microphone access and try again.' };
+  }
+
+  function queryMicPermissionState() {
+    if (typeof navigator === 'undefined' || !navigator || !navigator.permissions ||
+        typeof navigator.permissions.query !== 'function') {
+      return Promise.resolve('unknown');
+    }
+    try {
+      return Promise.resolve(navigator.permissions.query({ name: 'microphone' })).then(
+        function(res) { return (res && typeof res.state === 'string') ? res.state : 'unknown'; },
+        function() { return 'unknown'; }
+      );
+    } catch (e) {
+      return Promise.resolve('unknown');
+    }
+  }
+
   function ensureDialerMicPermission(forcePrompt) {
     syncDialerMicUI();
     if (typeof navigator === 'undefined' || !navigator || !navigator.mediaDevices ||
@@ -8500,7 +8615,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var checkExisting = (!forcePrompt && typeof navigator.mediaDevices.enumerateDevices === 'function')
         ? navigator.mediaDevices.enumerateDevices().catch(function() { return []; })
         : Promise.resolve([]);
-      return checkExisting.then(function(devs) {
+      return Promise.all([checkExisting, forcePrompt ? Promise.resolve('prompt') : queryMicPermissionState()]).then(function(res) {
+        var devs = res[0];
+        var permState = res[1];
         var labeled = Array.isArray(devs) && devs.some(function(d) {
           return d && d.kind === 'audioinput' && !!d.label;
         });
@@ -8508,19 +8625,31 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           callState.micPermission = 'granted';
           return refreshCallDevices().then(function() { return true; });
         }
+        if (permState === 'denied' && !forcePrompt) {
+          callState.micPermission = 'denied';
+          syncDialerMicUI();
+          setDialerStatus('Allow microphone access so you can select a mic and place voice calls.', true, true);
+          return refreshCallDevices().then(function() { return false; });
+        }
         callState.micPermission = 'prompting';
         return navigator.mediaDevices.getUserMedia({ audio: true }).then(function(stream) {
           if (stream && typeof stream.getTracks === 'function') {
             stream.getTracks().forEach(function(tr) { tr.stop(); });
           }
           callState.micPermission = 'granted';
-          setDialerStatus('');
+          if (callState.micStatusShown) setDialerStatus('');
           return refreshCallDevices().then(function() { return true; });
-        }).catch(function() {
-          if (callState.active) return false;
-          callState.micPermission = 'denied';
+        }).catch(function(err) {
+          if (callState.active) {
+            if (callState.micPermission === 'prompting') callState.micPermission = 'unknown';
+            return false;
+          }
+          var info = classifyMicError(err);
+          callState.micPermission = info.kind === 'denied' ? 'denied' : 'unknown';
           syncDialerMicUI();
-          setDialerStatus('Allow microphone access so you can select a mic and place voice calls.', true);
+          setDialerStatus(info.kind === 'denied'
+            ? 'Allow microphone access so you can select a mic and place voice calls.'
+            : info.message, true, true);
           return refreshCallDevices().then(function() { return false; });
         });
       });
@@ -8578,7 +8707,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     });
   }
 
-  function setLocalAndGather(pc, desc) {
+  function setLocalAndGather(pc, desc, timeoutMs) {
     if (!pc) return Promise.resolve();
     var done = false;
     var timer = null;
@@ -8611,7 +8740,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         finish();
         return;
       }
-      timer = setTimeout(finish, CALL_ICE_GATHER_TIMEOUT_MS);
+      timer = setTimeout(finish, timeoutMs || CALL_ICE_GATHER_TIMEOUT_MS);
       return gatherPromise;
     }, function(err) {
       finish();
@@ -8630,11 +8759,16 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       clearTimeout(callState.connectTimer);
       callState.connectTimer = null;
     }
+    if (callState.restartTimer) {
+      clearTimeout(callState.restartTimer);
+      callState.restartTimer = null;
+    }
     callState.restarting = false;
     callState.phase = 'connected';
     if (!callState.connectedAt) callState.connectedAt = Date.now();
     if (firstConnect) callSounds.playConnected();
-    setCallNotice('');
+    else syncCallRingback();
+    if (firstConnect || callState.transientNotice) setCallNotice('');
     renderCallUI();
     if (!callState.durationTimer) {
       callState.durationTimer = setInterval(function() {
@@ -8653,9 +8787,17 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (typeof pc.createOffer !== 'function') return false;
     callState.iceRestartTried = true;
     callState.restarting = true;
-    setCallNotice('Connection interrupted, reconnecting\u2026', false, false);
+    setCallNotice('Connection interrupted, reconnecting\u2026', false, false, null, true);
+    if (callState.restartTimer) clearTimeout(callState.restartTimer);
+    callState.restartTimer = setTimeout(function() {
+      callState.restartTimer = null;
+      if (seq === callState.seq && callState.active && callState.restarting) {
+        endVoiceCall('Connection lost.', true, true, false);
+      }
+    }, CALL_RESTART_TIMEOUT_MS);
+    var gatherTimeout = callState.usedFallbackIce ? CALL_FALLBACK_ICE_GATHER_TIMEOUT_MS : CALL_ICE_GATHER_TIMEOUT_MS;
     Promise.resolve(pc.createOffer({ offerToReceiveAudio: true, iceRestart: true }))
-      .then(function(offer) { return setLocalAndGather(pc, offer); })
+      .then(function(offer) { return setLocalAndGather(pc, offer, gatherTimeout); })
       .then(function() {
         if (seq !== callState.seq || !callState.active) return;
         var desc = pc.localDescription;
@@ -8676,37 +8818,37 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return true;
   }
 
-  function handlePcStateChange(seq, pc) {
-    if (seq !== callState.seq || !callState.active || !pc) return;
+  function isPcMediaConnected(pc) {
+    if (!pc) return false;
     var st = pc.connectionState;
     var iceSt = pc.iceConnectionState;
     var hasConnState = typeof st === 'string' && st !== '';
-    if (st === 'connected' ||
-        (iceSt === 'completed' && st !== 'failed' && st !== 'closed') ||
-        (!hasConnState && iceSt === 'connected')) {
+    if (st === 'connected') return true;
+    return !hasConnState && (iceSt === 'connected' || iceSt === 'completed');
+  }
+
+  function handlePcStateChange(seq, pc) {
+    if (seq !== callState.seq || !callState.active || !pc) return;
+    if (isPcMediaConnected(pc)) {
       markCallConnected(seq);
       return;
     }
+    var st = pc.connectionState;
+    var iceSt = pc.iceConnectionState;
     if (st === 'failed' || st === 'closed' || iceSt === 'failed' || iceSt === 'closed') {
+      if (callState.restarting && st !== 'closed' && iceSt !== 'closed') return;
       if (callState.connectedAt > 0 && (st === 'failed' || iceSt === 'failed') && attemptCallIceRestart(seq, pc)) {
         return;
       }
       if (callState.phase === 'connecting') {
-        if (callState.usedFallbackIce) {
-          endVoiceCall(
-            'Could not establish audio connection. Your ship has no TURN relay configured in Trunk.',
-            true, true, false, { label: 'Open Trunk', href: '/apps/trunk' }
-          );
-        } else {
-          endVoiceCall('Could not establish audio connection.', true, true, false);
-        }
+        endConnectFailure();
       } else {
         endVoiceCall('Connection lost.', true, true, false);
       }
       return;
     }
     if ((st === 'disconnected' || iceSt === 'disconnected') && callState.phase === 'connected') {
-      setCallNotice('Connection interrupted, reconnecting\u2026', false, false);
+      setCallNotice('Connection interrupted, reconnecting\u2026', false, false, null, true);
     }
   }
 
@@ -8724,16 +8866,20 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var sig = recv.sig;
     if (sig.accept && sig.accept.id === callState.callId) {
       var ans = sig.accept;
-      if (callState.restarting && callState.phase === 'connected') {
-        if (!callState.pc) return;
-        if (callState.pc.signalingState && callState.pc.signalingState !== 'have-local-offer') return;
-        if (!dialerUtil.fingerprintsMatch(ans.sdp, ans.fpr)) {
+      var pc = callState.pc;
+      if (!pc) return;
+      if (callState.phase === 'connected' && pc.signalingState === 'have-local-offer') {
+        var restartFpr = dialerUtil.sdpFingerprint(ans.sdp).toLowerCase();
+        if (!dialerUtil.fingerprintsMatch(ans.sdp, ans.fpr) ||
+            (callState.peerFingerprint && restartFpr !== callState.peerFingerprint)) {
           endVoiceCall('Security check failed (DTLS fingerprint mismatch).', true, true, false);
           return;
         }
-        callState.restarting = false;
-        Promise.resolve(callState.pc.setRemoteDescription({ type: 'answer', sdp: ans.sdp }))
-          .then(function() { handlePcStateChange(seq, callState.pc); })
+        Promise.resolve(pc.setRemoteDescription({ type: 'answer', sdp: ans.sdp }))
+          .then(function() {
+            if (seq !== callState.seq || !callState.active || pc !== callState.pc) return;
+            handlePcStateChange(seq, pc);
+          })
           .catch(function() {
             if (seq === callState.seq && callState.active) {
               endVoiceCall('Connection lost.', true, true, false);
@@ -8743,37 +8889,29 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
       // Ignore duplicate accepts (e.g. two callee devices answering simultaneously)
       if (callState.answerApplied || (callState.phase !== 'ringing' && callState.phase !== 'calling')) return;
-      if (!callState.pc) return;
-      if (callState.pc.signalingState && callState.pc.signalingState !== 'have-local-offer') return;
+      if (pc.signalingState && pc.signalingState !== 'have-local-offer') return;
       if (!dialerUtil.fingerprintsMatch(ans.sdp, ans.fpr)) {
         endVoiceCall('Security check failed (DTLS fingerprint mismatch).', true, true, false);
         return;
       }
       callState.answerApplied = true;
-      Promise.resolve(callState.pc.setRemoteDescription({ type: 'answer', sdp: ans.sdp }))
+      callState.peerFingerprint = dialerUtil.sdpFingerprint(ans.sdp).toLowerCase();
+      Promise.resolve(pc.setRemoteDescription({ type: 'answer', sdp: ans.sdp }))
         .then(function() {
-          if (seq !== callState.seq || !callState.active) return;
+          if (seq !== callState.seq || !callState.active || pc !== callState.pc) return;
           if (callState.ringTimer) {
             clearTimeout(callState.ringTimer);
             callState.ringTimer = null;
           }
-          var st = callState.pc && callState.pc.connectionState;
-          var iceSt = callState.pc && callState.pc.iceConnectionState;
-          if (st === 'connected' || iceSt === 'connected' || iceSt === 'completed') {
+          if (isPcMediaConnected(pc)) {
             markCallConnected(seq);
           } else {
             callState.phase = 'connecting';
+            syncCallRingback();
             renderCallUI();
             callState.connectTimer = setTimeout(function() {
               if (seq === callState.seq && callState.active && callState.phase === 'connecting') {
-                if (callState.usedFallbackIce) {
-                  endVoiceCall(
-                    'Could not establish audio connection. Your ship has no TURN relay configured in Trunk.',
-                    true, true, false, { label: 'Open Trunk', href: '/apps/trunk' }
-                  );
-                } else {
-                  endVoiceCall('Could not establish audio connection.', true, true, false);
-                }
+                endConnectFailure();
               }
             }, 20000);
           }
@@ -8818,7 +8956,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       callState.es = es;
       es.onerror = function() {
         if (seq !== callState.seq || !callState.active) return;
-        if (es.readyState === 2) {
+        // Once P2P media is connected, keep the live call running even if SSE drops.
+        if (es.readyState === 2 && callState.phase !== 'connected') {
           endVoiceCall('Call signaling channel was closed by your ship.', true, false, false);
         }
       };
@@ -8858,14 +8997,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function acquireCallMicStream() {
     var micConstraint = callState.micId ? { deviceId: { exact: callState.micId } } : true;
     return navigator.mediaDevices.getUserMedia({ audio: micConstraint })
-      .catch(function() {
-        if (!callState.micId) throw new Error('Microphone permission denied.');
-        callState.micId = '';
+      .catch(function(err) {
+        if (!callState.micId) throw err;
+        saveSelectedMicId('');
         return navigator.mediaDevices.getUserMedia({ audio: true });
       })
       .then(
         function(stream) { return { stream: stream }; },
-        function(err) { return { err: err || new Error('Microphone permission denied.') }; }
+        function(err) { return { err: classifyMicError(err) }; }
       );
   }
 
@@ -8901,12 +9040,16 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     callState.contact = found;
     callState.muted = false;
     callState.answerApplied = false;
+    callState.peerFingerprint = '';
     callState.restarting = false;
     callState.iceRestartTried = false;
     callState.usedFallbackIce = false;
+    callState.iceConfiguredEmpty = false;
+    callState.transientNotice = false;
     callState.connectedAt = 0;
 
     callSounds.unlock();
+    callSounds.setSink(callState.spkId);
 
     var peerAv = document.getElementById('call-peer-av');
     var peerNm = document.getElementById('call-peer-name');
@@ -8918,6 +9061,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (peerSp) peerSp.textContent = displayName !== peerShip ? peerShip : '';
     setCallNotice('');
     showDialerStage(true);
+    syncCallRingback();
     renderCallUI();
     syncTrinityBar();
 
@@ -8926,38 +9070,23 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       return;
     }
 
-    // Request microphone access immediately on the user gesture before signaling
-    // so permission is granted and the microphone selector populates right away.
-    var micReq = acquireCallMicStream().then(function(res) {
-      if (res && res.stream) {
-        if (seq !== callState.seq || !callState.active) {
-          res.stream.getTracks().forEach(function(tr) { tr.stop(); });
-          return { aborted: true };
-        }
-        callState.micPermission = 'granted';
-        callState.localStream = res.stream;
-        syncDialerMicUI();
-        return refreshCallDevices().then(function() { return res; });
-      }
-      callState.micPermission = 'denied';
-      syncDialerMicUI();
-      return res;
-    });
-
+    // Verify ship identity and Trunk availability first so ships without %trunk
+    // never show a wasted microphone prompt, then acquire mic and populate
+    // devices before opening signaling or ringing the peer.
     Promise.all([
       resolveOwnShipForCall(),
       fetch('/~/scry/trunk/ice.json').then(function(r) {
         if (!r) return { networkErr: true };
         if (r.status === 404) return { missingTrunk: true };
-        if (!r.ok) return { servers: [] };
-        return r.json().then(function(j) { return { servers: j }; }).catch(function() { return { servers: [] }; });
-      }).catch(function() { return { networkErr: true }; }),
-      micReq
+        if (!r.ok) return { servers: [], scryFailed: true };
+        return r.json().then(function(j) {
+          return { servers: j, configuredEmpty: Array.isArray(j) && j.length === 0 };
+        }).catch(function() { return { servers: [], scryFailed: true }; });
+      }).catch(function() { return { networkErr: true }; })
     ]).then(function(setup) {
       if (seq !== callState.seq || !callState.active) return;
       var ownShip = setup[0];
       var iceRes = setup[1] || {};
-      var micRes = setup[2] || {};
       if (iceRes.networkErr) {
         endVoiceCall('Could not reach your ship. Check your connection and try again.', true, false, true);
         return;
@@ -8970,74 +9099,94 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         endVoiceCall('Could not determine your ship identity.', true, false, true);
         return;
       }
-      if (micRes.err || !micRes.stream) {
-        endVoiceCall((micRes.err && micRes.err.message) || 'Microphone permission denied.', true, false, true);
-        return;
-      }
-      var stream = callState.localStream || micRes.stream;
-      var icePlan = dialerUtil.resolveCallIceServers(iceRes.servers);
-      var iceServers = icePlan.servers;
-      callState.usedFallbackIce = !!icePlan.usedFallback;
-
-      if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
-        callState.deviceChangeHandler = function() {
-          if (seq === callState.seq && callState.active) refreshCallDevices();
-        };
-        navigator.mediaDevices.addEventListener('devicechange', callState.deviceChangeHandler);
-      }
-
-      return openTrunkCallChannel(seq, ownShip).then(function() {
-        if (seq !== callState.seq || !callState.active) return;
-        callState.ringTimer = setTimeout(function() {
-          if (seq === callState.seq && callState.active && callState.phase !== 'connected' && callState.phase !== 'connecting') {
-            endVoiceCall('No answer.', false, true, false);
+      return acquireCallMicStream().then(function(micRes) {
+        if (seq !== callState.seq || !callState.active) {
+          if (micRes && micRes.stream) {
+            micRes.stream.getTracks().forEach(function(tr) { tr.stop(); });
           }
-        }, CALL_RING_TIMEOUT_MS);
-        return trunkPokeChecked(seq, { ring: { id: callState.callId } }).then(function(ringOk) {
+          return;
+        }
+        if (!micRes || micRes.err || !micRes.stream) {
+          var errInfo = (micRes && micRes.err) || { kind: 'denied', message: 'Microphone permission denied.' };
+          if (errInfo.kind === 'denied') callState.micPermission = 'denied';
+          syncDialerMicUI();
+          endVoiceCall(errInfo.message, true, false, true);
+          return;
+        }
+        var stream = micRes.stream;
+        callState.micPermission = 'granted';
+        callState.localStream = stream;
+        syncDialerMicUI();
+        return refreshCallDevices().then(function() {
           if (seq !== callState.seq || !callState.active) return;
-          if (!ringOk) {
-            endVoiceCall('Could not ring ' + peerShip + ' through your ship.', true, false, true);
-            return;
+          var icePlan = dialerUtil.resolveCallIceServers(iceRes.servers);
+          var iceServers = icePlan.servers;
+          callState.usedFallbackIce = !!icePlan.usedFallback;
+          callState.iceConfiguredEmpty = !!iceRes.configuredEmpty;
+          var gatherTimeout = callState.usedFallbackIce ? CALL_FALLBACK_ICE_GATHER_TIMEOUT_MS : CALL_ICE_GATHER_TIMEOUT_MS;
+
+          if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+            callState.deviceChangeHandler = function() {
+              if (seq === callState.seq && callState.active) refreshCallDevices();
+            };
+            navigator.mediaDevices.addEventListener('devicechange', callState.deviceChangeHandler);
           }
-          callState.phase = 'ringing';
-          renderCallUI();
-          var pc = new RTCPeerConnection({ iceServers: iceServers });
-          callState.pc = pc;
-          var activeStream = callState.localStream || stream;
-          activeStream.getAudioTracks().forEach(function(tr) {
-            tr.enabled = !callState.muted;
-            pc.addTrack(tr, activeStream);
-          });
-          pc.ontrack = function(ev) {
-            var audioEl = document.getElementById('call-remote-audio');
-            if (!audioEl) return;
-            var remoteStream = (ev && ev.streams && ev.streams[0]) ||
-              (ev && ev.track && typeof MediaStream === 'function' ? new MediaStream([ev.track]) : null);
-            if (remoteStream) {
-              audioEl.srcObject = remoteStream;
-              if (callState.spkId && typeof audioEl.setSinkId === 'function') {
-                audioEl.setSinkId(callState.spkId).catch(function() {});
+
+          return openTrunkCallChannel(seq, ownShip).then(function() {
+            if (seq !== callState.seq || !callState.active) return;
+            callState.ringTimer = setTimeout(function() {
+              if (seq === callState.seq && callState.active && callState.phase !== 'connected' && callState.phase !== 'connecting') {
+                endVoiceCall('No answer.', false, true, false);
               }
-              if (typeof audioEl.play === 'function') {
-                audioEl.play().catch(function() {});
-              }
-            }
-          };
-          pc.onconnectionstatechange = function() { handlePcStateChange(seq, pc); };
-          pc.oniceconnectionstatechange = function() { handlePcStateChange(seq, pc); };
-          return pc.createOffer({ offerToReceiveAudio: true })
-            .then(function(offer) { return setLocalAndGather(pc, offer); })
-            .then(function() {
+            }, CALL_RING_TIMEOUT_MS);
+            return trunkPokeChecked(seq, { ring: { id: callState.callId } }).then(function(ringOk) {
               if (seq !== callState.seq || !callState.active) return;
-              var desc = pc.localDescription;
-              var sdp = desc && desc.sdp ? desc.sdp : '';
-              var fpr = dialerUtil.sdpFingerprint(sdp);
-              if (!sdp || !fpr) throw new Error('Could not prepare encrypted audio offer.');
-              return trunkPokeChecked(seq, { offer: { id: callState.callId, sdp: sdp, fpr: fpr } }).then(function(ok) {
-                if (seq !== callState.seq || !callState.active) return;
-                if (!ok) endVoiceCall('Could not send call offer to ' + peerShip + '.', true, true, true);
+              if (!ringOk) {
+                endVoiceCall('Could not ring ' + peerShip + ' through your ship.', true, false, true);
+                return;
+              }
+              callState.phase = 'ringing';
+              syncCallRingback();
+              renderCallUI();
+              var pc = new RTCPeerConnection({ iceServers: iceServers });
+              callState.pc = pc;
+              var activeStream = callState.localStream || stream;
+              activeStream.getAudioTracks().forEach(function(tr) {
+                tr.enabled = !callState.muted;
+                pc.addTrack(tr, activeStream);
               });
+              pc.ontrack = function(ev) {
+                var audioEl = document.getElementById('call-remote-audio');
+                if (!audioEl) return;
+                var remoteStream = (ev && ev.streams && ev.streams[0]) ||
+                  (ev && ev.track && typeof MediaStream === 'function' ? new MediaStream([ev.track]) : null);
+                if (remoteStream) {
+                  audioEl.srcObject = remoteStream;
+                  if (callState.spkId && typeof audioEl.setSinkId === 'function') {
+                    audioEl.setSinkId(callState.spkId).catch(function() {});
+                  }
+                  if (typeof audioEl.play === 'function') {
+                    audioEl.play().catch(function() {});
+                  }
+                }
+              };
+              pc.onconnectionstatechange = function() { handlePcStateChange(seq, pc); };
+              pc.oniceconnectionstatechange = function() { handlePcStateChange(seq, pc); };
+              return pc.createOffer({ offerToReceiveAudio: true })
+                .then(function(offer) { return setLocalAndGather(pc, offer, gatherTimeout); })
+                .then(function() {
+                  if (seq !== callState.seq || !callState.active) return;
+                  var desc = pc.localDescription;
+                  var sdp = desc && desc.sdp ? desc.sdp : '';
+                  var fpr = dialerUtil.sdpFingerprint(sdp);
+                  if (!sdp || !fpr) throw new Error('Could not prepare encrypted audio offer.');
+                  return trunkPokeChecked(seq, { offer: { id: callState.callId, sdp: sdp, fpr: fpr } }).then(function(ok) {
+                    if (seq !== callState.seq || !callState.active) return;
+                    if (!ok) endVoiceCall('Could not send call offer to ' + peerShip + '.', true, true, true);
+                  });
+                });
             });
+          });
         });
       });
     }).catch(function(err) {
@@ -9069,6 +9218,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
 
   if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('beforeunload', function(e) {
+      if (!callState.active) return;
+      if (e && typeof e.preventDefault === 'function') e.preventDefault();
+      if (e) e.returnValue = '';
+    });
     window.addEventListener('pagehide', function() {
       if (!callState.active) return;
       callState.seq++;

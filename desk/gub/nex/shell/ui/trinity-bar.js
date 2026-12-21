@@ -2191,10 +2191,21 @@
               }
             }
             if (!a) return;
+            if (a.hasAttribute && a.hasAttribute('download')) return;
             var tgt = String(a.target || (a.getAttribute && a.getAttribute('target')) || '').toLowerCase();
             if (tgt === '_blank') return;
             var href = (a.getAttribute && a.getAttribute('href')) || a.href || '';
             if (!href || href.charAt(0) === '#' || !safeUrl(href)) return;
+            if (typeof global.URL === 'function' && global.location && global.location.href) {
+              try {
+                var parsed = new global.URL(href, global.location.href);
+                var curUrl = new global.URL(global.location.href);
+                if (parsed.origin === curUrl.origin && parsed.pathname === curUrl.pathname &&
+                    parsed.search === curUrl.search && parsed.hash) {
+                  return;
+                }
+              } catch (err) {}
+            }
             if (e.preventDefault) e.preventDefault();
             if (typeof global.open === 'function') global.open(href, '_blank', 'noopener');
             self.closePanels(false);
