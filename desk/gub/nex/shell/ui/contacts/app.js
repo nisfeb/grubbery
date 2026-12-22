@@ -244,8 +244,8 @@ function fieldForm(form, obj, onSave, saveLabel, baseKeys, onDelete) {
     setFormBusy(true);
     var res = onSave(collectOut(true));
     if (res && typeof res.then === 'function') {
-      res.then(function() { setFormBusy(false); }, function() { setFormBusy(false); });
-    } else {
+      res.then(function(ok) { if (ok === false) setFormBusy(false); }, function() { setFormBusy(false); });
+    } else if (res === false) {
       setFormBusy(false);
     }
   };

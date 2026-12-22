@@ -778,13 +778,17 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
       var nextFacets = Object.assign({}, meFacetsCache, { '/public': payload });
       meFacetsCache = nextFacets;
-      setMeBusy(false);
       say('saved');
       setTimeout(function() {
         fetch('/grubbery/contacts/api/facets')
           .then(function(x) { return x && x.ok ? x.json() : nextFacets; })
           .catch(function() { return nextFacets; })
-          .then(function(f) { meRender(f || nextFacets); say('saved'); loadShipAvatar(); });
+          .then(function(f) {
+            meRender(f || nextFacets);
+            setMeBusy(false);
+            say('saved');
+            loadShipAvatar();
+          });
       }, 400);
     }).catch(function() {
       setMeBusy(false);
