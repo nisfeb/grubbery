@@ -95,7 +95,11 @@
     =/  md=json  (gj n 'metadata')
     =/  raw-body=@t  (gs md 'body')
     =/  capped-body=@t
-      ?:((lte (met 3 raw-body) 600) raw-body (cat 3 (end [3 600] raw-body) '...'))
+      ?:  (lte (met 3 raw-body) 600)  raw-body
+      =/  cs=(each (list @c) tang)  (mule |.((tuba (trip raw-body))))
+      ?:  ?=(%| -.cs)  (cat 3 (end [3 600] raw-body) '...')
+      ?:  (lte (lent p.cs) 600)  raw-body
+      (cat 3 (crip (tufa (scag 600 p.cs))) '...')
     %-  pairs:enjs:format
     :~  ['id' s+(gs n 'id')]
         ['app' s+(gs n 'app')]

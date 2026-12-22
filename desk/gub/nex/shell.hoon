@@ -413,6 +413,13 @@
         ;<  [=from:fiber:nexus =sage:tarball]  bind:m  take-cf-cmd
         =/  jon=json  (fall (mole |.(!<(json q.sage))) *json)
         =/  cmd=@t    (gs:helper jon 'cmd')
+        =/  req-id=@t  (gs:helper jon 'req_id')
+        =/  tag-reply
+          |=  j=json
+          ^-  json
+          ?.  ?=([%o *] j)  j
+          ?:  =('' req-id)  j
+          [%o (~(put by p.j) 'req_id' s+req-id)]
         ;<  now=@da   bind:m  get-time:io
         ;<  cur=(map @t json)  bind:m  (helper-read-confirms rail)
         ?:  =('save' cmd)
@@ -453,7 +460,7 @@
             (pure:(fiber:fiber:nexus ,json) rec)
           ;<  ~  bind:m
             %+  send-dart:io  %node
-            [/confirm-reply (from-road:fiber:nexus from) %poke [[/ %json] resp]]
+            [/confirm-reply (from-road:fiber:nexus from) %poke [[/ %json] (tag-reply resp)]]
           $
         ?:  =('take' cmd)
           =/  cid=@t  (gs:helper jon 'id')
@@ -469,11 +476,11 @@
             (pure:(fiber:fiber:nexus ,json) (pairs:enjs:format ~[['found' b+&] ['record' u.hit]]))
           ;<  ~  bind:m
             %+  send-dart:io  %node
-            [/confirm-reply (from-road:fiber:nexus from) %poke [[/ %json] resp]]
+            [/confirm-reply (from-road:fiber:nexus from) %poke [[/ %json] (tag-reply resp)]]
           $
         ;<  ~  bind:m
           %+  send-dart:io  %node
-          [/confirm-reply (from-road:fiber:nexus from) %poke [[/ %json] (pairs:enjs:format ~[['error' s+'unknown command']])]]
+          [/confirm-reply (from-road:fiber:nexus from) %poke [[/ %json] (tag-reply (pairs:enjs:format ~[['error' s+'unknown command']]))]]
         $
           ::  sweep.sig: on any poke, spawn followers for apps that lack
           ::  them and refresh the caches if anything new appeared.
@@ -5952,15 +5959,21 @@
     (gth (fall (parse-ud:helper (gj:helper a 'created_ms')) 0) (fall (parse-ud:helper (gj:helper b 'created_ms')) 0))
   =/  capped=(map @t json)  (~(gas by *(map @t json)) (scag 32 sorted))
   (put:io (nex-road:io rail [%& /cache %'helper-confirm.json']) [[/ %json] [%o capped]])
-::  +helper-confirm-rpc: send a command to helper-confirm.sig and await its
-::  reply with a 10s deadline so a crash or veto never hangs the caller fiber.
+::  +helper-confirm-rpc: send a nonce-correlated command to helper-confirm.sig
+::  and await its matching reply with a 10s deadline so a crash, veto, or late
+::  reply from an earlier timed-out call never hangs or mismatches the caller.
 ::
 ++  helper-confirm-rpc
   |=  [rail=rail:tarball req=json]
   =/  m  (fiber:fiber:nexus ,(unit json))
   ^-  form:m
+  ;<  eny=@uvJ  bind:m  get-entropy:io
+  =/  req-id=@t  (scot %uv (end [3 8] eny))
+  =/  tagged=json
+    ?.  ?=([%o *] req)  req
+    [%o (~(put by p.req) 'req_id' s+req-id)]
   ;<  perr=(unit tang)  bind:m
-    (poke-soft:io (nex-road:io rail [%& / %'helper-confirm.sig']) [[/ %json] req])
+    (poke-soft:io (nex-road:io rail [%& / %'helper-confirm.sig']) [[/ %json] tagged])
   ?^  perr  (pure:m ~)
   ;<  now=@da  bind:m  get-time:io
   ;<  tw=wire  bind:m  (nonce:io /confirm-rpc-t)
@@ -5977,6 +5990,8 @@
         [%done ~]
       ?.  =([/ %json] p.sage.u.in.input)  [%skip ~]
       =/  j=(unit json)  (mole |.(!<(json q.sage.u.in.input)))
+      ?~  j  [%skip ~]
+      ?.  =(req-id (gs:helper u.j 'req_id'))  [%skip ~]
       [%done j]
     ==
   ;<  ~  bind:m  (cancel-timer:io tw)
@@ -6263,7 +6278,7 @@
   =/  tid=@ta
     (crip "{(trip eyre-id)}-t{(a-co:co step-id)}")
   ;<  res=$%([%ok text=@t] [%unknown msg=@t] [%error msg=@t])  bind:m
-    (invoke-tool:mcp rail own tid mcp-name [%o target-args.eff])
+    (invoke-tool:mcp rail own tid mcp-name [%o target-args.eff] `~m1)
   ?-  -.res
     %ok       (pure:m [%& (scrub-tool-output:helper text.res)])
     %unknown  (pure:m [%| (scrub-tool-output:helper msg.res)])

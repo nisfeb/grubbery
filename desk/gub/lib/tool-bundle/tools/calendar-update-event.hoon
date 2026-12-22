@@ -16,10 +16,10 @@
   :~  ['id' [%string 'Event id/uid to update (required)']]
       ['home' [%string 'Optional source calendar id if the same uid exists in multiple calendars']]
       ['name' [%string 'Updated event title']]
-      ['start_iso' [%string 'Updated start time in ISO-8601']]
+      ['start_iso' [%string 'Updated start time in ISO-8601 UTC (e.g. "2026-12-22T14:00:00Z")']]
       ['start_ms' [%number 'Updated start time in Unix milliseconds']]
-      ['dur_min' [%number 'Updated duration in minutes (for timed events)']]
-      ['end_iso' [%string 'Updated end time in ISO-8601 (for single timed events)']]
+      ['dur_min' [%number 'Updated duration in minutes (for timed events, range 1-10080)']]
+      ['end_iso' [%string 'Updated end time in ISO-8601 UTC (for single timed events)']]
       ['span_days' [%number 'Updated span in days (for allday events)']]
       ['note' [%string 'Updated note/description']]
       ['location' [%string 'Updated location']]
@@ -108,6 +108,14 @@
       ?^  end-ms  ~[['fin' s+'to'] ['end_ms' (numb:enjs:format u.end-ms)]]
       ?^  dur     ~[['fin' s+'dur'] ['dur_min' (numb:enjs:format u.dur)]]
       ?:  =('to' (gs:cm cur 'fin'))
+        =/  old-start=(unit @ud)  (gn:cm cur 'start_ms')
+        =/  old-end=(unit @ud)    (gn:cm cur 'end_ms')
+        ::  When start moves on a fin="to" event without a new end_iso/dur_min,
+        ::  shift end_ms by the preserved duration so end is never earlier than start.
+        ?:  &(?=(^ new-start) ?=(^ old-start) ?=(^ old-end) (gte u.old-end u.old-start))
+          ~[['fin' s+'to'] ['end_ms' (numb:enjs:format (add u.new-start (sub u.old-end u.old-start)))]]
+        ?:  &(?=(^ new-start) ?=(^ old-end) (lth u.old-end u.new-start))
+          ~[['fin' s+'to'] ['end_ms' (numb:enjs:format u.new-start)]]
         ~[['fin' s+'to'] ['end_ms' (gj:cm cur 'end_ms')]]
       ~[['fin' s+'dur'] ['dur_min' (gj:cm cur 'dur_min')]]
     (weld fields [['zone' z-j] fin-list])

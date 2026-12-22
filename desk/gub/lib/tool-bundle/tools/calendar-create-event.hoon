@@ -17,10 +17,10 @@
   %-  ~(gas by *(map @t parameter-def:tools))
   :~  ['name' [%string 'Event title (required)']]
       ['cat' [%string 'Category: "timed" (default), "allday", "date", or "todo"']]
-      ['start_iso' [%string 'Start time in ISO-8601 UTC or naive local datetime (e.g. "2026-12-22T14:00:00Z" or "2026-12-22"; numeric offsets like +05:00 are not accepted)']]
+      ['start_iso' [%string 'Start time in ISO-8601 UTC (e.g. "2026-12-22T14:00:00Z" or date "2026-12-22"; always interpreted as UTC, numeric offsets like +05:00 are not accepted)']]
       ['start_ms' [%number 'Start time in Unix milliseconds (alternative to start_iso)']]
       ['dur_min' [%number 'Duration in minutes for timed events (default 60, range 1-10080)']]
-      ['end_iso' [%string 'Optional end time in ISO-8601 UTC or naive datetime for single timed events']]
+      ['end_iso' [%string 'Optional end time in ISO-8601 UTC for single timed events']]
       ['span_days' [%number 'Number of days for allday events (default 1)']]
       ['month' [%number 'Month (1-12) for cat="date"']]
       ['day' [%number 'Day (1-31) for cat="date"']]

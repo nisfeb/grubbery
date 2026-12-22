@@ -242,8 +242,12 @@
   =|  acc=(list @t)
   |-  ^-  (unit @t)
   =/  k=(unit @ud)  (find "\\" ec)
-  ?~  k  `(rap 3 (flop [(crip ec) acc]))
-  =/  run=@t  (crip (scag u.k ec))
+  ?~  k
+    ?:  ?=(^ (find "'" ec))  ~
+    `(rap 3 (flop [(crip ec) acc]))
+  =/  chunk=tape  (scag u.k ec)
+  ?:  ?=(^ (find "'" chunk))  ~
+  =/  run=@t  (crip chunk)
   =/  es=tape  (slag +(u.k) ec)
   ?~  es  ~
   ?:  =('\\' i.es)  $(ec t.es, acc ['\\' run acc])

@@ -464,20 +464,18 @@
 ::  Returns [%ok text], [%unknown msg], or [%error msg].
 ::
 ++  invoke-tool
-  |=  [=rail:tarball own=path tid=@ta tool-name=@t arguments=json]
+  |=  [=rail:tarball own=path tid=@ta tool-name=@t arguments=json span=(unit @dr)]
   =/  m  (fiber:fiber:nexus ,$%([%ok text=@t] [%unknown msg=@t] [%error msg=@t]))
   ^-  form:m
   =/  split  (split-name tool-name)
   ;<  at=(unit path)  bind:m
     =/  n  (fiber:fiber:nexus ,(unit path))
     ?~  nexus.split  (pure:n ~)
-    ::  Pin shell's own notifications tools nexus so another app cannot shadow it
+    ::  Pin shell's own notifications tools nexus strictly (fail closed if missing)
     ?:  &(=('notifications' u.nexus.split) ?=(^ own))
       =/  notif-path=path  (welp (snip own) /notifications/tools)
       ;<  ok=?  bind:n  (peek-exists:io [%& %| notif-path])
-      ?:  ok  (pure:n `notif-path)
-      ;<  others=(list path)  bind:n  (find-tools-nexuses own)
-      (pure:n (~(get by (nexus-names others)) u.nexus.split))
+      ?:(ok (pure:n `notif-path) (pure:n ~))
     ;<  others=(list path)  bind:n  (find-tools-nexuses own)
     (pure:n (~(get by (nexus-names others)) u.nexus.split))
   ?:  &(?=(^ nexus.split) ?=(~ at))
@@ -505,13 +503,18 @@
   ?^  err
     ;<  ~  bind:m  (drop:io /watch run-road)
     (pure:m [%error (cat 3 'The tools nexus refused the call to ' tool-name)])
-  ;<  mupd=(unit json)  bind:m  (await-done-timed:mcp-await run-road /watch ~m1)
+  ;<  mupd=(unit json)  bind:m
+    ?~  span
+      ;<  u=json  bind:(fiber:fiber:nexus ,(unit json))
+        (await-done:mcp-await run-road /watch)
+      (pure:(fiber:fiber:nexus ,(unit json)) `u)
+    (await-done-timed:mcp-await run-road /watch u.span)
   ;<  ~  bind:m  (drop:io /watch run-road)
   ;<  *  bind:m
     %+  poke-soft:io  call-road
     [[/ %json] (pairs:enjs:format ~[['cmd' s+'cull'] ['id' s+tid]])]
   ?~  mupd
-    (pure:m [%error (cat 3 'Tool execution timed out after 60s: ' tool-name)])
+    (pure:m [%error (cat 3 'Tool execution timed out: ' tool-name)])
   =/  upd=json  u.mupd
   =/  result-type=(unit json)  (~(get jo:json-utils upd) /type)
   ?:  ?=([~ %s %'error'] result-type)
@@ -626,7 +629,7 @@
     ?.  ?=([%s *] u.tool-name)
       (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'Invalid tool name')])
     ;<  out=$%([%ok text=@t] [%unknown msg=@t] [%error msg=@t])  bind:m
-      (invoke-tool rail own eyre-id p.u.tool-name (fall arguments [%o ~]))
+      (invoke-tool rail own eyre-id p.u.tool-name (fall arguments [%o ~]) ~)
     =/  rpc-result=json
       ?-  -.out
         %ok       (mcp-text-result:mcp-rpc text.out id)

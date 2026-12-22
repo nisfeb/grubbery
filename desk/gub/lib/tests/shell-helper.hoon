@@ -566,7 +566,7 @@
   =/  wrap-dm=(map @t json)
     (~(gas by *(map @t json)) ~[['tool_name' s+'messages_send_dm'] ['tool_args' (jobj ~[['to' s+'~sampel-palnet'] ['text' s+'hello']])]])
   =/  long-dm=(map @t json)
-    (~(gas by *(map @t json)) ~[['to' s+'~sampel-palnet'] ['text' s+(crip (reap 450 'a'))]])
+    (~(gas by *(map @t json)) ~[['to' s+'~sampel-palnet'] ['text' s+(crip (reap 450 `@tD`'a'))]])
   =/  wrap-transfer=(map @t json)
     (~(gas by *(map @t json)) ~[['tool_name' s+'someapp/transfer_funds']])
   =/  sum-topup=@t   (confirm-summary:helper 'mcp_call_tool' wrap-topup)
@@ -624,7 +624,7 @@
   =/  raw-txt=@t       'Auth failed with bearer tok_999, sk-ant-xyz12345, password=mysecretpw and nsec1secretkey in log'
   =/  scrubbed-raw=tape  (trip (scrub-tool-output:helper raw-txt))
   ::  Large >48KB JSON still gets JSON-redacted BEFORE truncation
-  =/  pad=@t           (crip (reap 50.000 'z'))
+  =/  pad=@t           (crip (reap 50.000 `@tD`'z'))
   =/  big-json=@t      (rap 3 '{"api_key":"big_secret_999","pad":"' pad '"}' ~)
   =/  big-scrub=tape   (trip (scrub-tool-output:helper big-json))
   ::  Benign JSON-looking string without secrets stays unchanged in redact-json-secrets

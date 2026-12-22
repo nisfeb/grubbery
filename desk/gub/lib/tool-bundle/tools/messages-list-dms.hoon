@@ -70,20 +70,22 @@
     %+  turn  ships
     |=  s=@t
     (pairs:enjs:format ~[['peer' s+s] ['nickname' s+(nick s)]])
-  ;<  msgs=(list json)  bind:m
-    =/  mn  (fiber:fiber:nexus ,(list json))
-    ?.  want-msgs  (pure:mn ~)
+  ;<  msg-res=[msgs=(list json) warn=@t]  bind:m
+    =/  mn  (fiber:fiber:nexus ,[msgs=(list json) warn=@t])
+    ?.  want-msgs  (pure:mn [~ ''])
     ;<  now=@da  bind:mn  get-time:io
     =/  since=@da  (sub now (mul ~h1 hrs))
     ;<  ch=(each json @t)  bind:mn
       (scry-json:msg /gx/chat/v4/changes/(scot %da since)/json)
-    ?.  ?=(%& -.ch)  (pure:mn ~)
-    (pure:mn (extract-messages:msg p.ch peer lim))
+    ?.  ?=(%& -.ch)  (pure:mn [~ (cat 3 'Could not read DM messages: ' p.ch)])
+    (pure:mn [(extract-messages:msg p.ch peer lim) ''])
   =/  fields=(list [@t json])
     :~  ['conversations' a+conv-json]
         ['conversation_count' (numb:enjs:format (lent conv-json))]
     ==
   =?  fields  want-msgs
-    (weld fields ~[['messages' a+msgs] ['message_count' (numb:enjs:format (lent msgs))] ['hours' (numb:enjs:format hrs)]])
+    (weld fields ~[['messages' a+msgs.msg-res] ['message_count' (numb:enjs:format (lent msgs.msg-res))] ['hours' (numb:enjs:format hrs)]])
+  =?  fields  !=('' warn.msg-res)
+    (snoc fields ['messages_warning' s+warn.msg-res])
   (pure:m [%text (en:json:html (pairs:enjs:format fields))])
 --
