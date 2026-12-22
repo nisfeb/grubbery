@@ -436,13 +436,27 @@
     ?:  &(?=(^ b) =('/' (rear `tape`b)))  (snip `tape`b)
     b
   (crip (weld trimmed "/models"))
-::  +is-openrouter-url: whether a base URL targets OpenRouter
+::  +is-openrouter-url: whether a base URL's host is openrouter.ai
 ::
 ++  is-openrouter-url
   |=  base=@t
   ^-  ?
   =/  low=tape  (ascii-lower (trip base))
-  ?=(^ (find "openrouter.ai" low))
+  =/  rest=tape
+    ?:  (has-prefix low "https://")  (slag 8 low)
+    ?:  (has-prefix low "http://")   (slag 7 low)
+    ~
+  ?~  rest  |
+  =/  host=tape
+    =|  rev=tape
+    |-  ^-  tape
+    ?~  rest  (flop rev)
+    ?:  |(=(47 i.rest) =(58 i.rest) =(63 i.rest) =(35 i.rest))
+      (flop rev)
+    $(rest t.rest, rev [i.rest rev])
+  ?:  =("openrouter.ai" host)  &
+  =/  hlen=@ud  (lent host)
+  &(=(14 (min 14 hlen)) (gth hlen 14) =(".openrouter.ai" (slag (sub hlen 14) host)))
 ::  +sanitize-model-id: validate an explicit model id requested by the UI
 ::
 ++  sanitize-model-id
@@ -467,31 +481,110 @@
 ++  effort-rank
   |=  eff=@t
   ^-  @ud
-  ?+  eff  0
-    %'low'     1
-    %'medium'  2
-    %'high'    3
-    %'xhigh'   4
-    %'max'     5
-  ==
-::  +resolve-reasoning-effort: normalize requested effort against a model's
-::  maximum supported API effort. Maps 'ultra' strictly to max-supported
-::  (never emits an invented 'ultra' API parameter).
+  ?:  =('low' eff)     1
+  ?:  =('medium' eff)  2
+  ?:  =('high' eff)    3
+  ?:  =('xhigh' eff)   4
+  ?:  =('max' eff)     5
+  0
+::  +model-slug: lowercase portion after the first '/' (or whole id)
+::
+++  model-slug
+  |=  id=@t
+  ^-  tape
+  =/  low=tape  (ascii-lower (trip id))
+  =/  idx=(unit @ud)  (find "/" low)
+  ?~(idx low (slag +(u.idx) low))
+::  +infer-model-max-effort: server-side ceiling for adjustable reasoning
+::  effort so the browser cannot invent unsupported levels for a model.
+::  Returns '' when the model has no known adjustable reasoning effort
+::  or runs on a provider (like reins) that does not support it.
+::
+++  infer-model-max-effort
+  |=  [model=@t openrouter-style=? provider-kind=@t]
+  ^-  @t
+  ?:  =('reins' provider-kind)  ''
+  =/  slug=tape  (model-slug model)
+  ?~  slug  ''
+  ?:  ?=(^ (find "grok-3-mini" slug))  'high'
+  ?:  ?|  (has-prefix slug "claude-opus-4")
+          (has-prefix slug "claude-sonnet-4")
+          (has-prefix slug "claude-haiku-4.5")
+          (has-prefix slug "claude-haiku-4-5")
+          (has-prefix slug "claude-3.7-sonnet")
+          (has-prefix slug "claude-3-7-sonnet")
+      ==
+    ?:(openrouter-style 'max' 'high')
+  ?:  ?&  |( (has-prefix slug "gemini-2.5") (has-prefix slug "gemini-3") )
+          ?=(~ (find "image" slug))
+          ?=(~ (find "tts" slug))
+      ==
+    ?:(openrouter-style 'max' 'high')
+  ?:  ?|  (has-prefix slug "gpt-5.2")
+          (has-prefix slug "gpt-5.3")
+          (has-prefix slug "gpt-5.4")
+          (has-prefix slug "gpt-5.5")
+          (has-prefix slug "gpt-5.6")
+          (has-prefix slug "gpt-5.7")
+          (has-prefix slug "gpt-5.8")
+          (has-prefix slug "gpt-5.9")
+          (has-prefix slug "codex-")
+          &( (has-prefix slug "gpt-5") ?=(^ (find "codex" slug)) )
+      ==
+    'xhigh'
+  ?:  ?|  =("o1" slug)
+          (has-prefix slug "o1-")
+          (has-prefix slug "o1.")
+          =("o3" slug)
+          (has-prefix slug "o3-")
+          (has-prefix slug "o3.")
+          (has-prefix slug "o4-mini")
+          =("gpt-5" slug)
+          (has-prefix slug "gpt-5-mini")
+          (has-prefix slug "gpt-5-nano")
+          (has-prefix slug "gpt-5-pro")
+      ==
+    'high'
+  ''
+::  +server-effort-ceiling: determine the authoritative maximum effort for
+::  a request. Uses server-inferred model ceiling first; for unknown models
+::  on OpenRouter (e.g. newly released reasoning models discovered via live
+::  /models), allows a client-reported cap up to 'high' only. Reins models
+::  always return ''.
+::
+++  server-effort-ceiling
+  |=  [model=@t openrouter-style=? provider-kind=@t client-cap=@t]
+  ^-  @t
+  ?:  =('reins' provider-kind)  ''
+  =/  known=@t  (infer-model-max-effort model openrouter-style provider-kind)
+  ?.  =('' known)  known
+  ?.  openrouter-style  ''
+  =/  cc=@t  (crip (ascii-lower (trip client-cap)))
+  =/  cr=@ud  (effort-rank cc)
+  ?:  =(0 cr)  ''
+  ?:  (gth cr 3)  'high'
+  cc
+::  +resolve-reasoning-effort: normalize requested effort against the
+::  authoritative max-supported effort AND wire-format ceiling ('max' on
+::  OpenRouter, 'xhigh' on OpenAI-compatible). Never invents an API value:
+::  when max-supported is empty, returns ~ for 'ultra' and all requests.
 ::
 ++  resolve-reasoning-effort
-  |=  [requested=@t max-supported=@t]
+  |=  [requested=@t max-supported=@t openrouter-style=?]
   ^-  (unit @t)
   =/  req=@t  (crip (ascii-lower (trip requested)))
   ?:  |(=('' req) =('default' req))  ~
   =/  cap-raw=@t  (crip (ascii-lower (trip max-supported)))
   =/  cap-rank=@ud  (effort-rank cap-raw)
-  =/  cap=@t  ?:(=(0 cap-rank) '' cap-raw)
-  ?:  =('ultra' req)
-    ?:  =('' cap)  `'high'
-    `cap
+  ?:  =(0 cap-rank)  ~
+  =/  wire-cap=@t  ?:(openrouter-style 'max' 'xhigh')
+  =/  wire-rank=@ud  (effort-rank wire-cap)
+  =/  eff-cap=@t  ?:((gth cap-rank wire-rank) wire-cap cap-raw)
+  =/  eff-cap-rank=@ud  (effort-rank eff-cap)
+  ?:  =('ultra' req)  `eff-cap
   =/  req-rank=@ud  (effort-rank req)
   ?:  =(0 req-rank)  ~
-  ?:  &(!=('' cap) (gth req-rank cap-rank))  `cap
+  ?:  (gth req-rank eff-cap-rank)  `eff-cap
   `req
 ::  +effort-max-tokens: scale max_tokens when reasoning effort is requested
 ::  so thinking models do not exhaust their budget before answering.
@@ -500,13 +593,12 @@
   |=  effort=(unit @t)
   ^-  @ud
   ?~  effort  1.536
-  ?+  u.effort  4.096
-    %'low'     4.096
-    %'medium'  6.144
-    %'high'    8.192
-    %'xhigh'   12.288
-    %'max'     16.384
-  ==
+  ?:  =('low' u.effort)     4.096
+  ?:  =('medium' u.effort)  6.144
+  ?:  =('high' u.effort)    8.192
+  ?:  =('xhigh' u.effort)   12.288
+  ?:  =('max' u.effort)     16.384
+  4.096
 ::  +ship-class: human-readable Urbit ship class from @p
 ::
 ++  ship-class
@@ -762,11 +854,9 @@
   =?  fields  stream
     (snoc fields ['stream_options' (pairs:enjs:format ~[['include_usage' b+&]])])
   =?  fields  ?=(^ effort)
-    =/  eff=@t  u.effort
     ?:  openrouter-style
-      (snoc fields ['reasoning' (pairs:enjs:format ~[['effort' s+eff]])])
-    =/  oai-eff=@t  ?:(=('max' eff) 'high' eff)
-    (snoc fields ['reasoning_effort' s+oai-eff])
+      (snoc fields ['reasoning' (pairs:enjs:format ~[['effort' s+u.effort]])])
+    (snoc fields ['reasoning_effort' s+u.effort])
   (pairs:enjs:format fields)
 ::  +build-chat-body-mode: OpenAI-compatible /chat/completions request body
 ::  with explicit stream flag. Omits temperature so reasoning models work.
@@ -990,6 +1080,30 @@
   =/  cur=(list @t)  (fall (~(get by roles) id) ~)
   ?:  (lien cur |=(r=@t =(r role)))  roles
   (~(put by roles) id (snoc cur role))
+::  +sanitize-string-map: allow-list flat string->string JSON objects
+::
+++  sanitize-string-map
+  |=  j=json
+  ^-  json
+  ?.  ?=([%o *] j)  [%o ~]
+  :-  %o
+  %-  malt
+  %+  murn  ~(tap by p.j)
+  |=  [k=@t v=json]
+  ^-  (unit [@t json])
+  ?.  ?=([%s *] v)  ~
+  `[k v]
+::  +sanitize-suggested: allow-list browser-safe suggested model fields
+::
+++  sanitize-suggested
+  |=  sug=json
+  ^-  json
+  ?.  ?=([%o *] sug)  [%o ~]
+  %-  pairs:enjs:format
+  :~  ['rev' (numb:enjs:format (fall (parse-ud (gj sug 'rev')) 0))]
+      ['tiers' (sanitize-string-map (gj sug 'tiers'))]
+      ['models' (sanitize-string-map (gj sug 'models'))]
+  ==
 ::  +build-armillary-models-json: assemble browser-safe Armillary model
 ::  catalog metadata from local Armillary state files (zero secrets,
 ::  zero hardcoded fallback models).
@@ -1013,23 +1127,35 @@
   =.  roles  (add-model-role roles (gs stiers 'frontier') 'frontier')
   =.  roles  (add-model-role roles (gs stiers 'zdr') 'zdr')
   =.  roles  (add-model-role roles (gs stiers 'private') 'private')
-  ::  Index enabled non-transcription catalog rows by id for price/provider lookup
-  =/  cat-rows=(list json)
+  ::  Separate enabled chat rows from explicitly blocked (disabled / transcription) rows
+  =/  all-cat=(list json)
     ?~  cat  ~
     ?.  ?=([%a *] u.cat)  ~
-    %+  skim  p.u.cat
+    p.u.cat
+  =/  blocked=(set @t)
+    %-  silt
+    %+  murn  all-cat
+    |=  j=json
+    ^-  (unit @t)
+    =/  id=@t  (gs j 'id')
+    ?:  =('' id)  ~
+    =/  has-en=?  &(?=([%o *] j) (~(has by p.j) 'enabled'))
+    =/  en=?  ?:(has-en (gb j 'enabled') &)
+    ?:  |(!en (is-transcription-row j))  `id
+    ~
+  =/  cat-rows=(list json)
+    %+  skim  all-cat
     |=  j=json
     ^-  ?
     =/  id=@t  (gs j 'id')
-    =/  has-en=?  &(?=([%o *] j) (~(has by p.j) 'enabled'))
-    =/  en=?  ?:(has-en (gb j 'enabled') &)
-    &(en !=('' id) !(is-transcription-row j))
+    &(!=('' id) !(~(has in blocked) id))
   =/  cat-map=(map @t json)
     %-  malt
     %+  turn  cat-rows
     |=(j=json [(gs j 'id') j])
   ::  Collect ordered unique primary model ids: Armillary default first,
-  ::  then suggested models/tiers, then lease models, then enabled catalog rows.
+  ::  then suggested models/tiers, then lease models, then enabled catalog rows,
+  ::  always excluding any disabled or transcription-tagged rows.
   =/  lease-ids=(list @t)
     ?~  lease  ~
     %+  murn  (ga u.lease 'models')
@@ -1053,7 +1179,7 @@
     =|  acc=(list @t)
     |-  ^-  (list @t)
     ?~  raw-ids  (flop acc)
-    ?:  |(=('' i.raw-ids) (~(has in seen) i.raw-ids))
+    ?:  |(=('' i.raw-ids) (~(has in seen) i.raw-ids) (~(has in blocked) i.raw-ids))
       $(raw-ids t.raw-ids)
     $(raw-ids t.raw-ids, seen (~(put in seen) i.raw-ids), acc [i.raw-ids acc])
   =/  model-jsons=(list json)
@@ -1065,14 +1191,16 @@
     =/  pkind=@t
       ?:  =('' prov)  ?:(=('lease' mode.arm) 'openrouter' '')
       (fall (~(get by prov-kinds) prov) '')
-    =/  tags=(list json)  ?~(row ~ (ga u.row 'tags'))
+    =/  tags=(list json)
+      ?~  row  ~
+      %+  murn  (ga u.row 'tags')
+      |=(t=json ?:(?=([%s *] t) `t ~))
     =/  rlist=(list @t)  (fall (~(get by roles) id) ~)
     =/  fields=(list [@t json])
       :~  ['id' s+id]
           ['provider' s+prov]
           ['provider_kind' s+pkind]
-          ['is_default' b+=(id model.arm)]
-          ['configured' b+&]
+          ['is_default' [%b =(id model.arm)]]
           ['primary' b+&]
           ['roles' a+(turn rlist |=(r=@t s+r))]
           ['tags' a+tags]
@@ -1090,7 +1218,7 @@
       ['configured' b+configured.arm]
       ['can_search_upstream' b+&(configured.arm (safe-upstream-url base-url.arm))]
       ['openrouter_upstream' b+or-up]
-      ['suggested' ?:(?=([%o *] sug) sug [%o ~])]
+      ['suggested' (sanitize-suggested sug)]
       ['models' a+model-jsons]
   ==
 ::  +empty-conv-store: initial empty AI conversation and folder store
@@ -1147,7 +1275,7 @@
   ?.  ?=([%o *] j)  ~
   =/  role=@t  (gs j 'role')
   ?.  |(=('user' role) =('assistant' role))  ~
-  =/  content=@t  (trim-utf8 (gs j 'content') 16.000)
+  =/  content=@t  (trim-utf8 (gs j 'content') 8.000)
   =/  err=?  (gb j 'error')
   =/  err-txt=@t  (clean-label (gs j 'errorText') 300)
   ?:  &(=('' content) !err)  ~
@@ -1218,7 +1346,7 @@
   =/  raw-turns=(list json)  (ga j 'turns')
   =/  clean-turns=(list json)  (murn raw-turns sanitize-stored-turn)
   =/  tlen=@ud  (lent clean-turns)
-  =?  clean-turns  (gth tlen 200)  (slag (sub tlen 200) clean-turns)
+  =?  clean-turns  (gth tlen 100)  (slag (sub tlen 100) clean-turns)
   :-  %&
   %-  pairs:enjs:format
   :~  ['id' s+id]
@@ -1255,7 +1383,11 @@
   =/  folder-ids=(set @t)
     %-  silt
     %+  murn  folders
-    |=(f=json =/(id (gs f 'id') ?:(=(id '') ~ `id)))
+    |=  f=json
+    ^-  (unit @t)
+    =/  id=@t  (gs f 'id')
+    ?:  =('' id)  ~
+    `id
   =/  wrap
     |=  [fs=(list json) cs=(list json)]
     ^-  json
@@ -1270,7 +1402,9 @@
     ?:  ?=(%| -.got)  got
     =/  cid=@t  (gs p.got 'id')
     =/  rest=(list json)  (skip convs |=(c=json =(cid (gs c 'id'))))
-    [%& (wrap folders [p.got rest])]
+    ::  Always retain the just-saved conversation and keep newest 99 others
+    =/  kept-rest=(list json)  (scag 99 (sort-conversations rest))
+    [%& (wrap folders [p.got kept-rest])]
   ?:  =('delete-conversation' act)
     =/  cid=@t  (gs req 'id')
     ?.  (valid-store-id cid)  [%| 'invalid conversation id']
@@ -1278,6 +1412,8 @@
   ?:  =('rename-conversation' act)
     =/  cid=@t  (gs req 'id')
     ?.  (valid-store-id cid)  [%| 'invalid conversation id']
+    ?.  (lien convs |=(c=json =(cid (gs c 'id'))))
+      [%| 'conversation not found']
     =/  ttl=@t  (clean-label (gs req 'title') 120)
     ?:  =('' ttl)  [%| 'title required']
     =/  upd=@ud  (fall (parse-ud (gj req 'updated_at')) 0)
@@ -1293,6 +1429,8 @@
   ?:  =('move-conversation' act)
     =/  cid=@t  (gs req 'id')
     ?.  (valid-store-id cid)  [%| 'invalid conversation id']
+    ?.  (lien convs |=(c=json =(cid (gs c 'id'))))
+      [%| 'conversation not found']
     =/  fid=@t  (gs req 'folder_id')
     ?:  &(!=('' fid) !(~(has in folder-ids) fid))
       [%| 'folder not found']
@@ -1324,6 +1462,7 @@
   ?:  =('rename-folder' act)
     =/  fid=@t  (gs req 'id')
     ?.  (valid-store-id fid)  [%| 'invalid folder id']
+    ?.  (~(has in folder-ids) fid)  [%| 'folder not found']
     =/  nm=@t  (clean-label (gs req 'name') 64)
     ?:  =('' nm)  [%| 'folder name required']
     =/  next=(list json)

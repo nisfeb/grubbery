@@ -631,3 +631,183 @@ test('Two-pane UI: conversations, folders, searchable Armillary+OpenRouter model
   vm.runInContext(`closeHelperNow();`, env.sb);
   assert.equal(env.beacons[0].closed, true, 'beacon EventSource closed when leaving AI view');
 });
+
+test('Review hardening: Escape isolation, Browse-all click, persist serialization, upstream backoff, localStorage streaming strip, and effort clamping', async () => {
+  let upstreamAttempts = 0;
+  let upstreamShouldFail = true;
+  const postResponses = [];
+
+  const env = makeTwoPaneEnv({
+    fetch: (url, init) => {
+      if (url === '/apps/grubbery/helper/status') {
+        return Promise.resolve({
+          ok: true, status: 200,
+          json: () => Promise.resolve({
+            ready: true, configured: true, funded: true, free: true, low_balance: false,
+            balance_micro: 0, balance_text: 'Free (self-hosted)',
+            mode: 'lease', vendor: '~nisfeb', model: 'anthropic/claude-opus-4.6', assistant_name: 'Assistant'
+          })
+        });
+      }
+      if (url === '/apps/grubbery/helper/models') {
+        return Promise.resolve({
+          ok: true, status: 200,
+          json: () => Promise.resolve({
+            default_model: 'anthropic/claude-opus-4.6',
+            mode: 'lease',
+            vendor: '~nisfeb',
+            configured: true,
+            can_search_upstream: true,
+            openrouter_upstream: true,
+            models: [
+              { id: 'anthropic/claude-opus-4.6', provider: 'or', provider_kind: 'openrouter', is_default: true, roles: ['default'], tags: [] },
+              { id: 'openai/o3', provider: 'or', provider_kind: 'openrouter', is_default: false, roles: [], tags: [] }
+            ]
+          })
+        });
+      }
+      if (url === '/apps/grubbery/helper/models/upstream') {
+        upstreamAttempts++;
+        if (upstreamShouldFail) {
+          return Promise.resolve({ ok: false, status: 502, json: () => Promise.resolve({ error: 'upstream down' }) });
+        }
+        return Promise.resolve({
+          ok: true, status: 200,
+          json: () => Promise.resolve({
+            data: [
+              { id: 'anthropic/claude-opus-4.6', name: 'Claude Opus 4.6', supported_parameters: ['reasoning'] },
+              { id: 'openai/o3', name: 'OpenAI o3', supported_parameters: ['reasoning_effort'] },
+              { id: 'openai/gpt-4o', name: 'OpenAI GPT-4o', supported_parameters: ['temperature'] },
+              { id: 'meta-llama/llama-4-maverick', name: 'Llama 4 Maverick', supported_parameters: ['temperature'] }
+            ]
+          })
+        });
+      }
+      if (url === '/apps/grubbery/helper/conversations') {
+        if (init && init.method === 'POST') {
+          const act = JSON.parse(init.body);
+          let resolveFn;
+          const p = new Promise((r) => { resolveFn = r; });
+          postResponses.push({ act, resolve: resolveFn });
+          return p;
+        }
+        return Promise.resolve({
+          ok: true, status: 200,
+          json: () => Promise.resolve({
+            version: 1,
+            folders: [],
+            conversations: [{
+              id: 'conv-saved',
+              title: 'Saved reasoning chat',
+              folder_id: '',
+              model: 'newco/future-reasoner',
+              reasoning_effort: 'high',
+              created_at: 1000,
+              updated_at: 2000,
+              usage: { prompt: 10, completion: 5, total: 15, estimated: false, turns: 1 },
+              turns: [{ role: 'user', content: 'q' }, { role: 'assistant', content: 'a', streaming: true, thinking: true }]
+            }]
+          })
+        });
+      }
+      return undefined;
+    }
+  });
+
+  await flushAsync();
+  vm.runInContext(`openAskJake('');`, env.sb);
+  await flushAsync();
+
+  // 1. Upstream failure backs off (does NOT retry on every keystroke)
+  assert.equal(upstreamAttempts, 1, 'initial upstream fetch attempted once and failed');
+  vm.runInContext(`toggleAskModelPicker(true); onAskModelSearch('l'); onAskModelSearch('ll'); onAskModelSearch('lla');`, env.sb);
+  await flushAsync();
+  assert.equal(upstreamAttempts, 1, 'keystrokes during failure backoff do not hammer upstream endpoint');
+
+  // 2. Escape in #ask-model-search closes ONLY the model picker, NOT #ask-view!
+  let prevented = false;
+  let stopped = false;
+  const escEv = {
+    key: 'Escape',
+    isComposing: false,
+    get defaultPrevented() { return prevented; },
+    preventDefault() { prevented = true; },
+    stopPropagation() { stopped = true; }
+  };
+  for (const fn of env.byId.get('ask-model-search').listeners.keydown || []) fn(escEv);
+  if (!stopped) {
+    for (const fn of env.docListeners.keydown || []) fn(escEv);
+  }
+  assert.equal(stopped, true, 'local Escape handler called stopPropagation');
+  assert.equal(env.byId.get('ask-model-popover').style.display, 'none', 'model picker closed');
+  assert.equal(env.byId.get('ask-view').classList.contains('open'), true, 'Ask view stayed open');
+
+  // 3. Explicit Retry loads upstream catalog, and Browse-all click keeps popover open even when bubbling to document
+  upstreamShouldFail = false;
+  vm.runInContext(`toggleAskModelPicker(true); loadUpstreamModels(true);`, env.sb);
+  await flushAsync();
+  assert.equal(upstreamAttempts, 2);
+  const browseBtn = env.byId.get('ask-model-list').querySelector('.ask-link-btn');
+  assert.ok(browseBtn, 'Browse all OpenRouter models button rendered');
+  let browseStopped = false;
+  browseBtn.onclick({ stopPropagation() { browseStopped = true; } });
+  // Simulate bubbling click with detached target to document listener
+  for (const fn of env.docListeners.click || []) {
+    fn({ target: Object.assign(browseBtn, { isConnected: false }) });
+  }
+  assert.equal(browseStopped, true);
+  assert.equal(env.byId.get('ask-model-popover').style.display, '', 'Browse-all click keeps model picker open');
+  assert.match(env.byId.get('ask-model-list').textContent, /Llama 4 Maverick/, 'OpenRouter models expanded');
+  vm.runInContext(`toggleAskModelPicker(false);`, env.sb);
+
+  // 4. Selecting saved conversation before model metadata arrives preserves saved effort AND strips streaming flags
+  vm.runInContext(`selectAskConversation('conv-saved');`, env.sb);
+  assert.equal(vm.runInContext(`askSelectedEffort`, env.sb), 'high', 'saved effort preserved despite transient unknown model');
+  assert.equal(vm.runInContext(`helperTurns[1].streaming`, env.sb), undefined, 'normalizeStore stripped stale streaming flag');
+
+  // 5. Effort clamping on explicit model switch: Claude Opus 4.6 (Ultra) -> OpenAI o3 clamps to High!
+  vm.runInContext(`selectAskModel('anthropic/claude-opus-4.6'); selectAskEffort('ultra'); selectAskModel('openai/o3');`, env.sb);
+  assert.equal(vm.runInContext(`askSelectedEffort`, env.sb), 'high', 'switching from Opus Ultra to o3 clamps effort to max supported (high)');
+
+  // 6. localStorage cache strips streaming turns
+  vm.runInContext(`
+    helperTurns.push({ role: 'assistant', content: 'partial', streaming: true, thinking: true });
+    saveAskStoreLocal();
+  `, env.sb);
+  const cached = JSON.parse(env.lsMap.get('grubbery-ask-store-v1'));
+  const cachedConv = cached.conversations.find((c) => c.id === 'conv-saved');
+  assert.equal(cachedConv.turns.some((t) => t.streaming || t.thinking), false, 'localStorage never caches streaming/thinking turns');
+
+  // 7. Clicking already-active conversation while streaming does NOT abort stream
+  vm.runInContext(`helperBusy = true; selectAskConversation('conv-saved');`, env.sb);
+  assert.equal(vm.runInContext(`helperBusy`, env.sb), true, 'clicking already-active chat keeps active stream running');
+  vm.runInContext(`helperBusy = false;`, env.sb);
+
+  // 8. Out-of-order persist responses never overwrite newer optimistic mutations
+  postResponses.length = 0;
+  vm.runInContext(`
+    askStore.folders = [];
+    document.getElementById('ask-folder-input').value = 'Alpha';
+    submitAskFolderForm();
+    var fid = askStore.folders[0].id;
+    commitAskRename('folder', fid, 'Beta');
+  `, env.sb);
+  await flushAsync();
+  // First POST completes returning stale "Alpha" — must be ignored because seq 2 is queued!
+  assert.equal(postResponses.length, 1, 'second POST waits behind first in serialized chain');
+  const fid = vm.runInContext(`askStore.folders[0].id`, env.sb);
+  postResponses[0].resolve({
+    ok: true, status: 200,
+    json: () => Promise.resolve({ version: 1, folders: [{ id: fid, name: 'Alpha', created_at: 1 }], conversations: [] })
+  });
+  await flushAsync();
+  assert.equal(vm.runInContext(`askStore.folders[0].name`, env.sb), 'Beta', 'stale first response did not overwrite newer rename');
+  assert.equal(postResponses.length, 2, 'second serialized POST dispatched after first finished');
+  postResponses[1].resolve({
+    ok: true, status: 200,
+    json: () => Promise.resolve({ version: 1, folders: [{ id: fid, name: 'Beta', created_at: 1 }], conversations: [] })
+  });
+  await flushAsync();
+  assert.equal(vm.runInContext(`askStore.folders[0].name`, env.sb), 'Beta');
+});
+

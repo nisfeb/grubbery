@@ -3999,7 +3999,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var askModelsLoading = false;
   var askUpstreamLoading = false;
   var askUpstreamLoadedAt = 0;
+  var askUpstreamFailedAt = 0;
   var askUpstreamError = '';
+  var askPersistSeq = 0;
+  var askPersistChain = Promise.resolve();
   var askModelCatalog = askUtil.normalizeArmillaryCatalog(null, null, null, helperStatus);
   var askBeaconSource = null;
   var askBalanceTimer = null;
@@ -4034,7 +4037,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function saveAskStoreLocal() {
     try {
       if (typeof localStorage !== 'undefined' && localStorage) {
-        localStorage.setItem(ASK_STORE_LS_KEY, JSON.stringify(askStore));
+        var safeStore = {
+          version: 1,
+          folders: Array.isArray(askStore.folders) ? askStore.folders : [],
+          conversations: (Array.isArray(askStore.conversations) ? askStore.conversations : []).map(function(c) {
+            return Object.assign({}, c, { turns: cleanTurnsForPersist(c.turns) });
+          })
+        };
+        localStorage.setItem(ASK_STORE_LS_KEY, JSON.stringify(safeStore));
       }
     } catch (e) {}
   }
@@ -4051,17 +4061,18 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   function persistAskStoreAction(payload) {
     saveAskStoreLocal();
-    return fetch('/apps/grubbery/helper/conversations', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    })
-      .then(function(r) { return r.ok ? r.json() : null; })
-      .then(function(serverStore) {
-        if (serverStore && typeof serverStore === 'object' && Array.isArray(serverStore.conversations)) {
-          // Preserve active in-flight streaming turns if user started another turn while save finished
-          var activeStreaming = helperBusy && askActiveConvId;
-          if (!activeStreaming) {
+    var seq = ++askPersistSeq;
+    var run = function() {
+      return fetch('/apps/grubbery/helper/conversations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      })
+        .then(function(r) { return r.ok ? r.json() : null; })
+        .then(function(serverStore) {
+          // Ignore stale responses if a newer mutation was queued or a stream is in flight
+          if (seq !== askPersistSeq || helperBusy) return;
+          if (serverStore && typeof serverStore === 'object' && Array.isArray(serverStore.conversations)) {
             askStore = askUtil.normalizeStore(serverStore);
             saveAskStoreLocal();
             if (askActiveConvId) {
@@ -4070,9 +4081,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             }
             renderAskSidebar();
           }
-        }
-      })
-      .catch(function() {});
+        })
+        .catch(function() {});
+    };
+    askPersistChain = askPersistChain.then(run, run);
+    return askPersistChain;
   }
 
   function findAskConversation(id) {
@@ -4187,7 +4200,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   function loadUpstreamModels(force) {
     if (askUpstreamLoading) return Promise.resolve();
-    if (!force && askUpstreamModels && (Date.now() - askUpstreamLoadedAt < 300000)) {
+    var now = Date.now();
+    if (!force && askUpstreamModels && (now - askUpstreamLoadedAt < 300000)) {
+      return Promise.resolve();
+    }
+    if (!force && askUpstreamFailedAt && (now - askUpstreamFailedAt < 60000)) {
       return Promise.resolve();
     }
     if (!helperStatus || !helperStatus.configured) return Promise.resolve();
@@ -4206,12 +4223,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         if (doc && (Array.isArray(doc) || Array.isArray(doc.data))) {
           askUpstreamModels = doc;
           askUpstreamLoadedAt = Date.now();
+          askUpstreamFailedAt = 0;
           askUpstreamError = '';
           rebuildModelCatalog();
         }
       })
       .catch(function(err) {
         askUpstreamLoading = false;
+        askUpstreamFailedAt = Date.now();
         askUpstreamError = (err && err.message) || 'Could not load additional models.';
         if (askModelPickerOpen) renderAskModelPicker();
       });
@@ -4306,7 +4325,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function startAskRename(kind, id) {
     askRenamingKind = kind;
     askRenamingId = id;
-    renderAskSidebar();
+    renderAskSidebar(true);
     var ed = document.getElementById('ask-inline-rename');
     if (ed && ed.focus) { ed.focus(); if (ed.select) ed.select(); }
   }
@@ -4314,27 +4333,27 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function cancelAskRename() {
     askRenamingKind = null;
     askRenamingId = null;
-    renderAskSidebar();
+    renderAskSidebar(true);
   }
 
   function commitAskRename(kind, id, rawVal) {
     var val = String(rawVal == null ? '' : rawVal).trim();
     askRenamingKind = null;
     askRenamingId = null;
-    if (!val) { renderAskSidebar(); return; }
+    if (!val) { renderAskSidebar(true); return; }
     var now = Date.now();
     if (kind === 'folder') {
       var cleanF = val.slice(0, 64);
       for (var i = 0; i < askStore.folders.length; i++) {
         if (askStore.folders[i].id === id) { askStore.folders[i].name = cleanF; break; }
       }
-      renderAskSidebar();
+      renderAskSidebar(true);
       persistAskStoreAction({ action: 'rename-folder', id: id, name: cleanF });
     } else if (kind === 'conv') {
       var cleanC = val.slice(0, 120);
       var conv = findAskConversation(id);
       if (conv) { conv.title = cleanC; conv.updated_at = now; }
-      renderAskSidebar();
+      renderAskSidebar(true);
       persistAskStoreAction({ action: 'rename-conversation', id: id, title: cleanC, updated_at: now });
     }
   }
@@ -4353,6 +4372,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     askStore.conversations = askStore.conversations.filter(function(c) { return c.id !== convId; });
     if (convId === askActiveConvId) {
       askActiveConvId = null;
+      askDraftFolderId = '';
       helperTurns = [];
       helperLastModel = '';
       askSelectedModel = '';
@@ -4371,6 +4391,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
 
   function selectAskConversation(convId) {
+    if (convId === askActiveConvId) {
+      if (askSidebarMobileOpen) toggleAskSidebar(false);
+      return;
+    }
     var conv = findAskConversation(convId);
     if (!conv) return;
     if (helperBusy) stopHelperStream();
@@ -4422,8 +4446,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         else cancelAskRename();
       };
       ed.addEventListener('keydown', function(ev) {
-        if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
-        else if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
+        if (ev.isComposing || ev.keyCode === 229) return;
+        if (ev.key === 'Enter') { ev.preventDefault(); if (ev.stopPropagation) ev.stopPropagation(); finish(true); }
+        else if (ev.key === 'Escape') { ev.preventDefault(); if (ev.stopPropagation) ev.stopPropagation(); finish(false); }
       });
       ed.addEventListener('blur', function() { finish(true); });
       row.appendChild(ed);
@@ -4498,7 +4523,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return row;
   }
 
-  function renderAskSidebar() {
+  function renderAskSidebar(force) {
+    if (!force && askRenamingId && document.getElementById('ask-inline-rename')) return;
     var list = document.getElementById('ask-conv-list');
     if (!list) return;
     list.innerHTML = '';
@@ -4537,8 +4563,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             else cancelAskRename();
           };
           fed.addEventListener('keydown', function(ev) {
-            if (ev.key === 'Enter') { ev.preventDefault(); fFinish(true); }
-            else if (ev.key === 'Escape') { ev.preventDefault(); fFinish(false); }
+            if (ev.isComposing || ev.keyCode === 229) return;
+            if (ev.key === 'Enter') { ev.preventDefault(); if (ev.stopPropagation) ev.stopPropagation(); fFinish(true); }
+            else if (ev.key === 'Escape') { ev.preventDefault(); if (ev.stopPropagation) ev.stopPropagation(); fFinish(false); }
           });
           fed.addEventListener('blur', function() { fFinish(true); });
           fRow.appendChild(fed);
@@ -4662,13 +4689,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function onAskModelSearch(val) {
     askModelQuery = String(val == null ? '' : val);
     askModelHighlightIdx = -1;
-    if (askModelQuery.trim() && askModelCatalog.canSearchUpstream && !askUpstreamModels && !askUpstreamLoading) {
+    if (askModelQuery.trim() && askModelCatalog.canSearchUpstream && !askUpstreamModels && !askUpstreamLoading && !askUpstreamError) {
       loadUpstreamModels(false);
     }
     renderAskModelPicker();
   }
 
-  function browseAllOpenRouterModels() {
+  function browseAllOpenRouterModels(ev) {
+    if (ev && ev.stopPropagation) ev.stopPropagation();
     askModelBrowseAll = true;
     if (askModelCatalog.canSearchUpstream && !askUpstreamModels && !askUpstreamLoading) {
       loadUpstreamModels(false);
@@ -4680,21 +4708,18 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var def = (askModelCatalog && askModelCatalog.defaultModel) || (helperStatus && helperStatus.model) || '';
     var chosen = String(modelId || '').trim();
     askSelectedModel = (!chosen || (def && chosen === def)) ? '' : chosen;
+    var caps = getActiveReasoningCaps();
+    if (!caps.supported) {
+      askSelectedEffort = '';
+    } else if (askSelectedEffort) {
+      var clamped = askUtil.resolveEffortForRequest(askSelectedEffort, caps);
+      askSelectedEffort = clamped ? clamped.uiId : '';
+    }
     var conv = findAskConversation(askActiveConvId);
     if (conv) {
       conv.model = askSelectedModel;
-      // Validate effort against new model capabilities
-      var caps = getActiveReasoningCaps();
-      if (!caps.supported || !askUtil.resolveEffortForRequest(askSelectedEffort, caps)) {
-        askSelectedEffort = '';
-        conv.reasoning_effort = '';
-      }
+      conv.reasoning_effort = askSelectedEffort;
       persistActiveConversation();
-    } else {
-      var caps2 = getActiveReasoningCaps();
-      if (!caps2.supported || !askUtil.resolveEffortForRequest(askSelectedEffort, caps2)) {
-        askSelectedEffort = '';
-      }
     }
     toggleAskModelPicker(false);
     updateHelperBalanceUI();
@@ -4703,6 +4728,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   function buildModelOptionEl(m, idx, activeId, mode) {
     var opt = document.createElement('button');
+    opt.id = 'ask-model-opt-' + idx;
     opt.type = 'button';
     opt.className = 'ask-model-opt' +
       (m.id === activeId ? ' is-selected' : '') +
@@ -4784,10 +4810,22 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
 
     if (statusEl) {
+      statusEl.innerHTML = '';
       if (askUpstreamLoading) {
         statusEl.textContent = 'Loading OpenRouter models from Armillary\u2026';
-      } else if (askUpstreamError && askModelCatalog.openrouterUpstream) {
-        statusEl.textContent = 'Armillary configured models loaded (' + askUpstreamError + ')';
+      } else if (askUpstreamError && askModelCatalog.canSearchUpstream) {
+        var errSpan = document.createElement('span');
+        errSpan.textContent = 'Armillary configured models loaded (' + askUpstreamError + ') ';
+        statusEl.appendChild(errSpan);
+        var retryUp = document.createElement('button');
+        retryUp.type = 'button';
+        retryUp.className = 'ask-link-btn';
+        retryUp.textContent = 'Retry';
+        retryUp.onclick = function(ev) {
+          if (ev && ev.stopPropagation) ev.stopPropagation();
+          loadUpstreamModels(true);
+        };
+        statusEl.appendChild(retryUp);
       } else if (askModelQuery.trim()) {
         var totalFound = res.primary.length + res.additionalTotal;
         statusEl.textContent = totalFound + (totalFound === 1 ? ' model' : ' models') + ' matching \u201c' + askModelQuery.trim() + '\u201d';
@@ -4801,6 +4839,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
 
     var idx = 0;
+    var hiEl = null;
     if (res.primary.length) {
       var pHdr = document.createElement('div');
       pHdr.className = 'ask-model-group-hdr';
@@ -4808,7 +4847,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       list.appendChild(pHdr);
       res.primary.forEach(function(m) {
         askModelFlatItems.push(m);
-        list.appendChild(buildModelOptionEl(m, idx++, activeId, mode));
+        var optEl = buildModelOptionEl(m, idx, activeId, mode);
+        if (idx === askModelHighlightIdx) hiEl = optEl;
+        idx++;
+        list.appendChild(optEl);
       });
     }
 
@@ -4819,7 +4861,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       list.appendChild(aHdr);
       res.additional.forEach(function(m) {
         askModelFlatItems.push(m);
-        list.appendChild(buildModelOptionEl(m, idx++, activeId, mode));
+        var optEl = buildModelOptionEl(m, idx, activeId, mode);
+        if (idx === askModelHighlightIdx) hiEl = optEl;
+        idx++;
+        list.appendChild(optEl);
       });
       if (res.additionalTotal > res.additional.length) {
         var moreNote = document.createElement('div');
@@ -4848,6 +4893,16 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         : 'Configure a vendor or provider in Armillary to list available models.';
       list.appendChild(empty);
     }
+
+    var mSearch = document.getElementById('ask-model-search');
+    if (mSearch) {
+      if (hiEl && hiEl.id) {
+        mSearch.setAttribute('aria-activedescendant', hiEl.id);
+        if (typeof hiEl.scrollIntoView === 'function') hiEl.scrollIntoView({ block: 'nearest' });
+      } else {
+        mSearch.removeAttribute('aria-activedescendant');
+      }
+    }
   }
 
   function selectAskEffort(effortId) {
@@ -4874,11 +4929,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       return;
     }
 
-    // Ensure selected effort is supported by the active model
+    // Compute effective display selection without mutating askSelectedEffort
+    // so transient catalog hydration never wipes a conversation's saved effort.
     var resolved = askSelectedEffort ? askUtil.resolveEffortForRequest(askSelectedEffort, caps) : null;
-    if (askSelectedEffort && !resolved) {
-      askSelectedEffort = '';
-    }
     var activeUiId = resolved ? resolved.uiId : '';
 
     bar.style.display = '';
@@ -5296,10 +5349,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             mSpan.textContent = t.model;
             foot.appendChild(mSpan);
           }
-          if (t.reasoning_effort) {
+          if (t.reasoning_effort && typeof t.reasoning_effort === 'string') {
             var eSpan = document.createElement('span');
-            var effLbl = t.reasoning_effort === 'ultra' ? 'Ultra (max)'
-              : (t.reasoning_effort === 'xhigh' ? 'Extra High' : (t.reasoning_effort.charAt(0).toUpperCase() + t.reasoning_effort.slice(1)));
+            var effRaw = t.reasoning_effort.trim();
+            var effLbl = effRaw === 'ultra' ? 'Ultra (max)'
+              : (effRaw === 'xhigh' ? 'Extra High' : (effRaw.charAt(0).toUpperCase() + effRaw.slice(1)));
             eSpan.textContent = 'Reasoning: ' + effLbl;
             foot.appendChild(eSpan);
           }
@@ -9747,7 +9801,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var mInp = document.getElementById('ask-model-search');
     if (mInp && mInp.addEventListener) {
       mInp.addEventListener('keydown', function(e) {
-        if (!askModelPickerOpen) return;
+        if (!askModelPickerOpen || e.isComposing || e.keyCode === 229) return;
         if (e.key === 'ArrowDown') {
           e.preventDefault();
           if (askModelFlatItems.length) {
@@ -9770,9 +9824,21 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           }
         } else if (e.key === 'Escape') {
           e.preventDefault();
+          if (e.stopPropagation) e.stopPropagation();
           toggleAskModelPicker(false);
           var mBtn = document.getElementById('ask-model-btn');
           if (mBtn && mBtn.focus) mBtn.focus();
+        }
+      });
+    }
+    var fldInp = document.getElementById('ask-folder-input');
+    if (fldInp && fldInp.addEventListener) {
+      fldInp.addEventListener('keydown', function(e) {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          if (e.stopPropagation) e.stopPropagation();
+          closeAskFolderForm();
         }
       });
     }
@@ -9781,7 +9847,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         if (!askModelPickerOpen) return;
         var pop = document.getElementById('ask-model-popover');
         var btn = document.getElementById('ask-model-btn');
+        var path = (e && typeof e.composedPath === 'function') ? e.composedPath() : null;
+        if (path && ((pop && path.indexOf(pop) >= 0) || (btn && path.indexOf(btn) >= 0))) return;
         var tgt = e && e.target;
+        if (tgt && tgt.isConnected === false) return;
         if (pop && pop.contains && pop.contains(tgt)) return;
         if (btn && btn.contains && btn.contains(tgt)) return;
         toggleAskModelPicker(false);
@@ -10042,6 +10111,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
       if (helperModalOpen()) {
         if (e.key === 'Escape') {
+          if (e.defaultPrevented) return;
           e.preventDefault();
           if (askModelPickerOpen) toggleAskModelPicker(false);
           else if (helperTopupOpen) toggleHelperTopup(false);

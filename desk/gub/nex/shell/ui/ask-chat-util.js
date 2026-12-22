@@ -305,9 +305,9 @@
 
     if (raw === 'ultra') {
       if (!caps.maxApiEffort) return null;
-      var hasUltraOpt = caps.options.some(function(o) { return o.id === 'ultra'; });
+      var maxOpt = caps.options[caps.options.length - 1];
       return {
-        uiId: hasUltraOpt ? 'ultra' : caps.options[caps.options.length - 1].id,
+        uiId: maxOpt.id,
         apiEffort: caps.maxApiEffort,
         maxApiEffort: caps.maxApiEffort
       };
@@ -322,6 +322,18 @@
           maxApiEffort: caps.maxApiEffort
         };
       }
+    }
+
+    // Clamp recognized levels above this model's maximum down to maxApiEffort
+    var reqRank = EFFORT_RANK[raw] || 0;
+    var maxRank = EFFORT_RANK[caps.maxApiEffort] || 0;
+    if (reqRank > 0 && maxRank > 0 && reqRank > maxRank) {
+      var topOpt = caps.options[caps.options.length - 1];
+      return {
+        uiId: topOpt.id,
+        apiEffort: caps.maxApiEffort,
+        maxApiEffort: caps.maxApiEffort
+      };
     }
     return null;
   }
@@ -669,7 +681,20 @@
       if (cfid && !folderSeen[cfid]) cfid = '';
       var u = (c.usage && typeof c.usage === 'object') ? c.usage : {};
       var turns = Array.isArray(c.turns) ? c.turns.filter(function(t) {
-        return t && typeof t === 'object' && (t.role === 'user' || t.role === 'assistant');
+        if (!t || typeof t !== 'object') return false;
+        if (t.role !== 'user' && t.role !== 'assistant') return false;
+        if (t.streaming && !t.content) return false;
+        return !!(t.content || t.error);
+      }).map(function(t) {
+        var copy = Object.assign({}, t);
+        delete copy.streaming;
+        delete copy.thinking;
+        copy.content = typeof copy.content === 'string' ? copy.content : '';
+        if (copy.reasoning_effort !== undefined) {
+          copy.reasoning_effort = cleanStr(copy.reasoning_effort);
+          if (!copy.reasoning_effort) delete copy.reasoning_effort;
+        }
+        return copy;
       }) : [];
       conversations.push({
         id: cid,

@@ -3519,15 +3519,19 @@
       width: min(290px, 84vw);
       box-shadow: 12px 0 32px rgba(0, 0, 0, 0.24);
       transform: translateX(-100%);
+      visibility: hidden;
+      pointer-events: none;
     }
     #ask-view.is-sidebar-collapsed .ask-sidebar {
       display: flex;
       transform: translateX(-100%);
+      visibility: hidden;
       pointer-events: none;
     }
     #ask-view.is-sidebar-mobile-open .ask-sidebar {
       display: flex;
       transform: translateX(0);
+      visibility: visible;
       pointer-events: auto;
     }
     #ask-view.is-sidebar-mobile-open .ask-sidebar-backdrop {

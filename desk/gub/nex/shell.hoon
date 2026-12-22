@@ -5289,7 +5289,8 @@
   ?.  ?=([~ %file *] vw)  (pure:m ~)
   ?:  (is-boom:tarball sang.u.vw)  (pure:m ~)
   (pure:m (mole |.(!<(json (need-vase:tarball sang.u.vw)))))
-::  +read-provider-kinds: map Armillary provider id -> kind (no secrets)
+::  +read-provider-kinds: map Armillary provider id -> kind (no secrets).
+::  Supports both array-of-objects and map-keyed providers.json layouts.
 ::
 ++  read-provider-kinds
   |=  base=path
@@ -5297,13 +5298,20 @@
   ^-  form:m
   ;<  pj=(unit json)  bind:m  (peek-json-soft base %'providers.json')
   ?~  pj  (pure:m *(map @t @t))
-  =/  rows=(list json)
-    ?:  ?=([%a *] u.pj)  p.u.pj
-    ?:  ?=([%o *] u.pj)  ~(val by p.u.pj)
-    ~
+  ?:  ?=([%o *] u.pj)
+    %-  pure:m
+    %-  malt
+    %+  murn  ~(tap by p.u.pj)
+    |=  [key=@t j=json]
+    ^-  (unit [@t @t])
+    =/  raw-id=@t  (gs:helper j 'id')
+    =/  id=@t  ?:(=('' raw-id) key raw-id)
+    =/  k=@t   (gs:helper j 'kind')
+    ?:(|(=('' id) =('' k)) ~ `[id k])
+  ?.  ?=([%a *] u.pj)  (pure:m *(map @t @t))
   %-  pure:m
   %-  malt
-  %+  murn  rows
+  %+  murn  p.u.pj
   |=  j=json
   ^-  (unit [@t @t])
   =/  id=@t  (gs:helper j 'id')
@@ -5369,23 +5377,27 @@
   ;<  b=[arm=armillary-state:helper inf=json lease=(unit json) cat=(unit json) pk=(map @t @t)]
     bind:m  read-armillary-bundle
   (pure:m arm.b)
+::  +model-provider-kind: look up a model's Armillary provider kind (if local)
+::
+++  model-provider-kind
+  |=  [req-model=@t cat=(unit json) pk=(map @t @t)]
+  ^-  @t
+  ?~  cat  ''
+  ?.  ?=([%a *] u.cat)  ''
+  =/  rows=(list json)  p.u.cat
+  |-  ^-  @t
+  ?~  rows  ''
+  ?:  =(req-model (gs:helper i.rows 'id'))
+    =/  prov=@t  (gs:helper i.rows 'provider')
+    ?:(=('' prov) '' (fall (~(get by pk) prov) ''))
+  $(rows t.rows)
 ::  +model-uses-openrouter-reasoning: choose OpenRouter's `reasoning.effort`
 ::  wire format when routing through OpenRouter, else OpenAI `reasoning_effort`.
 ::
 ++  model-uses-openrouter-reasoning
-  |=  [arm=armillary-state:helper req-model=@t cat=(unit json) pk=(map @t @t)]
+  |=  [arm=armillary-state:helper req-model=@t pkind=@t]
   ^-  ?
   ?:  |(=('lease' mode.arm) (is-openrouter-url:helper base-url.arm))  &
-  =/  prov=@t
-    ?~  cat  ''
-    ?.  ?=([%a *] u.cat)  ''
-    =/  rows=(list json)  p.u.cat
-    |-  ^-  @t
-    ?~  rows  ''
-    ?:  =(req-model (gs:helper i.rows 'id'))
-      (gs:helper i.rows 'provider')
-    $(rows t.rows)
-  =/  pkind=@t  ?:(=('' prov) '' (fall (~(get by pk) prov) ''))
   ?:  =('openrouter' pkind)  &
   ?:  !=('' pkind)  |
   ?=(^ (find "/" (trip req-model)))
@@ -6015,7 +6027,11 @@
   =/  bod=octs  [blen body.res]
   %-  send-simple:http-res:io
   :+  eyre-id
-    [200 ~[['content-type' 'application/json'] ['cache-control' 'private, max-age=300']]]
+    :-  200
+    :~  ['content-type' 'application/json']
+        ['cache-control' 'private, max-age=300']
+        ['x-content-type-options' 'nosniff']
+    ==
   `bod
 ::  +read-conv-store: read /ask-conversations.json with empty default
 ::
@@ -6040,7 +6056,7 @@
   |=  [rail=rail:tarball eyre-id=@ta req=inbound-request:eyre]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
-  =/  bad=(unit [@ud @t])  (validate-helper-post-cap req 262.144)
+  =/  bad=(unit [@ud @t])  (validate-helper-post-cap req 1.048.576)
   ?^  bad
     %^  send-helper-json  eyre-id  -.u.bad
     (pairs:enjs:format ~[['error' s++.u.bad]])
@@ -6050,7 +6066,10 @@
   ;<  cur=json  bind:m  (read-conv-store rail)
   =/  res=(each json @t)  (apply-conv-store-action:helper cur jon)
   ?:  ?=(%| -.res)
-    %^  send-helper-json  eyre-id  400
+    =/  code=@ud
+      ?:  |(=('conversation not found' p.res) =('folder not found' p.res))  404
+      400
+    %^  send-helper-json  eyre-id  code
     (pairs:enjs:format ~[['error' s+p.res]])
   ;<  ~  bind:m
     %+  over:io  (nex-road:io rail [%& / %'ask-conversations.json'])
@@ -6104,9 +6123,12 @@
     %^  send-helper-json  eyre-id  400
     (pairs:enjs:format ~[['error' s+p.mres]])
   =/  req-model=@t  p.mres
+  =/  pkind=@t  (model-provider-kind req-model cat.b pk.b)
+  =/  or-style=?  (model-uses-openrouter-reasoning arm req-model pkind)
+  =/  eff-cap=@t
+    (server-effort-ceiling:helper req-model or-style pkind (gs:helper jon 'reasoning_max_effort'))
   =/  eff=(unit @t)
-    (resolve-reasoning-effort:helper (gs:helper jon 'reasoning_effort') (gs:helper jon 'reasoning_max_effort'))
-  =/  or-style=?  (model-uses-openrouter-reasoning arm req-model cat.b pk.b)
+    (resolve-reasoning-effort:helper (gs:helper jon 'reasoning_effort') eff-cap or-style)
   =/  hist=(list chat-turn:helper)  (parse-history:helper jon)
   ;<  ctx=ship-context:helper  bind:m  (gather-ship-context rail arm)
   =/  sys=@t  (build-system-prompt-named:helper q.q.helper-prompt aname ctx)
@@ -6166,9 +6188,12 @@
     %^  send-helper-json  eyre-id  400
     (pairs:enjs:format ~[['error' s+p.mres]])
   =/  req-model=@t  p.mres
+  =/  pkind=@t  (model-provider-kind req-model cat.b pk.b)
+  =/  or-style=?  (model-uses-openrouter-reasoning arm req-model pkind)
+  =/  eff-cap=@t
+    (server-effort-ceiling:helper req-model or-style pkind (gs:helper jon 'reasoning_max_effort'))
   =/  eff=(unit @t)
-    (resolve-reasoning-effort:helper (gs:helper jon 'reasoning_effort') (gs:helper jon 'reasoning_max_effort'))
-  =/  or-style=?  (model-uses-openrouter-reasoning arm req-model cat.b pk.b)
+    (resolve-reasoning-effort:helper (gs:helper jon 'reasoning_effort') eff-cap or-style)
   =/  hist=(list chat-turn:helper)  (parse-history:helper jon)
   ;<  ctx=ship-context:helper  bind:m  (gather-ship-context rail arm)
   =/  sys=@t  (build-system-prompt-named:helper q.q.helper-prompt aname ctx)
