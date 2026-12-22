@@ -74,7 +74,7 @@
 ::  helper: Armillary-backed system helper (status check, system prompt,
 ::  OpenAI-compatible request/response codec)
 /<  helper         /lib/shell/helper.hoon
-/<  sfs            /lib/tool-bundle/sandbox-fs.hoon
+/<  sfs            /lib/shell/sandbox-fs.hoon
 /&  helper-prompt  shell/helper-prompt.md
 /&  tool-bundle    /lib/tool-bundle/
 /&  tools-icon     shell/ui/tools/icon.svg

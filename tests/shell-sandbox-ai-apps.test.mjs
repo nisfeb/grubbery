@@ -580,7 +580,12 @@ test('Backend MCP tools, sandbox endpoint, shell routes, and prompt contracts ar
 
   // shell.hoon wires ai-apps.js, AI Apps API (without raw HTML route), CSRF Sec-Fetch-Site, and bounded tool-calling loop
   assert.match(shellHoon, /\/<\s+ai-apps-js\s+shell\/ui\/ai-apps\.js/);
-  assert.match(shellHoon, /\/<\s+sfs\s+\/lib\/tool-bundle\/sandbox-fs\.hoon/);
+  assert.match(shellHoon, /\/<\s+sfs\s+\/lib\/shell\/sandbox-fs\.hoon/);
+  assert.equal(
+    fs.readFileSync(path.join(ROOT, 'desk/gub/lib/shell/sandbox-fs.hoon'), 'utf8'),
+    sandboxFsHoon,
+    'compiled lib/shell/sandbox-fs.hoon stays identical to tool-bundle/sandbox-fs.hoon'
+  );
   assert.match(shellHoon, /\?=\(\[%'ai-apps' %api %list ~\] suffix\)/);
   assert.match(shellHoon, /\?=\(\[%'ai-apps' %api %bundle ~\] suffix\)/);
   assert.match(shellHoon, /\?=\(\[%'ai-apps' %api %delete ~\] suffix\)/);

@@ -35,7 +35,7 @@
 /<  mcp-rpc    /lib/mcp-rpc.hoon
 /<  tools      /lib/tools.hoon
 /<  mcp-await  /lib/shell/mcp-await.hoon
-/<  sfs        /lib/tool-bundle/sandbox-fs.hoon
+/<  sfs        /lib/shell/sandbox-fs.hoon
 |%
 ::  +tools-bole: the /tools mount. The live tools/code subtree is read
 ::  from the shell's ball and the bundle merged onto it, bundle winning
@@ -474,7 +474,7 @@
     ?~  nexus.split  (pure:n ~)
     ::  Pin shell's own notifications tools nexus strictly (fail closed if missing)
     ?:  &(=('notifications' u.nexus.split) ?=(^ own))
-      =/  notif-path=path  (welp (snip own) /notifications/tools)
+      =/  notif-path=path  (welp (snip `path`own) /notifications/tools)
       ;<  ok=?  bind:n  (peek-exists:io [%& %| notif-path])
       ?:(ok (pure:n `notif-path) (pure:n ~))
     ;<  others=(list path)  bind:n  (find-tools-nexuses own)

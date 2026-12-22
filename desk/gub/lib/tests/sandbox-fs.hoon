@@ -7,7 +7,7 @@
 ::  and secret token leakage.
 ::
 /<  test  /lib/test.hoon
-/<  sfs   /lib/tool-bundle/sandbox-fs.hoon
+/<  sfs   /lib/shell/sandbox-fs.hoon
 %-  run-tests:test
 !>
 |%
