@@ -339,28 +339,61 @@
     (mule |.(!<(tool:tools vase.res)))
   ?.  ?=(%& -.got)  $(pairs t.pairs)
   $(pairs t.pairs, result (~(put by result) (derive-name:tools sub file) p.got))
-::  +find-tools-nexuses: the path of every tools nexus we can see but
-::  .own, read off one deep peek of the root. A subtree a weir hides is
-::  left out, and so is any tools nexus inside another.
+::  +peek-shallow-soft: shallow peek of one directory (no recursion, veto -> ~)
+::
+++  peek-shallow-soft
+  |=  =road:tarball
+  =/  m  (fiber:fiber:nexus ,(unit view:nexus))
+  ^-  form:m
+  ;<  w=wire  bind:m  (nonce:io /peek-sh)
+  ;<  ~  bind:m  (send-dart:io %node w road %peek ~ ~ %.n)
+  |=  =input:fiber:nexus
+  :+  ~  q.state.input
+  ?+  in.input  [%skip ~]
+      ~  [%wait ~]
+      [~ %veto *]  [%done ~]
+      [~ %peek * *]
+    ?.(=(w wire.u.in.input) [%skip ~] [%done `view.u.in.input])
+  ==
+::  +skip-scan-dir: large data/code directories that never hold child tools nexuses
+::
+++  skip-scan-dir
+  |=  seg=@ta
+  ^-  ?
+  ?|  =('code' seg)      =('runs' seg)     =('repos' seg)
+      =('data' seg)      =('cache' seg)    =('desks' seg)
+      =('ui' seg)        =('tiles' seg)    =('sync' seg)
+      =('permit' seg)    =('ai-apps' seg)  =('requests' seg)
+      =('blobs' seg)     =('files' seg)    =('mail' seg)
+      =('messages' seg)  =('events' seg)   =('pages' seg)
+      =('memories' seg)
+  ==
+::  +find-tools-nexuses: the path of every tools nexus we can see under /apps
+::  (excluding .own), found via shallow peeks (depth <= 3) so large ships
+::  never deep-peek the entire ball.
 ::
 ++  find-tools-nexuses
   |=  own=path
   =/  m  (fiber:fiber:nexus ,(list path))
   ^-  form:m
-  ;<  got=(unit view:nexus)  bind:m  (peek-soft:io [%& %| /] ~)
-  ?.  ?=([~ %ball *] got)  (pure:m ~)
-  %-  pure:m
-  %+  skip  (tools-folds / ball.u.got)
-  |=(at=path =(at own))
-::  +tools-folds: the paths of the tools nexuses in .bal, which sits at .at
-::
-++  tools-folds
-  |=  [at=path bal=ball:tarball]
-  ^-  (list path)
-  ?:  ?&(?=(^ fil.bal) =(`[/ %tools] neck.u.fil.bal))  ~[at]
-  %-  zing
-  %+  turn  ~(tap by dir.bal)
-  |=([nam=@ta kid=ball:tarball] (tools-folds (snoc at nam) kid))
+  =/  queue=(list [at=path depth=@ud])  ~[[/apps 0]]
+  =|  found=(list path)
+  |-  ^-  form:m
+  ?~  queue  (pure:m (flop found))
+  =/  [at=path depth=@ud]  i.queue
+  ;<  got=(unit view:nexus)  bind:m  (peek-shallow-soft [%& %| at])
+  ?.  ?=([~ %ball *] got)  $(queue t.queue)
+  =/  bal=ball:tarball  ball.u.got
+  ?:  ?&(?=(^ fil.bal) =(`[/ %tools] neck.u.fil.bal))
+    ?:  =(at own)  $(queue t.queue)
+    $(queue t.queue, found [at found])
+  ?:  (gte depth 3)  $(queue t.queue)
+  =/  kids=(list @ta)
+    %+  skip  (sort ~(tap in ~(key by dir.bal)) aor)
+    skip-scan-dir
+  =/  next=(list [path @ud])
+    (turn kids |=(k=@ta [(snoc at k) +(depth)]))
+  $(queue (weld next t.queue))
 ::  +gather-all-tools: what /grubbery/tools/all and Grubbery AI list.
 ::  Our own tools by their names, and every other visible [/ %tools]
 ::  nexus's as <nexus>/<name> (each runs under its own nexus's weir).
@@ -747,12 +780,36 @@
     ?.  ?=([~ %s %'tools/list'] method)
       (pure:(fiber:fiber:nexus ,(map @t tool:tools)) ~)
     ?:  sandbox
-      ;<  own-tools=(map @t tool:tools)  bind:(fiber:fiber:nexus ,(map @t tool:tools))
-        (get-dynamic-tools rail)
-      %-  pure:(fiber:fiber:nexus ,(map @t tool:tools))
-      %-  ~(gas by *(map @t tool:tools))
-      %+  skim  ~(tap by own-tools)
-      |=([nm=@t *] (is-sandbox-tool:sfs nm))
+      =/  sot=json  sandbox-openai-tools:sfs
+      =/  items=(list json)  ?:(?=([%a *] sot) p.sot ~)
+      =/  smap=(map @t tool:tools)
+        %-  ~(gas by *(map @t tool:tools))
+        %+  murn  items
+        |=  item=json
+        ^-  (unit [@t tool:tools])
+        ?.  ?=([%o *] item)  ~
+        =/  fn=(unit json)  (~(get by p.item) 'function')
+        ?.  ?=([~ %o *] fn)  ~
+        =/  nm=@t  (get-str 'name' u.fn)
+        ?.  (is-sandbox-tool:sfs nm)  ~
+        =/  params-obj=(unit json)  (~(get by p.u.fn) 'parameters')
+        =/  props=(unit json)
+          ?.  ?=([~ %o *] params-obj)  ~
+          (~(get by p.u.params-obj) 'properties')
+        =/  reqd=(unit json)
+          ?.  ?=([~ %o *] params-obj)  ~
+          (~(get by p.u.params-obj) 'required')
+        =/  desc=@t  (get-str 'description' u.fn)
+        =/  t=tool:tools
+          |%
+          ++  name         nm
+          ++  description  desc
+          ++  parameters   (parse-params props)
+          ++  required     (parse-reqd reqd)
+          ++  handler      *tool-handler:tools
+          --
+        `[nm t]
+      (pure:(fiber:fiber:nexus ,(map @t tool:tools)) smap)
     ?:  all  (gather-all-tools rail own)
     (get-dynamic-tools rail)
   ;<  response=(unit json)  bind:m
