@@ -80,7 +80,11 @@
       [~ %veto %node * * *]
     ?.(=(w wire.dart.u.in) [%skip ~] [%done ~])
       [~ %code * *]
-    ?.(=(w wire.u.in) [%skip ~] [%done ?:(?=(%vase -.built.u.in) `vase.built.u.in ~)])
+    ?.  =(w wire.u.in)  [%skip ~]
+    ?.  ?=(%| -.res.u.in)  [%done ~]
+    ?:  ?=(%vase -.p.res.u.in)
+      [%done `vase.p.res.u.in]
+    [%done ~]
   ==
 ::  +read-calendar-json: read calendar.calendar and grow to JSON via its own mark
 ::

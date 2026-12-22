@@ -89,9 +89,9 @@
     ?:  (gth add-bytes max-bundle-bytes:sfs)
       (pure:m [%| 'Sandbox quota exceeded: app bundle exceeds 1 MB limit.'])
     (pure:m [%& ~])
-  =/  sub=(unit ball:tarball)  (~(get by dir.ball.u.root-v) slug)
-  ?~  sub  (pure:m [%& ~])
-  =/  st=[files=@ud bytes=@ud max-rel-depth=@ud]  (ball-stats u.sub)
+  =/  app-ball=(unit ball:tarball)  (~(get by dir.ball.u.root-v) slug)
+  ?~  app-ball  (pure:m [%& ~])
+  =/  st=[files=@ud bytes=@ud max-rel-depth=@ud]  (ball-stats u.app-ball)
   ?:  (gth (add files.st add-files) max-bundle-files:sfs)
     (pure:m [%| 'Sandbox quota exceeded: maximum files per app (64) reached.'])
   =/  base-bytes=@ud

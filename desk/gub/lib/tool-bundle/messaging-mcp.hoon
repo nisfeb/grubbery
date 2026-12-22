@@ -42,7 +42,7 @@
   =/  tp=tape  (trip t)
   ?~  tp  t
   ?.  &(=('"' i.tp) ?=(^ t.tp) =('"' (rear tp)))  t
-  (crip (snip t.tp))
+  (crip (snip `tape`t.tp))
 ::
 ++  num-cord
   |=  j=json
