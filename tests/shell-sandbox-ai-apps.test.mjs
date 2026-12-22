@@ -622,7 +622,8 @@ test('Backend MCP tools, sandbox endpoint, shell routes, and prompt contracts ar
   assert.match(srcdocSample, /Nested frames disabled in sandbox/);
   assert.match(srcdocSample, /MutationObserver/);
   assert.match(srcdocSample, /attachShadow/);
-  assert.match(srcdocSample, /clonable:false/);
+  assert.match(srcdocSample, /safeInit\.clonable=false/);
+  assert.match(srcdocSample, /_mkObj\(null\)/);
   assert.match(srcdocSample, /bind\.bind\(Function\.prototype\.call\)/);
   assert.match(srcdocSample, /addedNodes/);
   assert.match(srcdocSample, /"writeln"/);
