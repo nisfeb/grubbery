@@ -389,9 +389,60 @@
       =('messages' seg)  =('events' seg)   =('pages' seg)
       =('memories' seg)
   ==
+::  +find-desk-tools-nexuses: shallow-walk desk-installed app nexuses at
+::  /apps/shell/desks/<desk>/desk/data/<nexus> (plus /desk/tools) so
+::  desk-installed apps' [/ %tools] nexuses are discovered without ever
+::  deep-peeking large data directories.
+::
+++  find-desk-tools-nexuses
+  |=  own=path
+  =/  m  (fiber:fiber:nexus ,(list path))
+  ^-  form:m
+  ;<  dv=(unit view:nexus)  bind:m  (peek-shallow-soft [%& %| /apps/shell/desks])
+  ?.  ?=([~ %ball *] dv)  (pure:m ~)
+  =/  desks=(list @ta)  (sort ~(tap in ~(key by dir.ball.u.dv)) aor)
+  =|  found=(list path)
+  |-  ^-  form:m
+  ?~  desks  (pure:m (flop found))
+  =/  d=@ta  i.desks
+  ::  Check direct /desk/tools if a desk exposes tools at root
+  =/  dtools=path  /apps/shell/desks/[d]/desk/tools
+  ;<  dtv=(unit view:nexus)  bind:m  (peek-shallow-soft [%& %| dtools])
+  =?  found
+      ?&  ?=([~ %ball *] dtv)
+          ?=(^ fil.ball.u.dtv)
+          =(`[/ %tools] neck.u.fil.ball.u.dtv)
+          !=(dtools own)
+      ==
+    [dtools found]
+  ::  Shallow-list /apps/shell/desks/<desk>/desk/data/<nexus>
+  ;<  sv=(unit view:nexus)  bind:m
+    (peek-shallow-soft [%& %| /apps/shell/desks/[d]/desk/data])
+  ?.  ?=([~ %ball *] sv)  $(desks t.desks)
+  =/  subs=(list @ta)  (sort ~(tap in ~(key by dir.ball.u.sv)) aor)
+  |-  ^-  form:m
+  ?~  subs  ^$(desks t.desks)
+  =/  root=path  /apps/shell/desks/[d]/desk/data/[i.subs]
+  ;<  rv=(unit view:nexus)  bind:m  (peek-shallow-soft [%& %| root])
+  ?:  ?&  ?=([~ %ball *] rv)
+          ?=(^ fil.ball.u.rv)
+          =(`[/ %tools] neck.u.fil.ball.u.rv)
+          !=(root own)
+      ==
+    $(subs t.subs, found [root found])
+  =/  tpath=path  (snoc root %tools)
+  ;<  tv=(unit view:nexus)  bind:m  (peek-shallow-soft [%& %| tpath])
+  =?  found
+      ?&  ?=([~ %ball *] tv)
+          ?=(^ fil.ball.u.tv)
+          =(`[/ %tools] neck.u.fil.ball.u.tv)
+          !=(tpath own)
+      ==
+    [tpath found]
+  $(subs t.subs)
 ::  +find-tools-nexuses: the path of every tools nexus we can see under /apps
-::  (excluding .own), found via shallow peeks (depth <= 3) so large ships
-::  never deep-peek the entire ball.
+::  (excluding .own), combining a depth-3 shallow walk of /apps with a
+::  shallow walk of desk-installed apps under /apps/shell/desks/*/desk/data/*.
 ::
 ++  find-tools-nexuses
   |=  own=path
@@ -400,7 +451,13 @@
   =/  queue=(list [at=path depth=@ud])  ~[[/apps 0]]
   =|  found=(list path)
   |-  ^-  form:m
-  ?~  queue  (pure:m (flop found))
+  ?~  queue
+    ;<  desk-found=(list path)  bind:m  (find-desk-tools-nexuses own)
+    =/  seen=(set path)  (silt found)
+    =/  merged=(list path)
+      %+  weld  (flop found)
+      (skip desk-found |=(p=path (~(has in seen) p)))
+    (pure:m merged)
   =/  [at=path depth=@ud]  i.queue
   ;<  got=(unit view:nexus)  bind:m  (peek-shallow-soft [%& %| at])
   ?.  ?=([~ %ball *] got)  $(queue t.queue)

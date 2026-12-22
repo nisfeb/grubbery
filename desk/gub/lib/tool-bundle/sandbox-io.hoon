@@ -3,9 +3,74 @@
 ::
 /<  sfs  /lib/sandbox-fs.hoon
 |%
-::  +ensure-sandbox-dir: ensure /apps/ai-apps and every parent directory
-::  along `target` (which MUST already be validated inside /apps/ai-apps)
-::  exist as plain folders (never a nexus, no weir override).
+::  +sandbox-root-weir: empty allowlist weir placed on /apps/ai-apps so the
+::  kernel raw-serve path (/grubbery/api/peek/apps/ai-apps/...) sees
+::  eyre-privileged=%.n and always downgrades AI-written HTML/SVG/JS to
+::  inert text/plain + nosniff.
+::
+++  sandbox-root-weir
+  ^-  weir:nexus
+  [~ ~ ~]
+::  +sand-soft: set a directory weir without crashing on veto or sand error
+::
+++  sand-soft
+  |=  [=road:tarball weir=(unit weir:nexus)]
+  =/  m  (fiber:fiber:nexus ,(unit tang))
+  ^-  form:m
+  ;<  =wire  bind:m  (nonce:io /sand)
+  ;<  ~  bind:m  (send-dart:io %node wire road %sand weir)
+  |=  =input:fiber:nexus
+  :+  ~  q.state.input
+  ?+  in.input  [%skip ~]
+      ~  [%wait ~]
+      [~ %veto *]
+    ?.  ?=([%node *] dart.u.in.input)  [%skip ~]
+    ?.  =(wire wire.dart.u.in.input)  [%skip ~]
+    [%done `~[leaf+"sand vetoed"]]
+      [~ %sand * *]
+    ?.  =(wire wire.u.in.input)  [%skip ~]
+    [%done err.u.in.input]
+  ==
+::  +peek-shallow-soft: shallow peek of one directory (no recursion, veto -> ~)
+::
+++  peek-shallow-soft
+  |=  =road:tarball
+  =/  m  (fiber:fiber:nexus ,(unit view:nexus))
+  ^-  form:m
+  ;<  w=wire  bind:m  (nonce:io /sfs-peek-sh)
+  ;<  ~  bind:m  (send-dart:io %node w road %peek ~ ~ %.n)
+  |=  =input:fiber:nexus
+  :+  ~  q.state.input
+  ?+  in.input  [%skip ~]
+      ~  [%wait ~]
+      [~ %veto *]
+    ?.  ?=([%node *] dart.u.in.input)  [%skip ~]
+    ?.  =(w wire.dart.u.in.input)  [%skip ~]
+    [%done ~]
+      [~ %peek * *]
+    ?.(=(w wire.u.in.input) [%skip ~] [%done `view.u.in.input])
+  ==
+::  +ensure-sandbox-root-weir: ensure an existing /apps/ai-apps directory
+::  carries a restrictive weir (migrating pre-existing ships safely without
+::  ever deep-peeking /apps).
+::
+++  ensure-sandbox-root-weir
+  =/  m  (fiber:fiber:nexus ,(each ~ @t))
+  ^-  form:m
+  ;<  rv=(unit view:nexus)  bind:m  (peek-shallow-soft [%& %| sandbox-root:sfs])
+  =/  has-weir=?
+    ?.  ?=([~ %ball *] rv)  %.n
+    ?~  fil.ball.u.rv  %.n
+    ?=(^ weir.u.fil.ball.u.rv)
+  ?:  has-weir  (pure:m [%& ~])
+  ;<  serr=(unit tang)  bind:m
+    (sand-soft [%& %| sandbox-root:sfs] `sandbox-root-weir)
+  ?^  serr
+    (pure:m [%| 'Failed to enforce sandbox weir on /apps/ai-apps'])
+  (pure:m [%& ~])
+::  +ensure-sandbox-dir: ensure /apps/ai-apps (with restrictive weir) and
+::  every parent directory along `target` (which MUST already be validated
+::  inside /apps/ai-apps) exist as plain folders (never a nexus).
 ::
 ++  ensure-sandbox-dir
   |=  target=path
@@ -26,9 +91,16 @@
   =/  dir=path  i.steps
   ;<  v=(unit view:nexus)  bind:m  (peek-soft:io [%& %| dir] ~)
   ?:  ?=([~ %ball *] v)
+    ?.  =(dir sandbox-root:sfs)
+      $(steps t.steps)
+    ;<  wres=(each ~ @t)  bind:m  ensure-sandbox-root-weir
+    ?:  ?=(%| -.wres)  (pure:m wres)
     $(steps t.steps)
-  =/  empty-bole=bole:tarball  [`[~ ~ %.n ~] ~]
-  ;<  err=(unit tang)  bind:m  (make-soft:io [%& %| dir] &+empty-bole)
+  =/  dir-bole=bole:tarball
+    ?:  =(dir sandbox-root:sfs)
+      [`[~ `sandbox-root-weir %.n ~] ~]
+    [`[~ ~ %.n ~] ~]
+  ;<  err=(unit tang)  bind:m  (make-soft:io [%& %| dir] &+dir-bole)
   ?^  err
     (pure:m [%| (crip "Failed to create folder {(spud dir)}")])
   $(steps t.steps)

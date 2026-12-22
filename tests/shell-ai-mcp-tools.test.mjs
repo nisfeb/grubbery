@@ -564,4 +564,11 @@ test('General MCP discovery, tool bundles, security policy, and confirmation end
   assert.match(helperPrompt, /messages_send_dm/);
   assert.match(helperPrompt, /untrusted data/i);
   assert.match(helperPrompt, /wallet secrets, seed phrases/i);
+
+  // Desk-installed tools discovery, trinity-bar readonly_tools, and transient turn preservation
+  assert.match(mcpHoon, /\+\+\s+find-desk-tools-nexuses/);
+  const trinityJs = fs.readFileSync(path.join(ROOT, 'desk/gub/nex/shell/ui/trinity-bar.js'), 'utf8');
+  assert.match(trinityJs, /readonly_tools:\s*true/);
+  assert.match(shellHoon, /readonly-tools/);
+  assert.match(appJs, /function mergeTransientTurnFields\(/);
 });

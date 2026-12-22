@@ -1838,6 +1838,27 @@
     %app
   ::  Fail-closed default: all writes, edits, and third-party app tools require confirmation
   %write
+::  +is-private-read-tool: returns %.y when a tool reads private or
+::  untrusted user/peer content (DMs, groups, inbox, Lattice notes/memories,
+::  calendar, or external app tools). Used to taint-gate subsequent sandbox
+::  app writes in the same turn behind a %write confirmation so prompt
+::  injection in incoming messages cannot silently write an exfiltration app.
+::
+++  is-private-read-tool
+  |=  [tool=@t args=(map @t json)]
+  ^-  ?
+  =/  eff=[target=@t target-args=(map @t json)]  (effective-tool-target tool args)
+  =/  k=@t  (normalize-tool-key target.eff)
+  ::  Pure metadata/discovery/sandbox tools do not read private peer content
+  ?:  ?|  =('mcp_list_tools' k)
+          =('apps_list' k)
+          =('apps_permissions' k)
+          =('armillary_status' k)
+          =('armillary_balance' k)
+          (has-prefix (trip k) "sandbox_")
+      ==
+    |
+  &
 ::  +summarize-field: clean field for confirmation card and explicitly mark
 ::  truncation (+N more chars) so hidden payload tail is never silent.
 ::

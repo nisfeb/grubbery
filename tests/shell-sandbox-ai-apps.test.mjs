@@ -602,6 +602,24 @@ test('Backend MCP tools, sandbox endpoint, shell routes, and prompt contracts ar
   assert.match(helperPrompt, /\/apps\/ai-apps\//);
   assert.match(helperPrompt, /sandbox_write/);
 
+  // Security hardening from whole-PR review:
+  // 1) Icon route blocks /apps/ai-apps and sandboxes SVG / requires image/*
+  assert.match(shellHoon, /\?=\(\[%apps %'ai-apps' \*\] root\)/);
+  assert.match(shellHoon, /\['content-security-policy' 'sandbox'\]/);
+  // 2) /apps/ai-apps carries an empty-allowlist weir so kernel raw-serve downgrades HTML to text/plain
+  const sandboxIoHoon = fs.readFileSync(path.join(ROOT, 'desk/gub/lib/tool-bundle/sandbox-io.hoon'), 'utf8');
+  assert.match(sandboxIoHoon, /\+\+\s+sandbox-root-weir/);
+  assert.match(sandboxIoHoon, /\+\+\s+ensure-sandbox-root-weir/);
+  assert.match(shellHoon, /\+\+\s+ensure-ai-apps-weir/);
+  // 3) Shell HTML enforces frame-src 'none', bridge disables WebRTC, private-read taint gate wired
+  assert.match(shellHoon, /frame-src \\'none\\'/);
+  assert.match(shellHoon, /is-private-read-tool:helper/);
+  const srcdocSample = aiApps.buildSandboxedSrcdoc({
+    slug: 'csp-check',
+    files: [{ path: 'index.html', content: '<h1>hi</h1>' }],
+  });
+  assert.match(srcdocSample, /RTCPeerConnection/);
+
   // Syntax check ai-apps.js
   new Function(fs.readFileSync(aiAppsJsPath, 'utf8'));
 });

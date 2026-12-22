@@ -3010,7 +3010,7 @@
         this._aiReader = null;
         this._renderAiModal();
 
-        var payload = JSON.stringify({ prompt: question, history: prior });
+        var payload = JSON.stringify({ prompt: question, history: prior, readonly_tools: true });
         var focusInput = () => {
           if (this._openPanel === 'ai') {
             var inpAfter = this.$('gtb-ai-input');

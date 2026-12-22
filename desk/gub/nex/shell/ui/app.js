@@ -4876,6 +4876,22 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return null;
   }
 
+  function mergeTransientTurnFields(prevTurns, nextTurns) {
+    if (!Array.isArray(prevTurns) || !Array.isArray(nextTurns)) return;
+    var len = Math.min(prevTurns.length, nextTurns.length);
+    for (var i = 0; i < len; i++) {
+      var prev = prevTurns[i];
+      var next = nextTurns[i];
+      if (!prev || !next || prev.role !== next.role || String(prev.content || '') !== String(next.content || '')) {
+        continue;
+      }
+      if (Array.isArray(prev.confirmations) && prev.confirmations.length) next.confirmations = prev.confirmations;
+      if (Array.isArray(prev.toolEvents) && prev.toolEvents.length) next.toolEvents = prev.toolEvents;
+      if (Array.isArray(prev.updatedApps) && prev.updatedApps.length) next.updatedApps = prev.updatedApps;
+      if (prev.thinking) next.thinking = prev.thinking;
+    }
+  }
+
   function persistAskStoreAction(payload) {
     saveAskStoreLocal();
     var seq = ++askPersistSeq;
@@ -4890,6 +4906,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           // Ignore stale responses if a newer mutation was queued or a stream is in flight
           if (seq !== askPersistSeq || helperBusy) return;
           if (serverStore && typeof serverStore === 'object' && Array.isArray(serverStore.conversations)) {
+            var prevActiveTurns = helperTurns;
             var localActive = askActiveConvId ? findAskConversation(askActiveConvId) : null;
             var norm = askUtil.normalizeStore(serverStore);
             // Carry over a local active conversation if the server has not received it yet
@@ -4902,7 +4919,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             saveAskStoreLocal();
             if (askActiveConvId) {
               var found = findAskConversation(askActiveConvId);
-              if (found) helperTurns = found.turns;
+              if (found) {
+                mergeTransientTurnFields(prevActiveTurns, found.turns);
+                helperTurns = found.turns;
+              }
             }
             renderAskSidebar();
           }
@@ -4939,12 +4959,20 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           if (!data || typeof data !== 'object' || !Array.isArray(data.conversations)) return;
           var norm = askUtil.normalizeStore(data);
           // Keep any active unsaved/streaming local conversation in memory
+          var prevActiveTurns = helperTurns;
           if (askActiveConvId) {
             var localActive = findAskConversation(askActiveConvId);
             var hasRemote = norm.conversations.some(function(c) { return c.id === askActiveConvId; });
             if (localActive && !hasRemote) norm.conversations.unshift(localActive);
           }
           askStore = norm;
+          if (askActiveConvId) {
+            var activeRemote = findAskConversation(askActiveConvId);
+            if (activeRemote) {
+              mergeTransientTurnFields(prevActiveTurns, activeRemote.turns);
+              helperTurns = activeRemote.turns;
+            }
+          }
           saveAskStoreLocal();
           renderAskSidebar();
         })
@@ -6797,6 +6825,15 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     function refreshArtifactOnce(slug) {
       var valid = String(slug || '').trim().toLowerCase();
       if (!valid || (aiAppsApi && !aiAppsApi.isValidAppSlug(valid))) return;
+      // Never auto-open an AI-written app if the turn also called a non-sandbox
+      // (private/external) MCP tool and the studio was not already open.
+      var usedExternalTool = Array.isArray(assistantTurn.toolEvents) && assistantTurn.toolEvents.some(function(ev) {
+        return ev && ev.tool && !ev.sandbox;
+      });
+      if (!artifactState.open && usedExternalTool) {
+        loadAiAppsList(artifactState.activeSlug || valid);
+        return;
+      }
       // Don't yank the user away if they manually switched to a different app mid-turn
       var userSwitched = !!(artifactState.open && artifactState.activeSlug && artifactState.activeSlug !== turnInitialSlug && artifactState.activeSlug !== valid);
       loadAiAppsList(userSwitched ? artifactState.activeSlug : valid).then(function() {

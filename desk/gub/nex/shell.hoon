@@ -1159,6 +1159,10 @@
               ~[%apps %shell %desks i.segs %desk %data i.t.segs]
             ?:  ?=([@ ~] segs)  ~[%apps i.segs]
             [%apps segs]
+          ::  Never serve icons out of the untrusted AI app sandbox
+          ?:  ?=([%apps %'ai-apps' *] root)
+            ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[404 ~] `(as-octs:mimes:html 'Not found')])
+            (pure:m ~)
           ;<  kid-root=view:nexus  bind:m
             (peek-shallow:io [%& %| root] ~)
           =/  icon-file=(unit [name=@ta sang=sang:tarball])
@@ -1175,7 +1179,20 @@
             ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[404 ~] `(as-octs:mimes:html 'Not found')])
             (pure:m ~)
           =/  =mime  !<(mime (need-vase:tarball sang.u.icon-file))
-          ;<  ~  bind:m  (send-simple:http-res:io eyre-id (mime-response:http-utils mime))
+          ::  Only serve image/* types; sandbox SVG and add nosniff
+          ?.  ?=([%image @ *] p.mime)
+            ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[404 ~] `(as-octs:mimes:html 'Not found')])
+            (pure:m ~)
+          =/  hdrs=(list [@t @t])
+            ?:  ?=([%image %'svg+xml' *] p.mime)
+              :~  ['content-type' 'image/svg+xml']
+                  ['x-content-type-options' 'nosniff']
+                  ['content-security-policy' 'sandbox']
+              ==
+            :~  ['content-type' (rap 3 'image/' i.t.p.mime ~)]
+                ['x-content-type-options' 'nosniff']
+            ==
+          ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[200 hdrs] `q.mime])
           (pure:m ~)
         ::  static assets: the shell's javascript and stylesheet. push.js and
         ::  trinity-bar.{js,css} are served from here and referenced
@@ -1386,7 +1403,17 @@
         ?:  ?=([%peers *] suffix)
           (serve-explorer-page eyre-id peers-mount)
         ::  default → serve the home page (static file, /<-imported home-html)
-        ;<  ~  bind:m  (send-simple:http-res:io eyre-id (mime-response:http-utils home-html))
+        ::  Set frame-src 'none' so sandboxed srcdoc iframes render cleanly
+        ::  while child-frame navigations to external URLs are blocked before
+        ::  any network request leaves.
+        =/  home-resp=simple-payload:http  (mime-response:http-utils home-html)
+        =/  home-hdrs=(list [@t @t])
+          %+  weld  headers.response-header.home-resp
+          :~  ['content-security-policy' 'frame-src \'none\'']
+              ['x-content-type-options' 'nosniff']
+          ==
+        ;<  ~  bind:m
+          (send-simple:http-res:io eyre-id [[status-code.response-header.home-resp home-hdrs] data.home-resp])
         (pure:m ~)
       ==
     --
@@ -6425,6 +6452,12 @@
     (helper-exec-apps-install rail target-args.eff)
   ?:  =('apps_uninstall' k)
     (helper-exec-apps-uninstall rail target-args.eff)
+  ?:  (is-sandbox-tool:sfs target.eff)
+    =/  tid=@ta  (crip "{(trip eyre-id)}-s{(a-co:co step-id)}")
+    ;<  sres=(each [text=@t slug=(unit @ta)] @t)  bind:m
+      (run-sandbox-tool:mcp rail tid target.eff target-args.eff)
+    ?:  ?=(%| -.sres)  (pure:m [%| p.sres])
+    (pure:m [%& text.p.sres])
   =/  mcp-name=@t
     ?:  =('inbox_read' k)  'notifications/inbox_read'
     target.eff
@@ -6462,6 +6495,7 @@
           hist=(list chat-turn:helper)
           prompt=@t
           emit-sse=?
+          readonly-tools=?
       ==
   =/  m
     %-  fiber:fiber:nexus
@@ -6475,16 +6509,28 @@
   =/  max-rounds=@ud     12
   =/  max-calls=@ud      24
   =/  max-msg-bytes=@ud  120.000
+  =/  builtin-specs=(list tool-spec:helper)
+    ?.  readonly-tools  builtin-ai-tools:helper
+    %+  skim  builtin-ai-tools:helper
+    |=(t=tool-spec:helper =(%none (tool-confirm-category:helper name.t ~)))
   =/  sot=json  sandbox-openai-tools:sfs
-  =/  sandbox-list=(list json)
+  =/  raw-sandbox=(list json)
     ?:(?=([%a *] sot) p.sot ~)
+  =/  sandbox-list=(list json)
+    ?.  readonly-tools  raw-sandbox
+    %+  skim  raw-sandbox
+    |=  item=json
+    ?.  ?=([%o *] item)  |
+    =/  fn=json  (gj:helper item 'function')
+    !(is-mutating-tool:sfs (gs:helper fn 'name'))
   =/  all-tools=json
-    [%a (weld (turn builtin-ai-tools:helper openai-tool-json:helper) sandbox-list)]
+    [%a (weld (turn builtin-specs openai-tool-json:helper) sandbox-list)]
   =/  msgs=(list json)  (build-initial-messages:helper sys hist prompt)
   =/  round=@ud         0
   =/  calls-used=@ud    0
   =/  step-seq=@ud      0
   =/  final-only=?      |
+  =/  read-private=?    |
   =/  used-model=@t     ?:(=('' req-model) model.arm req-model)
   =/  total-usage=(unit chat-usage:helper)  ~
   =|  updated-set=(set @ta)
@@ -6539,10 +6585,11 @@
   =/  cur-cfs=(list json)   rev-confirms
   =/  cur-upds=(set @ta)    updated-set
   =/  hit-cap=?             |
-  ;<  done=[ms=(list json) cu=@ud sq=@ud evs=(list json) cfs=(list json) upds=(set @ta) cap=?]  bind:m
-    =/  mt  (fiber:fiber:nexus ,[ms=(list json) cu=@ud sq=@ud evs=(list json) cfs=(list json) upds=(set @ta) cap=?])
+  =/  cur-priv=?            read-private
+  ;<  done=[ms=(list json) cu=@ud sq=@ud evs=(list json) cfs=(list json) upds=(set @ta) cap=? priv=?]  bind:m
+    =/  mt  (fiber:fiber:nexus ,[ms=(list json) cu=@ud sq=@ud evs=(list json) cfs=(list json) upds=(set @ta) cap=? priv=?])
     |-  ^-  form:mt
-    ?~  todo  (pure:mt [cur-msgs cur-calls cur-seq cur-evs cur-cfs cur-upds hit-cap])
+    ?~  todo  (pure:mt [cur-msgs cur-calls cur-seq cur-evs cur-cfs cur-upds hit-cap cur-priv])
     =/  c=tool-call:helper  i.todo
     ?:  (gte cur-calls max-calls)
       =/  stub=json
@@ -6556,6 +6603,77 @@
     ?:  |((is-sandbox-tool:sfs name.c) (is-sandbox-tool:sfs target.eff-t))
       =/  s-name=@t  ?:((is-sandbox-tool:sfs name.c) name.c target.eff-t)
       =/  s-args=(map @t json)  ?:((is-sandbox-tool:sfs name.c) args.c target-args.eff-t)
+      ?:  &(readonly-tools (is-mutating-tool:sfs s-name))
+        =/  rmsg=@t  'Read-only quick assistant cannot create or modify AI app files. Tell the user to open Ask AI at /apps/grubbery/ask to build or edit AI apps.'
+        =/  ev=json  (pairs:enjs:format ~[['id' s+id.c] ['tool' s+s-name] ['status' s+'blocked'] ['summary' s+rmsg]])
+        ;<  ~  bind:mt
+          ?.  emit-sse  (pure:(fiber:fiber:nexus ,~) ~)
+          (send-helper-sse eyre-id 'tool_result' ev)
+        %=  $
+          todo       t.todo
+          cur-msgs   (snoc cur-msgs (build-tool-result-msg:helper id.c name.c (en:json:html (pairs:enjs:format ~[['error' s+rmsg]]))))
+          cur-calls  +(cur-calls)
+          cur-seq    +(cur-seq)
+          cur-evs    [ev cur-evs]
+        ==
+      ::  Private-read taint gate: once private/peer content was read in this
+      ::  turn, require %write confirmation before writing to /apps/ai-apps so
+      ::  prompt-injected DMs/inbox messages cannot silently write exfil apps.
+      ?:  &(cur-priv (is-mutating-tool:sfs s-name))
+        ?:  (gte (lent cur-cfs) 4)
+          =/  lmsg=@t  'Too many pending confirmations in one turn (max 4). Ask the user to confirm existing actions first.'
+          =/  ev=json  (pairs:enjs:format ~[['id' s+id.c] ['tool' s+s-name] ['status' s+'error'] ['summary' s+lmsg]])
+          ;<  ~  bind:mt
+            ?.  emit-sse  (pure:(fiber:fiber:nexus ,~) ~)
+            (send-helper-sse eyre-id 'tool_result' ev)
+          %=  $
+            todo       t.todo
+            cur-msgs   (snoc cur-msgs (build-tool-result-msg:helper id.c name.c (en:json:html (pairs:enjs:format ~[['error' s+lmsg]]))))
+            cur-calls  +(cur-calls)
+            cur-seq    +(cur-seq)
+            cur-evs    [ev cur-evs]
+          ==
+        ;<  cf-res=(each json @t)  bind:mt  (helper-save-confirm rail s-name s-args %write)
+        ?:  ?=(%| -.cf-res)
+          =/  ev=json  (pairs:enjs:format ~[['id' s+id.c] ['tool' s+s-name] ['status' s+'blocked'] ['summary' s+p.cf-res]])
+          ;<  ~  bind:mt
+            ?.  emit-sse  (pure:(fiber:fiber:nexus ,~) ~)
+            (send-helper-sse eyre-id 'tool_result' ev)
+          %=  $
+            todo       t.todo
+            cur-msgs   (snoc cur-msgs (build-tool-result-msg:helper id.c name.c (en:json:html (pairs:enjs:format ~[['error' s+p.cf-res]]))))
+            cur-calls  +(cur-calls)
+            cur-seq    +(cur-seq)
+            cur-evs    [ev cur-evs]
+          ==
+        =/  cf=json  p.cf-res
+        =/  cid=@t  (gs:helper cf 'id')
+        =/  sum=@t  (gs:helper cf 'summary')
+        ;<  ~  bind:mt
+          ?.  emit-sse  (pure:(fiber:fiber:nexus ,~) ~)
+          (send-helper-sse eyre-id 'confirm' cf)
+        =/  ev=json
+          (pairs:enjs:format ~[['id' s+id.c] ['tool' s+s-name] ['status' s+'awaiting_confirmation'] ['confirm_id' s+cid] ['summary' s+sum]])
+        ;<  ~  bind:mt
+          ?.  emit-sse  (pure:(fiber:fiber:nexus ,~) ~)
+          (send-helper-sse eyre-id 'tool_result' ev)
+        =/  llm-note=json
+          %-  pairs:enjs:format
+          :~  ['status' s+'awaiting_user_confirmation']
+              ['confirm_id' s+cid]
+              ['tool' s+s-name]
+              ['category' s+'write']
+              ['summary' s+sum]
+              ['instruction' s+'Writing to /apps/ai-apps after reading private data in the same turn requires user confirmation. Do not claim this write happened; ask the user to confirm or cancel below.']
+          ==
+        %=  $
+          todo       t.todo
+          cur-msgs   (snoc cur-msgs (build-tool-result-msg:helper id.c name.c (en:json:html llm-note)))
+          cur-calls  +(cur-calls)
+          cur-seq    +(cur-seq)
+          cur-evs    [ev cur-evs]
+          cur-cfs    [cf cur-cfs]
+        ==
       =/  run-id=@ta
         (crip "{(trip eyre-id)}-r{(a-co:co round)}-s{(a-co:co cur-seq)}")
       ;<  ~  bind:mt
@@ -6625,6 +6743,20 @@
       ==
     =/  cat=confirm-category:helper  (tool-confirm-category:helper name.c args.c)
     ?.  ?=(%none cat)
+      ?:  readonly-tools
+        =/  rmsg=@t  'This action requires confirmation and cannot run from the quick assistant bar. Direct the user to open full Ask AI at /apps/grubbery/ask to confirm and run it.'
+        =/  ev=json
+          (pairs:enjs:format ~[['id' s+id.c] ['tool' s+target.eff-t] ['status' s+'blocked'] ['summary' s+rmsg]])
+        ;<  ~  bind:mt
+          ?.  emit-sse  (pure:(fiber:fiber:nexus ,~) ~)
+          (send-helper-sse eyre-id 'tool_result' ev)
+        %=  $
+          todo       t.todo
+          cur-msgs   (snoc cur-msgs (build-tool-result-msg:helper id.c name.c (en:json:html (pairs:enjs:format ~[['error' s+rmsg]]))))
+          cur-calls  +(cur-calls)
+          cur-seq    +(cur-seq)
+          cur-evs    [ev cur-evs]
+        ==
       ?:  (gte (lent cur-cfs) 4)
         =/  lmsg=@t  'Too many pending confirmations in one turn (max 4). Ask the user to confirm existing actions first.'
         =/  ev=json
@@ -6683,6 +6815,7 @@
       ==
     ;<  out=(each @t @t)  bind:mt
       (helper-exec-tool rail eyre-id cur-seq name.c args.c)
+    =/  next-priv=?  |(cur-priv (is-private-read-tool:helper name.c args.c))
     =/  is-err=?  ?=(%| -.out)
     =/  txt=@t  p.out
     =/  preview=@t  (trim-utf8:helper (sanitize-upstream-error:helper txt) 180)
@@ -6705,6 +6838,7 @@
       cur-calls  +(cur-calls)
       cur-seq    +(cur-seq)
       cur-evs    [ev cur-evs]
+      cur-priv   next-priv
     ==
   =/  over-lim=?
     |(cap.done (gte +(round) max-rounds) (gth (estimate-msgs-bytes:helper ms.done) max-msg-bytes))
@@ -6719,6 +6853,7 @@
     rev-confirms  cfs.done
     updated-set   upds.done
     final-only    over-lim
+    read-private  priv.done
   ==
 ::  +serve-helper-tools: GET /apps/grubbery/helper/tools
 ::
@@ -7000,12 +7135,39 @@
     ?.  ?=(%& -.vf)  ~
     `(rel-path-cord path.r name.r)
   (pure:m (sort names aor))
+::  +ensure-ai-apps-weir: if /apps/ai-apps already exists without a weir,
+::  install an empty allowlist weir [~ ~ ~] so the kernel raw-serve path
+::  never serves AI-written HTML/SVG runnable on the shell origin.
+::
+++  ensure-ai-apps-weir
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  rv=(unit view:nexus)  bind:m
+    (peek-shallow-soft:mcp [%& %| sandbox-root:sfs])
+  ?.  ?=([~ %ball *] rv)  (pure:m ~)
+  ?:  &(?=(^ fil.ball.u.rv) ?=(^ weir.u.fil.ball.u.rv))
+    (pure:m ~)
+  ;<  =wire  bind:m  (nonce:io /ai-weir)
+  ;<  ~  bind:m  (send-dart:io %node wire [%& %| sandbox-root:sfs] %sand `[~ ~ ~])
+  |=  =input:fiber:nexus
+  :+  ~  q.state.input
+  ?+  in.input  [%skip ~]
+      ~  [%wait ~]
+      [~ %veto *]
+    ?.  ?=([%node *] dart.u.in.input)  [%skip ~]
+    ?.  =(wire wire.dart.u.in.input)  [%skip ~]
+    [%done ~]
+      [~ %sand * *]
+    ?.  =(wire wire.u.in.input)  [%skip ~]
+    [%done ~]
+  ==
 ::  +serve-ai-apps-list: GET /apps/grubbery/ai-apps/api/list
 ::
 ++  serve-ai-apps-list
   |=  eyre-id=@ta
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
+  ;<  ~  bind:m  ensure-ai-apps-weir
   ;<  got=(unit view:nexus)  bind:m
     (peek-soft:io [%& %| sandbox-root:sfs] ~)
   ?.  ?=([~ %ball *] got)
@@ -7054,6 +7216,7 @@
   ?:  ?=(%| -.sl)
     (send-helper-json eyre-id 403 (pairs:enjs:format ~[['error' s+p.sl]]))
   =/  slug=@ta  p.sl
+  ;<  ~  bind:m  ensure-ai-apps-weir
   =/  app-dir=path  (snoc sandbox-root:sfs slug)
   ;<  got=(unit view:nexus)  bind:m  (peek-soft:io [%& %| app-dir] ~)
   ?.  ?=([~ %ball *] got)
@@ -7218,6 +7381,7 @@
     (resolve-reasoning-effort:helper (gs:helper jon 'reasoning_effort') eff-cap or-style)
   =/  hist=(list chat-turn:helper)  (parse-history:helper jon)
   =/  active-raw=@t  (gs:helper jon 'active_app')
+  =/  readonly-tools=?  (gb:helper jon 'readonly_tools')
   =/  sandbox-hint=?
     (wants-sandbox-tools:helper active-raw (gb:helper jon 'enable_tools') prompt)
   ;<  sys=@t  bind:m  (build-helper-system rail arm aname active-raw)
@@ -7228,6 +7392,7 @@
         ['mode' s+mode.arm]
         ['streaming' b+(supports-upstream-stream:helper arm)]
         ['tools_enabled' b+&]
+        ['readonly_tools' b+readonly-tools]
         ['sandbox_tools' b+sandbox-hint]
     ==
   =?  meta-fields  ?=(^ eff)
@@ -7236,7 +7401,7 @@
     (send-helper-sse eyre-id 'meta' (pairs:enjs:format meta-fields))
   ;<  loop-res=$%([%ok answer=@t model=@t truncated=? usage=(unit chat-usage:helper) events=(list json) confirms=(list json) updated=(list @ta)] [%fallback ~] [%err code=@ud msg=@t])
     bind:m
-    (run-helper-agent-loop rail eyre-id arm req-model eff or-style sys hist prompt &)
+    (run-helper-agent-loop rail eyre-id arm req-model eff or-style sys hist prompt & readonly-tools)
   ?:  ?=(%fallback -.loop-res)
     =/  fallback-sys=@t
       (rap 3 sys `@t`10 `@t`10 'Note: Live tools are unavailable with this inference provider in this session. Answer as a read-only guide and never claim to have executed tools or modified state.' ~)
@@ -7317,10 +7482,11 @@
     (resolve-reasoning-effort:helper (gs:helper jon 'reasoning_effort') eff-cap or-style)
   =/  hist=(list chat-turn:helper)  (parse-history:helper jon)
   =/  active-raw=@t  (gs:helper jon 'active_app')
+  =/  readonly-tools=?  (gb:helper jon 'readonly_tools')
   ;<  sys=@t  bind:m  (build-helper-system rail arm aname active-raw)
   ;<  loop-res=$%([%ok answer=@t model=@t truncated=? usage=(unit chat-usage:helper) events=(list json) confirms=(list json) updated=(list @ta)] [%fallback ~] [%err code=@ud msg=@t])
     bind:m
-    (run-helper-agent-loop rail eyre-id arm req-model eff or-style sys hist prompt |)
+    (run-helper-agent-loop rail eyre-id arm req-model eff or-style sys hist prompt | readonly-tools)
   ?:  ?=(%ok -.loop-res)
     ;<  after=armillary-state:helper  bind:m  read-armillary-state
     =/  used-model=@t
