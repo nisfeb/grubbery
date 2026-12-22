@@ -1,5 +1,6 @@
 /<  tools  /lib/tools.hoon
 /<  sfs    /lib/sandbox-fs.hoon
+/<  sio    /lib/sandbox-io.hoon
 ::  sandbox-edit: edit an existing text file strictly inside /apps/ai-apps
 ::  via exact string replacement while preserving its safe MIME type.
 ::
@@ -58,6 +59,11 @@
   =/  updated=@t  (crip p.res)
   =/  sz=(each ~ @t)  (validate-content-size:sfs updated)
   ?:  ?=(%| -.sz)  (pure:m [%error p.sz])
+  =/  slug=(unit @ta)  (app-slug-of-path:sfs pax.p.ok)
+  ?~  slug  (pure:m [%error 'Access denied: file must reside inside /apps/ai-apps/<slug>/.'])
+  ;<  qok=(each ~ @t)  bind:m
+    (check-app-quota:sio u.slug 0 (met 3 updated) p.q.cur-mime)
+  ?:  ?=(%| -.qok)  (pure:m [%error p.qok])
   =/  new-mime=mime  [(ct-to-mite:sfs u.ct) (as-octs:mimes:html updated)]
   ;<  err=(unit tang)  bind:m  (over-as-soft:io road [[/ %mime] new-mime] [/ %mime])
   ?^  err  (pure:m [%error (crip "Failed to save edit to {(spud pax.p.ok)}/{(trip name.p.ok)}")])

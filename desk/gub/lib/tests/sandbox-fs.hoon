@@ -201,13 +201,14 @@
 ::
 ++  test-scrub-secrets
   |.  ^-  tang
-  =/  raw=@t  'key=xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi and sk-or-v1-abc123def456789 and Bearer tok_1234567890abcdef ok'
+  =/  raw=@t  'key=xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi and sk-or-v1-abc123def456789 and sk-1234567890abcdef1234567890abcdef and Bearer abc+def/ghi==1234 ok'
   =/  cleaned=tape  (trip (scrub-secrets:sfs raw))
   =/  benign=@t  '.task-item { color: red; } .desk-bar {} .mask-box {} .ask-btn {} const h = "Bearer " + tok;'
   ;:  weld
     (expect:test !>(?=(~ (find "xprv9s21" cleaned))))
     (expect:test !>(?=(~ (find "sk-or-v1-abc123" cleaned))))
-    (expect:test !>(?=(~ (find "tok_1234567890abcdef" cleaned))))
+    (expect:test !>(?=(~ (find "sk-1234567890abcdef" cleaned))))
+    (expect:test !>(?=(~ (find "abc+def/ghi==1234" cleaned))))
     (expect:test !>(?=(^ (find "[REDACTED]" cleaned))))
     (expect:test !>(?=(^ (find " ok" cleaned))))
     ::  benign identifiers MUST survive untouched (H4)

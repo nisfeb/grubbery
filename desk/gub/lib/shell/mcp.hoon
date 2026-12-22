@@ -617,8 +617,6 @@
     =/  id=(unit json)  (~(get jo:json-utils u.parsed) /id)
     %+  send-json  eyre-id
     (rpc-error:mcp-rpc rpc-method-not-found:mcp-rpc 'Method not permitted on sandbox MCP endpoint' id)
-  ?:  &(?=(~ u.parsed) sandbox)
-    (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'Invalid request')])
   ?:  &(sandbox ?=([~ %s %'ping'] method))
     =/  id=(unit json)  (~(get jo:json-utils u.parsed) /id)
     (send-json eyre-id (rpc-result:mcp-rpc [%o ~] id))

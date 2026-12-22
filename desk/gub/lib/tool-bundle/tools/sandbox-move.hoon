@@ -31,6 +31,8 @@
   ?:  =(p.ok1 p.ok2)
     (pure:m [%error 'Source and destination paths are identical'])
   ::  Check whether source is a folder or a file
+  =/  src-slug=(unit @ta)  (app-slug-of-path:sfs p.ok1)
+  =/  dst-slug=(unit @ta)  (app-slug-of-path:sfs p.ok2)
   ;<  dir-v=(unit view:nexus)  bind:m  (peek-soft:io [%& %| p.ok1] ~)
   ?:  ?=([~ %ball *] dir-v)
     ?:  &(=(p.ok1 (scag (lent p.ok1) p.ok2)) (gth (lent p.ok2) (lent p.ok1)))
@@ -38,6 +40,16 @@
     ::  reject exec-extension folder names even when called directly via /grubbery/tools
     ?:  (is-disallowed-exec-ext:sfs (rear p.ok2))
       (pure:m [%error 'Access denied: executable or Hoon/sig names are not permitted inside /apps/ai-apps.'])
+    =/  st=[files=@ud bytes=@ud max-rel-depth=@ud]  (ball-stats:sio ball.u.dir-v)
+    =/  dst-depth=@ud  (add (sub (lent p.ok2) 2) max-rel-depth.st)
+    ?:  (gth dst-depth max-depth:sfs)
+      (pure:m [%error 'Access denied: moved folder contents exceed maximum sandbox depth.'])
+    ::  enforce quota when moving across app slugs (or creating a new app slug)
+    ?~  dst-slug  (pure:m [%error 'Access denied: invalid destination app slug.'])
+    ;<  qok=(each ~ @t)  bind:m
+      ?:  =(src-slug dst-slug)  (pure:(fiber:fiber:nexus ,(each ~ @t)) [%& ~])
+      (check-app-quota:sio u.dst-slug files.st bytes.st 0)
+    ?:  ?=(%| -.qok)  (pure:m [%error p.qok])
     ;<  dst-dir-v=(unit view:nexus)  bind:m  (peek-soft:io [%& %| p.ok2] ~)
     ?:  ?=([~ %ball *] dst-dir-v)
       (pure:m [%error (crip "Destination folder already exists: {(spud p.ok2)}")])
@@ -47,7 +59,9 @@
     ;<  mk-err=(unit tang)  bind:m
       (make-soft:io [%& %| p.ok2] &+(ball-to-bole:tarball ball.u.dir-v))
     ?^  mk-err  (pure:m [%error (crip "Failed to copy folder to {(spud p.ok2)}")])
-    ;<  *  bind:m  (cull-soft:io [%& %| p.ok1])
+    ;<  cull-err=(unit tang)  bind:m  (cull-soft:io [%& %| p.ok1])
+    ?^  cull-err
+      (pure:m [%error (crip "Copied folder to {(spud p.ok2)} but failed to remove source {(spud p.ok1)}")])
     (pure:m [%text (crip "Moved folder {(spud p.ok1)} -> {(spud p.ok2)}")])
   ::  Otherwise treat as a file rail (parent + filename)
   =/  src-dir=path   (snip p.ok1)
@@ -71,11 +85,18 @@
   ;<  cur-mime=mime  bind:m  (sage-to-mime:io (need-sage:tarball sang.u.fv))
   =/  sz=(each ~ @t)  (validate-content-size:sfs q.q.cur-mime)
   ?:  ?=(%| -.sz)  (pure:m [%error p.sz])
+  ?~  dst-slug  (pure:m [%error 'Access denied: invalid destination app slug.'])
+  ;<  qok=(each ~ @t)  bind:m
+    ?:  =(src-slug dst-slug)  (pure:(fiber:fiber:nexus ,(each ~ @t)) [%& ~])
+    (check-app-quota:sio u.dst-slug 1 p.q.cur-mime 0)
+  ?:  ?=(%| -.qok)  (pure:m [%error p.qok])
   ;<  ens=(each ~ @t)  bind:m  (ensure-sandbox-dir:sio pax.p.dst-ok)
   ?:  ?=(%| -.ens)  (pure:m [%error p.ens])
   =/  new-mime=mime  [(ct-to-mite:sfs u.ct) q.cur-mime]
   ;<  mk-err=(unit tang)  bind:m  (make-soft:io dst-road |+[[[/ %mime] new-mime] ~])
   ?^  mk-err  (pure:m [%error (crip "Failed to write destination file {(spud p.ok2)}")])
-  ;<  *  bind:m  (cull-soft:io [%& %& src-dir src-name])
+  ;<  cull-err=(unit tang)  bind:m  (cull-soft:io [%& %& src-dir src-name])
+  ?^  cull-err
+    (pure:m [%error (crip "Copied file to {(spud p.ok2)} but failed to remove source {(spud p.ok1)}")])
   (pure:m [%text (crip "Moved file {(spud p.ok1)} -> {(spud p.ok2)}")])
 --

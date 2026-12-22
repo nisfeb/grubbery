@@ -6113,10 +6113,11 @@
   ;<  now=@da  bind:m  get-time:io
   ?:  &(!final-only (gth now deadline))
     (pure:m [%ok 'Stopped because the turn reached the four-minute time limit. Ask a follow-up to continue.' used-model & tot-usage 200 '' (sort ~(tap in updated-set) aor) (flop rev-events)])
-  =/  tools-opt=(unit json)
-    ?:(final-only ~ `sandbox-openai-tools:sfs)
+  ::  Keep `tools` defined on the final summary pass with tool_choice="none"
+  ::  so Anthropic/OpenRouter never reject history containing tool_calls (M-A).
+  =/  choice=@t  ?:(final-only 'none' 'auto')
   =/  body=json
-    (build-messages-body:helper model.arm msgs tools-opt 8.192)
+    (build-messages-body-choice:helper model.arm msgs `sandbox-openai-tools:sfs choice 8.192)
   ;<  res=[kind=?(%ok %cancel %timeout) status=@ud body=@t]  bind:m
     (helper-fetch-post (chat-url:helper base-url.arm) key.arm body ~m2 eyre-sse)
   ?:  ?=(%timeout kind.res)

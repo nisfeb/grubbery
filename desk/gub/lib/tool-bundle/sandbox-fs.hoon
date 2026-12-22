@@ -545,7 +545,7 @@
 ::  "desk-bar", or "mask-box" are never corrupted.
 ::
 ++  scrub-token-prefix
-  |=  [src=tape pre=tape min-tail=@ud]
+  |=  [src=tape pre=tape min-tail=@ud allow-b64=?]
   ^-  tape
   ?~  pre  src
   =/  plen=@ud  (lent pre)
@@ -564,6 +564,7 @@
         &((gte c 'A') (lte c 'Z'))
         &((gte c '0') (lte c '9'))
         =('-' c)  =('_' c)  =('.' c)
+        &(allow-b64 |(=(43 c) =('/' c) =('=' c)))
     ==
   =|  rev-out=tape
   =/  cur=tape  src
@@ -597,14 +598,15 @@
   |=  raw=@t
   ^-  @t
   =/  t=tape  (trip raw)
-  =.  t  (scrub-token-prefix t "xprv" 40)
-  =.  t  (scrub-token-prefix t "zprv" 40)
-  =.  t  (scrub-token-prefix t "tprv" 40)
-  =.  t  (scrub-token-prefix t "yprv" 40)
-  =.  t  (scrub-token-prefix t "sk-or-" 12)
-  =.  t  (scrub-token-prefix t "sk-ant-" 12)
-  =.  t  (scrub-token-prefix t "sk-proj-" 12)
-  =.  t  (scrub-token-prefix t "Bearer " 12)
+  =.  t  (scrub-token-prefix t "xprv" 40 |)
+  =.  t  (scrub-token-prefix t "zprv" 40 |)
+  =.  t  (scrub-token-prefix t "tprv" 40 |)
+  =.  t  (scrub-token-prefix t "yprv" 40 |)
+  =.  t  (scrub-token-prefix t "sk-or-" 12 |)
+  =.  t  (scrub-token-prefix t "sk-ant-" 12 |)
+  =.  t  (scrub-token-prefix t "sk-proj-" 12 |)
+  =.  t  (scrub-token-prefix t "sk-" 32 |)
+  =.  t  (scrub-token-prefix t "Bearer " 12 &)
   (crip t)
 ::  +fn-tool: helper to build one OpenAI function tool definition JSON
 ::

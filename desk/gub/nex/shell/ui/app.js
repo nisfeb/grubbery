@@ -3551,11 +3551,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
     var errBox = document.getElementById('artifact-runtime-error');
     var errTxt = document.getElementById('artifact-runtime-error-text');
+    var fixBtn = document.getElementById('artifact-fix-btn');
     if (errBox && errTxt) {
       var shownErr = artifactState.runtimeError || artifactState.error || '';
       if (shownErr) {
         errTxt.textContent = shownErr;
         errBox.style.display = '';
+        if (fixBtn) fixBtn.style.display = (artifactState.runtimeError && artifactState.activeSlug) ? '' : 'none';
       } else {
         errBox.style.display = 'none';
       }
@@ -3591,11 +3593,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       artifactState.frameWired = true;
       frame.addEventListener('load', function() {
         if (!artifactState.activeSlug || !artifactState.bundle) return;
+        if (!frame.dataset || frame.dataset.renderNonce !== artifactState.bridgeNonce) return;
         artifactState.frameLoads++;
         if (artifactState.frameLoads > 1) {
           // Block unexpected self-navigation inside the sandboxed frame (H1)
           artifactState.runtimeError = 'Blocked unexpected navigation inside sandboxed app.';
           artifactState.frameLoads = 0;
+          frame.dataset.renderNonce = '';
           var safeSb = (aiAppsApi && aiAppsApi.SANDBOX_IFRAME_ATTRS) || 'allow-scripts allow-forms';
           frame.setAttribute('sandbox', safeSb);
           frame.srcdoc = '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\';"><html><body style="font-family:system-ui,sans-serif;padding:24px;color:#ef4444">Navigation blocked by sandbox.</body></html>';
@@ -3605,6 +3609,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     if (!artifactState.bundle || !artifactState.activeSlug) {
       frame.style.display = 'none';
+      if (frame.dataset) frame.dataset.renderNonce = '';
       frame.removeAttribute('srcdoc');
       frame.srcdoc = '';
       artifactState.frameLoads = 0;
@@ -3615,6 +3620,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     artifactState.runtimeError = '';
     artifactState.frameLoads = 0;
     artifactState.bridgeNonce = makeBridgeNonce();
+    if (frame.dataset) frame.dataset.renderNonce = artifactState.bridgeNonce;
     // Always enforce strict opaque-origin sandbox (NEVER allow-same-origin or allow-modals)
     var sbAttrs = (aiAppsApi && aiAppsApi.SANDBOX_IFRAME_ATTRS) || 'allow-scripts allow-forms';
     frame.setAttribute('sandbox', sbAttrs);

@@ -373,12 +373,12 @@
           </div>
           <div class="artifact-meta-bar">
             <span id="artifact-path-badge" class="artifact-path-badge">/apps/ai-apps</span>
-            <span class="artifact-sec-pill" title="Sandboxed opaque-origin iframe with offline CSP (no cookies, parent DOM, or ship API access)">Sandboxed</span>
+            <span class="artifact-sec-pill" title="Opaque-origin iframe sandbox (isolated from cookies, parent DOM, and ship APIs)">Sandboxed</span>
           </div>
           <div id="artifact-runtime-error" class="artifact-runtime-error" role="alert" style="display:none">
             <span id="artifact-runtime-error-text" class="artifact-runtime-error-text"></span>
             <div class="artifact-runtime-error-acts">
-              <button type="button" class="hdr-btn primary" onclick="askAiToFixArtifactError()">Ask AI to fix</button>
+              <button id="artifact-fix-btn" type="button" class="hdr-btn primary" onclick="askAiToFixArtifactError()">Ask AI to fix</button>
               <button type="button" class="hdr-btn" onclick="dismissArtifactRuntimeError()">Dismiss</button>
             </div>
           </div>

@@ -991,6 +991,14 @@
 ++  build-messages-body
   |=  [model=@t msgs=(list json) tools=(unit json) max-tok=@ud]
   ^-  json
+  (build-messages-body-choice model msgs tools 'auto' max-tok)
+::  +build-messages-body-choice: same as +build-messages-body with explicit
+::  tool_choice (e.g. 'none' on a final summary turn so providers requiring
+::  `tools` to remain defined whenever history holds tool_calls accept it).
+::
+++  build-messages-body-choice
+  |=  [model=@t msgs=(list json) tools=(unit json) choice=@t max-tok=@ud]
+  ^-  json
   =/  fields=(list [@t json])
     :~  ['model' s+model]
         ['messages' a+msgs]
@@ -1000,7 +1008,7 @@
   =?  fields  ?=(^ tools)
     ;:  weld
       fields
-      ~[['tools' u.tools] ['tool_choice' s+'auto']]
+      ~[['tools' u.tools] ['tool_choice' s+?:(=('' choice) 'auto' choice)]]
     ==
   (pairs:enjs:format fields)
 ::  +safe-tool-call-args: keep only compact path/name metadata for browser
@@ -1044,18 +1052,19 @@
         "/apps/ai-apps"
         "ai-apps"
         "ai app"
-        "build "
-        "create "
+        "build a "
+        "build an "
+        "build me "
+        "create a "
+        "create an "
         "make a "
         "make an "
         "make me "
-        "generate "
-        "edit "
-        "modify "
-        "update "
-        "fix "
-        "delete "
-        "rename "
+        "generate a "
+        "generate an "
+        "my app"
+        "the app"
+        "this app"
         "pomodoro"
         "kanban"
         "calculator"

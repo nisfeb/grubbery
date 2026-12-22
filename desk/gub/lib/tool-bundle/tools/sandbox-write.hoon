@@ -39,14 +39,14 @@
   =/  slug=(unit @ta)  (app-slug-of-path:sfs pax.p.ok)
   ?~  slug  (pure:m [%error 'Access denied: file must reside inside /apps/ai-apps/<slug>/.'])
   =/  road=road:tarball  [%& %& pax.p.ok name.p.ok]
-  ;<  exists=?  bind:m  (peek-exists:io road)
+  ;<  cur=[exists=? bytes=@ud]  bind:m  (existing-file-bytes:sio road)
   ;<  qok=(each ~ @t)  bind:m
-    (check-app-quota:sio u.slug !exists (met 3 u.cnt-raw))
+    (check-app-quota:sio u.slug ?:(exists.cur 0 1) (met 3 u.cnt-raw) bytes.cur)
   ?:  ?=(%| -.qok)  (pure:m [%error p.qok])
   ;<  ens=(each ~ @t)  bind:m  (ensure-sandbox-dir:sio pax.p.ok)
   ?:  ?=(%| -.ens)  (pure:m [%error p.ens])
   =/  src-mime=mime  [(ct-to-mite:sfs u.ct) (as-octs:mimes:html u.cnt-raw)]
-  ?:  exists
+  ?:  exists.cur
     ;<  err=(unit tang)  bind:m  (over-as-soft:io road [[/ %mime] src-mime] [/ %mime])
     ?^  err  (pure:m [%error (crip "Failed to update {(spud pax.p.ok)}/{(trip name.p.ok)}")])
     (pure:m [%text (crip "Wrote {(spud pax.p.ok)}/{(trip name.p.ok)} [{(trip u.ct)}]")])

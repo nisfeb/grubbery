@@ -55,7 +55,10 @@
     =/  valid-files=(list [rail:tarball sang:tarball])
       %+  skim  files
       |=  [r=rail:tarball s=sang:tarball]
-      &(!(is-boom:tarball s) ?=(%& -:(validate-filename:sfs name.r |)))
+      ?&  !(is-boom:tarball s)
+          (levy path.r |=(seg=@ta &((valid-segment:sfs (trip seg)) !(has-sensitive-token:sfs seg))))
+          ?=(%& -:(validate-filename:sfs name.r |))
+      ==
     =/  title=@t
       =/  t=@t  (clean-meta:sfs (get-mf 'title') 80)
       ?:(=('' t) slug t)

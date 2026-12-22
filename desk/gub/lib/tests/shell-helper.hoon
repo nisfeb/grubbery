@@ -480,6 +480,8 @@
     (build-initial-messages:helper 'sys' ~[['user' 'hi'] ['assistant' 'yo']] 'build a todo app')
   =/  body=json
     (build-messages-body:helper 'm1' msgs `[%a ~] 8.192)
+  =/  final-body=json
+    (build-messages-body-choice:helper 'm1' msgs `[%a ~] 'none' 8.192)
   =/  tmsg=json
     (build-tool-result-msg:helper 'call_1' 'sandbox_write' 'Created /apps/ai-apps/todo/index.html')
   =/  safe-args=json
@@ -504,6 +506,8 @@
     (expect-eq:test !>(`(each tool-turn-reply:helper @t)`[%| 'rate limit exceeded']) !>(err-rep))
     (expect-eq:test !>(4) !>((lent msgs)))
     (expect-eq:test !>(`json`s+'auto') !>((gj:helper body 'tool_choice')))
+    (expect-eq:test !>(`json`s+'none') !>((gj:helper final-body 'tool_choice')))
+    (expect-eq:test !>(`json`[%a ~]) !>((gj:helper final-body 'tools')))
     (expect-eq:test !>(`json`s+'tool') !>((gj:helper tmsg 'role')))
     (expect-eq:test !>(`json`s+'call_1') !>((gj:helper tmsg 'tool_call_id')))
     (expect-eq:test !>(`json`~) !>((gj:helper tmsg 'name')))
@@ -522,6 +526,7 @@
     (expect-eq:test !>(%.n) !>((is-tool-reject-error:helper 400 '{"error":"invalid model"}')))
     ::  wants-sandbox-tools preserves live streaming for plain ship help
     (expect-eq:test !>(%.n) !>((wants-sandbox-tools:helper '' | 'How do I add friends on my ship?')))
+    (expect-eq:test !>(%.n) !>((wants-sandbox-tools:helper '' | 'How do I update my ship or fix my connection?')))
     (expect-eq:test !>(%.y) !>((wants-sandbox-tools:helper 'pomodoro' | 'make the buttons bigger')))
     (expect-eq:test !>(%.y) !>((wants-sandbox-tools:helper '' & 'hello')))
     (expect-eq:test !>(%.y) !>((wants-sandbox-tools:helper '' | 'Build me a Pomodoro timer app')))

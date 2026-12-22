@@ -47,13 +47,14 @@
   =/  dst-slug=(unit @ta)  (app-slug-of-path:sfs pax.p.ok2)
   ?~  dst-slug  (pure:m [%error 'Access denied: destination must reside inside /apps/ai-apps/<slug>/.'])
   =/  dst-road=road:tarball  [%& %& pax.p.ok2 name.p.ok2]
-  ;<  exists=?  bind:m  (peek-exists:io dst-road)
-  ;<  qok=(each ~ @t)  bind:m  (check-app-quota:sio u.dst-slug !exists p.q.cur-mime)
+  ;<  cur=[exists=? bytes=@ud]  bind:m  (existing-file-bytes:sio dst-road)
+  ;<  qok=(each ~ @t)  bind:m
+    (check-app-quota:sio u.dst-slug ?:(exists.cur 0 1) p.q.cur-mime bytes.cur)
   ?:  ?=(%| -.qok)  (pure:m [%error p.qok])
   ;<  ens=(each ~ @t)  bind:m  (ensure-sandbox-dir:sio pax.p.ok2)
   ?:  ?=(%| -.ens)  (pure:m [%error p.ens])
   =/  new-mime=mime  [(ct-to-mite:sfs u.ct) q.cur-mime]
-  ?:  exists
+  ?:  exists.cur
     ;<  err=(unit tang)  bind:m  (over-as-soft:io dst-road [[/ %mime] new-mime] [/ %mime])
     ?^  err  (pure:m [%error 'Failed to overwrite destination file'])
     (pure:m [%text (crip "Copied {(spud pax.p.ok1)}/{(trip name.p.ok1)} -> {(spud pax.p.ok2)}/{(trip name.p.ok2)}")])

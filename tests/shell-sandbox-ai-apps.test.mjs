@@ -111,7 +111,7 @@ function makeStudioEnv(opts = {}) {
     'helper-topup', 'helper-topup-btn', 'helper-topup-presets', 'helper-topup-input', 'helper-topup-go', 'helper-topup-status',
     'artifact-pane', 'artifact-app-select', 'artifact-tab-preview', 'artifact-tab-code', 'artifact-tab-files',
     'artifact-reload-btn', 'artifact-expand-btn', 'artifact-delete-btn', 'artifact-close-btn',
-    'artifact-path-badge', 'artifact-runtime-error', 'artifact-runtime-error-text',
+    'artifact-path-badge', 'artifact-runtime-error', 'artifact-runtime-error-text', 'artifact-fix-btn',
     'artifact-preview-panel', 'artifact-empty', 'artifact-frame',
     'artifact-code-panel', 'artifact-code-file', 'artifact-code-meta', 'artifact-code-view', 'artifact-copy-code',
     'artifact-files-panel', 'artifact-files-list', 'artifact-active-bar', 'artifact-active-label',
@@ -495,6 +495,7 @@ test('Conversational app-building flow: generates app via SSE tool events, launc
     data: { grubberyAiApp: true, nonce: activeNonce, slug: 'pomodoro', kind: 'error', payload: { message: 'ReferenceError: foo is not defined (line 12)' } }
   });
   assert.equal(env.byId.get('artifact-runtime-error').style.display, '');
+  assert.equal(env.byId.get('artifact-fix-btn').style.display, '');
   assert.match(env.byId.get('artifact-runtime-error-text').textContent, /ReferenceError: foo is not defined/);
 
   // H1: Unexpected second iframe load (self-navigation attempt) tears down frame and surfaces warning
