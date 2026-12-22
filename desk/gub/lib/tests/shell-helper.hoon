@@ -462,4 +462,160 @@
     (expect-eq:test !>('abcd') !>((clean-field:helper 'abcd' 4)))
     (expect-eq:test !>(`@ud`4) !>((met 3 (trim-utf8:helper (rap 3 ~['abc' `@t`0xff 'defgh']) 4))))
   ==
+::  +test-models-and-reasoning: model id validation, reasoning effort mapping
+::  (Ultra -> max supported, never invented), and OpenRouter vs OpenAI body
+::
+++  test-models-and-reasoning
+  |.  ^-  tang
+  =/  b-or=json
+    (build-chat-body-opts:helper 'anthropic/claude-opus-4.6' 'sys' ~ 'solve' & `'max' &)
+  =/  b-oai=json
+    (build-chat-body-opts:helper 'openai/o3' 'sys' ~ 'solve' | `'high' |)
+  =/  b-oai-xh=json
+    (build-chat-body-opts:helper 'openai/gpt-5.4' 'sys' ~ 'solve' | `'xhigh' |)
+  =/  b-none=json
+    (build-chat-body-opts:helper 'openai/gpt-4o' 'sys' ~ 'hi' | ~ &)
+  =/  think-ds=(list sse-delta:helper)
+    (parse-sse-line:helper (trip 'data: {"choices":[{"delta":{"reasoning":"step 1","content":"ans"}}]}'))
+  ;:  weld
+    (expect-eq:test !>('https://openrouter.ai/api/v1/models') !>((models-url:helper 'https://openrouter.ai/api/v1')))
+    (expect-eq:test !>('https://openrouter.ai/api/v1/models') !>((models-url:helper 'https://openrouter.ai/api/v1/')))
+    (expect-eq:test !>(%.y) !>((is-openrouter-url:helper 'https://openrouter.ai/api/v1')))
+    (expect-eq:test !>(%.y) !>((is-openrouter-url:helper 'https://api.openrouter.ai/v1')))
+    (expect-eq:test !>(%.n) !>((is-openrouter-url:helper 'https://urbit.nisfeb.com/apps/armillary/v1')))
+    (expect-eq:test !>(%.n) !>((is-openrouter-url:helper 'https://evil.example/?openrouter.ai')))
+    (expect-eq:test !>(`(unit @t)`[~ 'anthropic/claude-sonnet-4.5']) !>((sanitize-model-id:helper 'anthropic/claude-sonnet-4.5')))
+    (expect-eq:test !>(`(unit @t)`~) !>((sanitize-model-id:helper '')))
+    (expect-eq:test !>(`(unit @t)`~) !>((sanitize-model-id:helper 'bad model')))
+    (expect-eq:test !>(`(unit @t)`~) !>((sanitize-model-id:helper 'bad"model')))
+    ::  Server-side effort ceiling enforces provider/model limits and blocks reins
+    (expect-eq:test !>('max') !>((server-effort-ceiling:helper 'anthropic/claude-opus-4.6' & 'openrouter' '')))
+    (expect-eq:test !>('high') !>((server-effort-ceiling:helper 'anthropic/claude-opus-4.6' | 'openai-compatible' '')))
+    (expect-eq:test !>('xhigh') !>((server-effort-ceiling:helper 'openai/gpt-5.4' | 'openai-compatible' '')))
+    (expect-eq:test !>('') !>((server-effort-ceiling:helper 'anthropic/claude-opus-4.6' & 'reins' 'max')))
+    (expect-eq:test !>('') !>((server-effort-ceiling:helper 'openai/gpt-4o' & 'openrouter' '')))
+    (expect-eq:test !>('high') !>((server-effort-ceiling:helper 'newco/thinker-1' & 'openrouter' 'max')))
+    (expect-eq:test !>('') !>((server-effort-ceiling:helper 'newco/thinker-1' & '' 'high')))
+    ::  Ultra maps to max-supported API effort, never 'ultra'; unknown cap returns ~
+    (expect-eq:test !>(`(unit @t)`[~ 'max']) !>((resolve-reasoning-effort:helper 'ultra' 'max' &)))
+    (expect-eq:test !>(`(unit @t)`[~ 'xhigh']) !>((resolve-reasoning-effort:helper 'ultra' 'max' |)))
+    (expect-eq:test !>(`(unit @t)`[~ 'xhigh']) !>((resolve-reasoning-effort:helper 'ultra' 'xhigh' |)))
+    (expect-eq:test !>(`(unit @t)`[~ 'high']) !>((resolve-reasoning-effort:helper 'ultra' 'high' &)))
+    (expect-eq:test !>(`(unit @t)`~) !>((resolve-reasoning-effort:helper 'ultra' '' &)))
+    (expect-eq:test !>(`(unit @t)`~) !>((resolve-reasoning-effort:helper 'high' '' &)))
+    ::  Clamps over-max requests and drops default/empty/invalid values
+    (expect-eq:test !>(`(unit @t)`[~ 'high']) !>((resolve-reasoning-effort:helper 'xhigh' 'high' &)))
+    (expect-eq:test !>(`(unit @t)`[~ 'low']) !>((resolve-reasoning-effort:helper 'LOW' 'high' &)))
+    (expect-eq:test !>(`(unit @t)`~) !>((resolve-reasoning-effort:helper 'default' 'max' &)))
+    (expect-eq:test !>(`(unit @t)`~) !>((resolve-reasoning-effort:helper '' 'max' &)))
+    (expect-eq:test !>(`(unit @t)`~) !>((resolve-reasoning-effort:helper 'turbo' 'max' &)))
+    ::  max_tokens scales with reasoning effort
+    (expect-eq:test !>(1.536) !>((effort-max-tokens:helper ~)))
+    (expect-eq:test !>(4.096) !>((effort-max-tokens:helper `'low')))
+    (expect-eq:test !>(8.192) !>((effort-max-tokens:helper `'high')))
+    (expect-eq:test !>(16.384) !>((effort-max-tokens:helper `'max')))
+    ::  OpenRouter uses reasoning.effort; OpenAI-compatible uses reasoning_effort verbatim
+    (expect-eq:test !>(`json`s+'max') !>((gj:helper (gj:helper b-or 'reasoning') 'effort')))
+    (expect-eq:test !>(`json`~) !>((gj:helper b-or 'reasoning_effort')))
+    (expect-eq:test !>(`json`s+'high') !>((gj:helper b-oai 'reasoning_effort')))
+    (expect-eq:test !>(`json`~) !>((gj:helper b-oai 'reasoning')))
+    (expect-eq:test !>(`json`s+'xhigh') !>((gj:helper b-oai-xh 'reasoning_effort')))
+    (expect-eq:test !>(`json`~) !>((gj:helper b-none 'reasoning')))
+    (expect-eq:test !>(`json`~) !>((gj:helper b-none 'reasoning_effort')))
+    ::  Reasoning SSE delta emitted before visible text delta
+    (expect-eq:test !>(`(list sse-delta:helper)`~[[%thinking 'step 1'] [%text 'ans']]) !>(think-ds))
+  ==
+::  +test-armillary-models-json: respects Armillary default and excludes
+::  disabled/transcription rows (even if listed in lease) with zero secret leaks
+::
+++  test-armillary-models-json
+  |.  ^-  tang
+  =/  inf=json
+    %-  jobj
+    :~  ['mode' s+'lease']
+        ['base_url' s+'https://openrouter.ai/api/v1']
+        ['key' s+'sk-secret']
+        :-  'suggested'
+        %-  jobj
+        :~  ['models' (jobj ~[['assistant' s+'anthropic/claude-sonnet-4.5'] ['default' s+'anthropic/claude-sonnet-4.5']])]
+            ['tiers' (jobj ~[['frontier' s+'anthropic/claude-opus-4.6'] ['zdr' s+'meta-llama/llama-3.3-70b'] ['transcription' s+'openai/whisper']])]
+        ==
+    ==
+  =/  lease-j=json
+    (jobj ~[['models' a+~[s+'anthropic/claude-sonnet-4.5' s+'openai/o3' s+'disabled/model' s+'openai/whisper']]])
+  =/  cat-j=json
+    :-  %a
+    :~  (jobj ~[['id' s+'anthropic/claude-sonnet-4.5'] ['provider' s+'or'] ['enabled' b+&] ['in' n+'3000000'] ['out' n+'15000000'] ['cost_in' n+'2000000'] ['cost_out' n+'10000000'] ['tags' a+~]])
+        (jobj ~[['id' s+'openai/whisper'] ['provider' s+'or'] ['enabled' b+&] ['tags' a+~[s+'transcription']]])
+        (jobj ~[['id' s+'disabled/model'] ['provider' s+'or'] ['enabled' b+|] ['tags' a+~]])
+    ==
+  =/  arm=armillary-state:helper
+    (eval-armillary:helper inf (jobj ~[['balance' n+'5000000']]) (jobj ~[['ship' s+'~nisfeb']]) ~ `lease-j `cat-j ~)
+  =/  pk=(map @t @t)  (~(put by *(map @t @t)) 'or' 'openrouter')
+  =/  doc=json  (build-armillary-models-json:helper arm inf `lease-j `cat-j pk)
+  =/  mods=(list json)  (ga:helper doc 'models')
+  ;:  weld
+    (expect-eq:test !>(`json`s+'anthropic/claude-sonnet-4.5') !>((gj:helper doc 'default_model')))
+    (expect-eq:test !>(`json`b+&) !>((gj:helper doc 'can_search_upstream')))
+    (expect-eq:test !>(`json`b+&) !>((gj:helper doc 'openrouter_upstream')))
+    (expect-eq:test !>(`json`~) !>((gj:helper doc 'key')))
+    (expect-eq:test !>(4) !>((lent mods)))
+    (expect-eq:test !>(`json`s+'anthropic/claude-sonnet-4.5') !>((gj:helper (snag 0 mods) 'id')))
+    (expect-eq:test !>(`json`b+&) !>((gj:helper (snag 0 mods) 'is_default')))
+    (expect-eq:test !>(`json`s+'openrouter') !>((gj:helper (snag 0 mods) 'provider_kind')))
+    (expect-eq:test !>(`json`~) !>((gj:helper (snag 0 mods) 'cost_in')))
+    (expect-eq:test !>(`json`~) !>((gj:helper (snag 0 mods) 'cost_out')))
+  ==
+::  +test-conv-store-actions: folders, conversations, move, rename, and safe delete
+::
+++  test-conv-store-actions
+  |.  ^-  tang
+  =/  s0=json  empty-conv-store:helper
+  =/  r1=(each json @t)
+    %+  apply-conv-store-action:helper  s0
+    (jobj ~[['action' s+'create-folder'] ['id' s+'fld-work'] ['name' s+'Work'] ['created_at' n+'1000']])
+  =/  s1=json  ?:(?=(%& -.r1) p.r1 s0)
+  =/  r2=(each json @t)
+    %+  apply-conv-store-action:helper  s1
+    %-  jobj
+    :~  ['action' s+'upsert-conversation']
+        :-  'conversation'
+        %-  jobj
+        :~  ['id' s+'conv-1']
+            ['title' s+'Ship setup']
+            ['folder_id' s+'fld-work']
+            ['model' s+'anthropic/claude-sonnet-4.5']
+            ['reasoning_effort' s+'high']
+            ['created_at' n+'1001']
+            ['updated_at' n+'2000']
+            ['turns' a+~[(jobj ~[['role' s+'user'] ['content' s+'hi']]) (jobj ~[['role' s+'assistant'] ['content' s+'hello']])]]
+        ==
+    ==
+  =/  s2=json  ?:(?=(%& -.r2) p.r2 s1)
+  ::  Renaming conversation updates title
+  =/  r3=(each json @t)
+    %+  apply-conv-store-action:helper  s2
+    (jobj ~[['action' s+'rename-conversation'] ['id' s+'conv-1'] ['title' s+'Renamed chat'] ['updated_at' n+'3000']])
+  =/  s3=json  ?:(?=(%& -.r3) p.r3 s2)
+  ::  Deleting folder keeps conversation and unfiles it (folder_id = '')
+  =/  r4=(each json @t)
+    %+  apply-conv-store-action:helper  s3
+    (jobj ~[['action' s+'delete-folder'] ['id' s+'fld-work']])
+  =/  s4=json  ?:(?=(%& -.r4) p.r4 s3)
+  ::  Invalid id is rejected
+  =/  bad=(each json @t)
+    %+  apply-conv-store-action:helper  s4
+    (jobj ~[['action' s+'delete-conversation'] ['id' s+'../evil']])
+  =/  c4=(list json)  (ga:helper s4 'conversations')
+  ;:  weld
+    (expect-eq:test !>(%.y) !>(?=(%& -.r1)))
+    (expect-eq:test !>(%.y) !>(?=(%& -.r2)))
+    (expect-eq:test !>(%.y) !>(?=(%& -.r3)))
+    (expect-eq:test !>(%.y) !>(?=(%& -.r4)))
+    (expect-eq:test !>(%.n) !>(?=(%& -.bad)))
+    (expect-eq:test !>(0) !>((lent (ga:helper s4 'folders'))))
+    (expect-eq:test !>(1) !>((lent c4)))
+    (expect-eq:test !>('Renamed chat') !>((gs:helper (snag 0 c4) 'title')))
+    (expect-eq:test !>('') !>((gs:helper (snag 0 c4) 'folder_id')))
+  ==
 --

@@ -19,6 +19,7 @@
 /<  app-js         shell/ui/app.js
 /<  permit-summary-js  shell/ui/permit-summary.js
 /<  inbox-util-js      shell/ui/inbox-util.js
+/<  ask-chat-util-js   shell/ui/ask-chat-util.js
 /<  push-js        shell/ui/push.js
 /<  trinity-bar-js   shell/ui/trinity-bar.js
 /<  trinity-bar-css  shell/ui/trinity-bar.css
@@ -107,6 +108,7 @@
           [%over %& [/ui %'app.js'] [[/ %mime] app-js]]
           [%over %& [/ui %'permit-summary.js'] [[/ %mime] permit-summary-js]]
           [%over %& [/ui %'inbox-util.js'] [[/ %mime] inbox-util-js]]
+          [%over %& [/ui %'ask-chat-util.js'] [[/ %mime] ask-chat-util-js]]
           [%over %& [/ui %'push.js'] [[/ %mime] push-js]]
           [%over %& [/ui %'trinity-bar.js'] [[/ %mime] trinity-bar-js]]
           [%over %& [/ui %'trinity-bar.css'] [[/ %mime] trinity-bar-css]]
@@ -243,6 +245,9 @@
           ::  +read-launcher supplies the defaults, so a setting nobody has
           ::  touched is not written down.
           [%fall %& [/ %'launcher.json'] [[/ %json] [%o ~]]]
+          ::  ask-conversations.json: persisted two-pane AI conversations and
+          ::  optional folders/projects, owned by this ship's shell.
+          [%fall %& [/ %'ask-conversations.json'] [[/ %json] empty-conv-store:helper]]
           ::  hidden-tiles.json: the user's launcher preference — the set of
           ::  tile names hidden from the home grid, toggled from the UI. This
           ::  replaces the old hardcoded hidden set (any tile can be hidden or
@@ -663,12 +668,28 @@
         ::  and configured assistant name (never includes keys)
         ?:  &(=('GET' method.request.req) ?=([%helper %status ~] suffix))
           (serve-helper-status rail eyre-id)
-        ::  POST /apps/grubbery/helper/ask {prompt, history?} → ask shell AI assistant
-        ::  with live ship context (non-streaming JSON compatibility route)
+        ::  GET /apps/grubbery/helper/models → Armillary configured default
+        ::  and primary models (zero external I/O, never includes keys)
+        ?:  &(=('GET' method.request.req) ?=([%helper %models ~] suffix))
+          (serve-helper-models eyre-id)
+        ::  GET /apps/grubbery/helper/models/upstream → live /models catalog
+        ::  exposed by Armillary's configured base_url (e.g. OpenRouter lease
+        ::  or Armillary /v1/models), proxied server-side with Armillary's key
+        ?:  &(=('GET' method.request.req) ?=([%helper %models %upstream ~] suffix))
+          (serve-helper-models-upstream eyre-id)
+        ::  GET /apps/grubbery/helper/conversations → persisted AI chats/folders
+        ?:  &(=('GET' method.request.req) ?=([%helper %conversations ~] suffix))
+          (serve-helper-conversations-get rail eyre-id)
+        ::  POST /apps/grubbery/helper/conversations → create/update/delete chats
+        ::  and folders (CSRF-validated)
+        ?:  &(=('POST' method.request.req) ?=([%helper %conversations ~] suffix))
+          (serve-helper-conversations-post rail eyre-id req)
+        ::  POST /apps/grubbery/helper/ask {prompt, history?, model?, reasoning_effort?}
+        ::  → ask shell AI assistant with live ship context
         ?:  &(=('POST' method.request.req) ?=([%helper %ask ~] suffix))
           (serve-helper-ask rail eyre-id req)
-        ::  POST /apps/grubbery/helper/stream {prompt, history?} → streaming
-        ::  SSE chat response with live token deltas and usage metrics
+        ::  POST /apps/grubbery/helper/stream {prompt, history?, model?, reasoning_effort?}
+        ::  → streaming SSE chat response with live token deltas and usage metrics
         ?:  &(=('POST' method.request.req) ?=([%helper %stream ~] suffix))
           (serve-helper-stream rail eyre-id req)
         ::  GET /apps/grubbery/update-window: the ship's update window
@@ -1052,6 +1073,7 @@
         ?:  ?|  ?=([%'app.js' ~] suffix)
                 ?=([%'permit-summary.js' ~] suffix)
                 ?=([%'inbox-util.js' ~] suffix)
+                ?=([%'ask-chat-util.js' ~] suffix)
                 ?=([%'push.js' ~] suffix)
                 ?=([%'trinity-bar.js' ~] suffix)
                 ?=([%'trinity-bar.css' ~] suffix)
@@ -5267,44 +5289,118 @@
   ?.  ?=([~ %file *] vw)  (pure:m ~)
   ?:  (is-boom:tarball sang.u.vw)  (pure:m ~)
   (pure:m (mole |.(!<(json (need-vase:tarball sang.u.vw)))))
+::  +read-provider-kinds: map Armillary provider id -> kind (no secrets).
+::  Supports both array-of-objects and map-keyed providers.json layouts.
+::
+++  read-provider-kinds
+  |=  base=path
+  =/  m  (fiber:fiber:nexus ,(map @t @t))
+  ^-  form:m
+  ;<  pj=(unit json)  bind:m  (peek-json-soft base %'providers.json')
+  ?~  pj  (pure:m *(map @t @t))
+  ?:  ?=([%o *] u.pj)
+    %-  pure:m
+    %-  malt
+    %+  murn  ~(tap by p.u.pj)
+    |=  [key=@t j=json]
+    ^-  (unit [@t @t])
+    =/  raw-id=@t  (gs:helper j 'id')
+    =/  id=@t  ?:(=('' raw-id) key raw-id)
+    =/  k=@t   (gs:helper j 'kind')
+    ?:(|(=('' id) =('' k)) ~ `[id k])
+  ?.  ?=([%a *] u.pj)  (pure:m *(map @t @t))
+  %-  pure:m
+  %-  malt
+  %+  murn  p.u.pj
+  |=  j=json
+  ^-  (unit [@t @t])
+  =/  id=@t  (gs:helper j 'id')
+  =/  k=@t   (gs:helper j 'kind')
+  ?:(|(=('' id) =('' k)) ~ `[id k])
+::  +read-armillary-bundle: read Armillary's local state files plus evaluated
+::  armillary-state (zero remote network I/O, never leaks secrets to callers
+::  unless explicitly using base-url/key for outbound server requests).
+::
+++  read-armillary-bundle
+  =/  m
+    %-  fiber:fiber:nexus
+    ,[arm=armillary-state:helper inf=json lease=(unit json) cat=(unit json) pk=(map @t @t)]
+  ^-  form:m
+  ;<  base=(unit path)  bind:m  find-armillary-base
+  ?~  base
+    (pure:m [(eval-armillary:helper ~ ~ ~ ~ ~ ~ ~) ~ ~ ~ *(map @t @t)])
+  ;<  inf=(unit json)     bind:m  (peek-json-soft u.base %'app-inference.json')
+  ;<  view=(unit json)    bind:m  (peek-json-soft u.base %'view.json')
+  ;<  vend=(unit json)    bind:m  (peek-json-soft u.base %'vendor.json')
+  ;<  lease=(unit json)   bind:m  (peek-json-soft u.base %'lease.json')
+  ;<  cat-pub=(unit json)  bind:m  (peek-json-soft u.base %'catalog-public.json')
+  ;<  our=@p              bind:m  get-our:io
+  =/  our-txt=@t  (scot %p our)
+  =/  vship=@t
+    (first-non-empty:helper ~[(gs:helper (fall vend ~) 'ship') (gs:helper (fall view ~) 'vendor')])
+  =/  self-vend=?  =(our-txt vship)
+  ;<  cat-own=(unit json)  bind:m
+    ?.  self-vend  (pure:(fiber:fiber:nexus ,(unit json)) ~)
+    (peek-json-soft u.base %'catalog.json')
+  =/  cat=(unit json)  ?^(cat-own cat-own cat-pub)
+  ;<  acct=(unit json)    bind:m
+    ?.  self-vend  (pure:(fiber:fiber:nexus ,(unit json)) ~)
+    (peek-json-soft (weld u.base /accounts/[our-txt]) %'account.json')
+  ;<  settings=(unit json)  bind:m
+    ?.  self-vend  (pure:(fiber:fiber:nexus ,(unit json)) ~)
+    (peek-json-soft u.base %'settings.json')
+  ;<  pk=(map @t @t)  bind:m
+    ?.  self-vend  (pure:(fiber:fiber:nexus ,(map @t @t)) *(map @t @t))
+    (read-provider-kinds u.base)
+  =/  live-free=(unit ?)
+    ?~  settings  ~
+    =/  v=json  (gj:helper u.settings 'own_free')
+    ?.  ?=([%b *] v)  ~
+    `p.v
+  =/  arm=armillary-state:helper
+    %:  eval-armillary:helper
+      (fall inf ~)
+      (fall view ~)
+      (fall vend ~)
+      acct
+      lease
+      cat
+      live-free
+    ==
+  (pure:m [arm (fall inf ~) lease cat pk])
 ::  +read-armillary-state: read Armillary's local state files (zero remote
 ::  network I/O) and determine whether the helper is configured and funded.
 ::
 ++  read-armillary-state
   =/  m  (fiber:fiber:nexus ,armillary-state:helper)
   ^-  form:m
-  ;<  base=(unit path)  bind:m  find-armillary-base
-  ?~  base  (pure:m (eval-armillary:helper ~ ~ ~ ~ ~ ~ ~))
-  ;<  inf=(unit json)     bind:m  (peek-json-soft u.base %'app-inference.json')
-  ;<  view=(unit json)    bind:m  (peek-json-soft u.base %'view.json')
-  ;<  vend=(unit json)    bind:m  (peek-json-soft u.base %'vendor.json')
-  ;<  lease=(unit json)   bind:m  (peek-json-soft u.base %'lease.json')
-  ;<  cat=(unit json)     bind:m  (peek-json-soft u.base %'catalog-public.json')
-  ;<  our=@p              bind:m  get-our:io
-  =/  our-txt=@t  (scot %p our)
-  =/  vship=@t
-    (first-non-empty:helper ~[(gs:helper (fall vend ~) 'ship') (gs:helper (fall view ~) 'vendor')])
-  ;<  acct=(unit json)    bind:m
-    ?.  =(our-txt vship)  (pure:(fiber:fiber:nexus ,(unit json)) ~)
-    (peek-json-soft (weld u.base /accounts/[our-txt]) %'account.json')
-  ;<  settings=(unit json)  bind:m
-    ?.  =(our-txt vship)  (pure:(fiber:fiber:nexus ,(unit json)) ~)
-    (peek-json-soft u.base %'settings.json')
-  =/  live-free=(unit ?)
-    ?~  settings  ~
-    =/  v=json  (gj:helper u.settings 'own_free')
-    ?.  ?=([%b *] v)  ~
-    `p.v
-  %-  pure:m
-  %:  eval-armillary:helper
-    (fall inf ~)
-    (fall view ~)
-    (fall vend ~)
-    acct
-    lease
-    cat
-    live-free
-  ==
+  ;<  b=[arm=armillary-state:helper inf=json lease=(unit json) cat=(unit json) pk=(map @t @t)]
+    bind:m  read-armillary-bundle
+  (pure:m arm.b)
+::  +model-provider-kind: look up a model's Armillary provider kind (if local)
+::
+++  model-provider-kind
+  |=  [req-model=@t cat=(unit json) pk=(map @t @t)]
+  ^-  @t
+  ?~  cat  ''
+  ?.  ?=([%a *] u.cat)  ''
+  =/  rows=(list json)  p.u.cat
+  |-  ^-  @t
+  ?~  rows  ''
+  ?:  =(req-model (gs:helper i.rows 'id'))
+    =/  prov=@t  (gs:helper i.rows 'provider')
+    ?:(=('' prov) '' (fall (~(get by pk) prov) ''))
+  $(rows t.rows)
+::  +model-uses-openrouter-reasoning: choose OpenRouter's `reasoning.effort`
+::  wire format when routing through OpenRouter, else OpenAI `reasoning_effort`.
+::
+++  model-uses-openrouter-reasoning
+  |=  [arm=armillary-state:helper req-model=@t pkind=@t]
+  ^-  ?
+  ?:  |(=('lease' mode.arm) (is-openrouter-url:helper base-url.arm))  &
+  ?:  =('openrouter' pkind)  &
+  ?:  !=('' pkind)  |
+  ?=(^ (find "/" (trip req-model)))
 ::  +helper-hhmm: minutes of day -> "HH:MM"
 ::
 ++  helper-hhmm
@@ -5494,6 +5590,36 @@
   ?.  ?=(%finished -.r)  (pure:m [%cancel 0 ''])
   =/  txt=@t  ?~(full-file.r '' q.data.u.full-file.r)
   (pure:m [%ok status-code.response-header.r txt])
+::  +helper-fetch-get: bounded outbound authenticated GET through /sys/iris
+::
+++  helper-fetch-get
+  |=  [url=@t api-key=@t span=@dr]
+  =/  m  (fiber:fiber:nexus ,[kind=?(%ok %cancel %timeout) status=@ud body=@t])
+  ^-  form:m
+  =/  heads=(list [@t @t])
+    :~  ['accept' 'application/json']
+        ['authorization' (rap 3 'Bearer ' api-key ~)]
+    ==
+  =/  req=request:http  [%'GET' url heads ~]
+  ;<  dead-wir=wire  bind:m  (nonce:io /helper-get)
+  ;<  ~  bind:m  (send-request:io req)
+  ;<  now=@da  bind:m  get-time:io
+  ;<  ~  bind:m  (set-timer:io dead-wir (add now span))
+  |-  ^-  form:m
+  ;<  got=helper-fetch-in  bind:m  (take-helper-fetch dead-wir ~)
+  ?:  ?=(%ping -.got)  $
+  ?:  ?=(%cancel -.got)
+    ;<  ~  bind:m  (cancel-timer:io dead-wir)
+    (pure:m [%cancel 0 ''])
+  ?:  ?=(%timeout -.got)
+    ;<  ~  bind:m  (cancel-timer:io dead-wir)
+    (pure:m [%timeout 0 ''])
+  =/  r=client-response:iris  resp.got
+  ?:  ?=(%progress -.r)  $
+  ;<  ~  bind:m  (cancel-timer:io dead-wir)
+  ?.  ?=(%finished -.r)  (pure:m [%cancel 0 ''])
+  =/  txt=@t  ?~(full-file.r '' q.data.u.full-file.r)
+  (pure:m [%ok status-code.response-header.r txt])
 ::  +helper-sse-header: SSE response header disabling proxy buffering
 ::  (omits hop-by-hop connection header for HTTP/2 compatibility).
 ::
@@ -5504,19 +5630,26 @@
       ['cache-control' 'no-cache']
       ['x-accel-buffering' 'no']
   ==
+::  +validate-helper-post-cap: enforce JSON content-type, same-origin check,
+::  and caller-specified body cap on helper POST routes.
+::
+++  validate-helper-post-cap
+  |=  [req=inbound-request:eyre max-bytes=@ud]
+  ^-  (unit [@ud @t])
+  ?.  (is-json-content-type:helper header-list.request.req)
+    `[415 'Content-Type: application/json required']
+  ?.  (check-same-origin:helper header-list.request.req)
+    `[403 'Cross-origin request forbidden']
+  ?:  &(?=(^ body.request.req) (gth p.u.body.request.req max-bytes))
+    `[413 'Request body too large']
+  ~
 ::  +validate-helper-post: enforce JSON content-type, same-origin check,
 ::  and a 64 KB body cap on POST /helper/{ask,stream}.
 ::
 ++  validate-helper-post
   |=  req=inbound-request:eyre
   ^-  (unit [@ud @t])
-  ?.  (is-json-content-type:helper header-list.request.req)
-    `[415 'Content-Type: application/json required']
-  ?.  (check-same-origin:helper header-list.request.req)
-    `[403 'Cross-origin request forbidden']
-  ?:  &(?=(^ body.request.req) (gth p.u.body.request.req 65.536))
-    `[413 'Request body too large']
-  ~
+  (validate-helper-post-cap req 65.536)
 ::  +send-helper-sse: emit one named JSON SSE event on an open stream
 ::
 ++  send-helper-sse
@@ -5591,6 +5724,10 @@
     ;<  ~  bind:m
       (send-helper-sse eyre-id 'delta' (pairs:enjs:format ~[['text' s+text.i.ds]]))
     $(ds t.ds, sent &)
+      %thinking
+    ;<  ~  bind:m
+      (send-helper-sse eyre-id 'thinking' (pairs:enjs:format ~[['text' s+text.i.ds]]))
+    $(ds t.ds)
       %model
     $(ds t.ds, used-model model.i.ds)
       %finish
@@ -5606,7 +5743,7 @@
 ::  mode or fallback) with SSE keepalive heartbeats and stream UTF-8 chunks.
 ::
 ++  stream-via-nonstreaming
-  |=  [eyre-id=@ta arm=armillary-state:helper aname=@t body=json]
+  |=  [eyre-id=@ta arm=armillary-state:helper aname=@t req-model=@t body=json]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
   ;<  res=[kind=?(%ok %cancel %timeout) status=@ud body=@t]  bind:m
@@ -5654,7 +5791,7 @@
   =/  chunks=(list @t)  (chunk-text-utf8:helper answer.p.reply 32)
   ;<  ~  bind:m  (emit-helper-chunks eyre-id chunks)
   =/  used-model=@t
-    ?:(=('' model.p.reply) model.after model.p.reply)
+    ?:(=('' model.p.reply) req-model model.p.reply)
   ;<  ~  bind:m
     %^  send-helper-sse  eyre-id  'done'
     (helper-done-json used-model truncated.p.reply usage.p.reply after aname)
@@ -5668,6 +5805,7 @@
   |=  $:  eyre-id=@ta
           arm=armillary-state:helper
           aname=@t
+          req-model=@t
           stream-body=json
           fallback-body=json
       ==
@@ -5695,7 +5833,7 @@
   =/  buf=@t  ''
   =/  consumed=@ud  0
   =/  sent=?  |
-  =/  used-model=@t  model.arm
+  =/  used-model=@t  req-model
   =/  truncated=?  |
   =/  usage=(unit chat-usage:helper)  ~
   =/  stream-err=@t  ''
@@ -5762,7 +5900,7 @@
   ?.  &((gte sc 200) (lth sc 300))
     ::  If upstream rejected stream=true before any token went out, fall back cleanly
     ?:  &(!sent |(=(400 sc) =(422 sc) =(501 sc)))
-      (stream-via-nonstreaming eyre-id arm aname fallback-body)
+      (stream-via-nonstreaming eyre-id arm aname req-model fallback-body)
     ;<  after=armillary-state:helper  bind:m  read-armillary-state
     =/  [code=@ud msg=@t]  (helper-upstream-error-msg sc full-txt)
     ;<  ~  bind:m
@@ -5812,7 +5950,7 @@
           ['status' (status-json-with-name:helper after aname)]
       ==
     (send-kick:http-res:io eyre-id)
-  =/  final-model=@t  ?:(=('' used-model.st) model.after used-model.st)
+  =/  final-model=@t  ?:(=('' used-model.st) req-model used-model.st)
   ;<  ~  bind:m
     %^  send-helper-sse  eyre-id  'done'
     (helper-done-json final-model truncated.st usage.st after aname)
@@ -5834,6 +5972,123 @@
   ;<  arm=armillary-state:helper  bind:m  read-armillary-state
   ;<  aname=@t  bind:m  (read-assistant-name rail)
   (send-helper-json eyre-id 200 (status-json-with-name:helper arm aname))
+::  +serve-helper-models: GET /apps/grubbery/helper/models
+::  Returns Armillary's configured default and primary chat models directly
+::  from local Armillary state (zero secrets, zero hardcoded defaults).
+::
+++  serve-helper-models
+  |=  eyre-id=@ta
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  b=[arm=armillary-state:helper inf=json lease=(unit json) cat=(unit json) pk=(map @t @t)]
+    bind:m  read-armillary-bundle
+  (send-helper-json eyre-id 200 (build-armillary-models-json:helper arm.b inf.b lease.b cat.b pk.b))
+::  +looks-like-json-body: verify first non-whitespace byte is '{' or '['
+::
+++  looks-like-json-body
+  |=  txt=@t
+  ^-  ?
+  =/  len=@ud  (met 3 txt)
+  =/  i=@ud  0
+  |-  ^-  ?
+  ?:  (gte i len)  |
+  =/  c=@tD  (cut 3 [i 1] txt)
+  ?:  |(=(32 c) =(9 c) =(10 c) =(13 c))  $(i +(i))
+  |(=(123 c) =(91 c))
+::  +serve-helper-models-upstream: GET /apps/grubbery/helper/models/upstream
+::  Server-side authenticated proxy of Armillary's <base_url>/models so the
+::  browser can search any additional OpenRouter model exposed by Armillary
+::  without ever exposing the Bearer key or parsing 1.5 MB JSON in Nock.
+::
+++  serve-helper-models-upstream
+  |=  eyre-id=@ta
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  arm=armillary-state:helper  bind:m  read-armillary-state
+  ?.  &(configured.arm (safe-upstream-url:helper base-url.arm))
+    %^  send-helper-json  eyre-id  503
+    (pairs:enjs:format ~[['error' s+'Armillary is not configured on this ship.']])
+  ;<  res=[kind=?(%ok %cancel %timeout) status=@ud body=@t]  bind:m
+    (helper-fetch-get (models-url:helper base-url.arm) key.arm ~s30)
+  ?:  ?=(%timeout kind.res)
+    %^  send-helper-json  eyre-id  504
+    (pairs:enjs:format ~[['error' s+'Timed out loading models from Armillary upstream.']])
+  ?:  ?=(%cancel kind.res)
+    %^  send-helper-json  eyre-id  502
+    (pairs:enjs:format ~[['error' s+'Could not reach Armillary models endpoint.']])
+  ?.  &((gte status.res 200) (lth status.res 300))
+    =/  [code=@ud msg=@t]  (helper-upstream-error-msg status.res body.res)
+    %^  send-helper-json  eyre-id  code
+    (pairs:enjs:format ~[['error' s+msg]])
+  =/  blen=@ud  (met 3 body.res)
+  ?:  |(=(0 blen) (gth blen 8.388.608) !(looks-like-json-body body.res))
+    %^  send-helper-json  eyre-id  502
+    (pairs:enjs:format ~[['error' s+'Invalid models catalog response from upstream.']])
+  =/  bod=octs  [blen body.res]
+  %-  send-simple:http-res:io
+  :+  eyre-id
+    :-  200
+    :~  ['content-type' 'application/json']
+        ['cache-control' 'private, max-age=300']
+        ['x-content-type-options' 'nosniff']
+    ==
+  `bod
+::  +read-conv-store: read /ask-conversations.json with empty default
+::
+++  read-conv-store
+  |=  rail=rail:tarball
+  =/  m  (fiber:fiber:nexus ,json)
+  ^-  form:m
+  ;<  cur=(unit json)  bind:m
+    (peek-as:io (nex-road:io rail [%& / %'ask-conversations.json']) ,json)
+  (pure:m (fall cur empty-conv-store:helper))
+::  +serve-helper-conversations-get: GET /apps/grubbery/helper/conversations
+::
+++  serve-helper-conversations-get
+  |=  [rail=rail:tarball eyre-id=@ta]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  store=json  bind:m  (read-conv-store rail)
+  (send-helper-json eyre-id 200 store)
+::  +serve-helper-conversations-post: POST /apps/grubbery/helper/conversations
+::  Note: single-user ship store; browser serializes POSTs via askPersistChain.
+::
+++  serve-helper-conversations-post
+  |=  [rail=rail:tarball eyre-id=@ta req=inbound-request:eyre]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  =/  bad=(unit [@ud @t])  (validate-helper-post-cap req 1.048.576)
+  ?^  bad
+    %^  send-helper-json  eyre-id  -.u.bad
+    (pairs:enjs:format ~[['error' s++.u.bad]])
+  =/  jon=json
+    %+  fall  (de:json:html ?~(body.request.req '' q.u.body.request.req))
+    *json
+  ;<  cur=json  bind:m  (read-conv-store rail)
+  =/  res=(each json @t)  (apply-conv-store-action:helper cur jon)
+  ?:  ?=(%| -.res)
+    =/  code=@ud
+      ?:  |(=('conversation not found' p.res) =('folder not found' p.res))  404
+      400
+    %^  send-helper-json  eyre-id  code
+    (pairs:enjs:format ~[['error' s+p.res]])
+  ;<  ~  bind:m
+    %+  over:io  (nex-road:io rail [%& / %'ask-conversations.json'])
+    [[/ %json] p.res]
+  (send-helper-json eyre-id 200 p.res)
+::  +resolve-request-model: accept explicit validated model id (rejecting
+::  disabled or transcription catalog rows) or Armillary default
+::
+++  resolve-request-model
+  |=  [jon=json default-model=@t cat=(unit json)]
+  ^-  (each @t @t)
+  =/  raw=@t  (gs:helper jon 'model')
+  ?:  =('' raw)  [%& default-model]
+  =/  ok=(unit @t)  (sanitize-model-id:helper raw)
+  ?~  ok  [%| 'invalid model id']
+  =/  blocked=(set @t)  (blocked-catalog-ids:helper cat)
+  ?:  (~(has in blocked) u.ok)  [%| 'model not available for chat']
+  [%& u.ok]
 ::  +serve-helper-stream: POST /apps/grubbery/helper/stream
 ::
 ++  serve-helper-stream
@@ -5851,7 +6106,9 @@
   ?:  =('' prompt)
     %^  send-helper-json  eyre-id  400
     (pairs:enjs:format ~[['error' s+'prompt required']])
-  ;<  arm=armillary-state:helper  bind:m  read-armillary-state
+  ;<  b=[arm=armillary-state:helper inf=json lease=(unit json) cat=(unit json) pk=(map @t @t)]
+    bind:m  read-armillary-bundle
+  =/  arm=armillary-state:helper  arm.b
   ;<  aname=@t  bind:m  (read-assistant-name rail)
   ?.  configured.arm
     %^  send-helper-json  eyre-id  503
@@ -5865,23 +6122,42 @@
     :~  ['error' s+'Your Armillary balance is empty. Top up to continue chatting.']
         ['status' (status-json-with-name:helper arm aname)]
     ==
+  =/  mres=(each @t @t)  (resolve-request-model jon model.arm cat.b)
+  ?:  ?=(%| -.mres)
+    %^  send-helper-json  eyre-id  400
+    (pairs:enjs:format ~[['error' s+p.mres]])
+  =/  req-model=@t  p.mres
+  =/  raw-pk=@t  (model-provider-kind req-model cat.b pk.b)
+  =/  pkind=@t
+    ?:  !=('' raw-pk)  raw-pk
+    ?:  |(=('lease' mode.arm) (is-openrouter-url:helper base-url.arm))  'openrouter'
+    ''
+  =/  or-style=?  (model-uses-openrouter-reasoning arm req-model pkind)
+  =/  eff-cap=@t
+    (server-effort-ceiling:helper req-model or-style pkind (gs:helper jon 'reasoning_max_effort'))
+  =/  eff=(unit @t)
+    (resolve-reasoning-effort:helper (gs:helper jon 'reasoning_effort') eff-cap or-style)
   =/  hist=(list chat-turn:helper)  (parse-history:helper jon)
   ;<  ctx=ship-context:helper  bind:m  (gather-ship-context rail arm)
   =/  sys=@t  (build-system-prompt-named:helper q.q.helper-prompt aname ctx)
-  =/  nonstream-body=json  (build-chat-body:helper model.arm sys hist prompt)
+  =/  nonstream-body=json
+    (build-chat-body-opts:helper req-model sys hist prompt | eff or-style)
   ;<  ~  bind:m  (send-header:http-res:io eyre-id helper-sse-header)
-  ;<  ~  bind:m
-    %^  send-helper-sse  eyre-id  'meta'
-    %-  pairs:enjs:format
-    :~  ['model' s+model.arm]
+  =/  meta-fields=(list [@t json])
+    :~  ['model' s+req-model]
         ['assistant_name' s+aname]
         ['mode' s+mode.arm]
         ['streaming' b+(supports-upstream-stream:helper arm)]
     ==
+  =?  meta-fields  ?=(^ eff)
+    (snoc meta-fields ['reasoning_effort' s+u.eff])
+  ;<  ~  bind:m
+    (send-helper-sse eyre-id 'meta' (pairs:enjs:format meta-fields))
   ?:  (supports-upstream-stream:helper arm)
-    =/  stream-body=json  (build-stream-chat-body:helper model.arm sys hist prompt)
-    (stream-via-upstream-sse eyre-id arm aname stream-body nonstream-body)
-  (stream-via-nonstreaming eyre-id arm aname nonstream-body)
+    =/  stream-body=json
+      (build-chat-body-opts:helper req-model sys hist prompt & eff or-style)
+    (stream-via-upstream-sse eyre-id arm aname req-model stream-body nonstream-body)
+  (stream-via-nonstreaming eyre-id arm aname req-model nonstream-body)
 ::  +serve-helper-ask: POST /apps/grubbery/helper/ask
 ::
 ++  serve-helper-ask
@@ -5899,7 +6175,9 @@
   ?:  =('' prompt)
     %^  send-helper-json  eyre-id  400
     (pairs:enjs:format ~[['error' s+'prompt required']])
-  ;<  arm=armillary-state:helper  bind:m  read-armillary-state
+  ;<  b=[arm=armillary-state:helper inf=json lease=(unit json) cat=(unit json) pk=(map @t @t)]
+    bind:m  read-armillary-bundle
+  =/  arm=armillary-state:helper  arm.b
   ;<  aname=@t  bind:m  (read-assistant-name rail)
   ?.  configured.arm
     %^  send-helper-json  eyre-id  503
@@ -5913,10 +6191,25 @@
     :~  ['error' s+'Your Armillary balance is empty. Top up in Armillary to ask questions.']
         ['status' (status-json-with-name:helper arm aname)]
     ==
+  =/  mres=(each @t @t)  (resolve-request-model jon model.arm cat.b)
+  ?:  ?=(%| -.mres)
+    %^  send-helper-json  eyre-id  400
+    (pairs:enjs:format ~[['error' s+p.mres]])
+  =/  req-model=@t  p.mres
+  =/  raw-pk=@t  (model-provider-kind req-model cat.b pk.b)
+  =/  pkind=@t
+    ?:  !=('' raw-pk)  raw-pk
+    ?:  |(=('lease' mode.arm) (is-openrouter-url:helper base-url.arm))  'openrouter'
+    ''
+  =/  or-style=?  (model-uses-openrouter-reasoning arm req-model pkind)
+  =/  eff-cap=@t
+    (server-effort-ceiling:helper req-model or-style pkind (gs:helper jon 'reasoning_max_effort'))
+  =/  eff=(unit @t)
+    (resolve-reasoning-effort:helper (gs:helper jon 'reasoning_effort') eff-cap or-style)
   =/  hist=(list chat-turn:helper)  (parse-history:helper jon)
   ;<  ctx=ship-context:helper  bind:m  (gather-ship-context rail arm)
   =/  sys=@t  (build-system-prompt-named:helper q.q.helper-prompt aname ctx)
-  =/  body=json  (build-chat-body:helper model.arm sys hist prompt)
+  =/  body=json  (build-chat-body-opts:helper req-model sys hist prompt | eff or-style)
   ;<  res=[kind=?(%ok %cancel %timeout) status=@ud body=@t]  bind:m
     (helper-fetch-post (chat-url:helper base-url.arm) key.arm body ~m2 ~)
   ::  re-read status after the call so self-vendor balance updates immediately
@@ -5949,13 +6242,15 @@
         ['status' (status-json-with-name:helper after aname)]
     ==
   =/  used-model=@t
-    ?:(=('' model.p.reply) model.after model.p.reply)
+    ?:(=('' model.p.reply) req-model model.p.reply)
   =/  fields=(list [@t json])
     :~  ['answer' s+answer.p.reply]
         ['model' s+used-model]
         ['truncated' b+truncated.p.reply]
         ['status' (status-json-with-name:helper after aname)]
     ==
+  =?  fields  ?=(^ eff)
+    (snoc fields ['reasoning_effort' s+u.eff])
   =?  fields  ?=(^ usage.p.reply)
     (snoc fields ['usage' (usage-json:helper u.usage.p.reply)])
   (send-helper-json eyre-id 200 (pairs:enjs:format fields))

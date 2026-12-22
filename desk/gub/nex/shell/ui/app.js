@@ -4133,25 +4133,1160 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     updateTokenMeterUI();
   }
 
+  var askUtil = (function() {
+    var u = (typeof window !== 'undefined' && window.grubberyAskUtil) ||
+      (typeof globalThis !== 'undefined' && globalThis.grubberyAskUtil) || null;
+    if (u) return u;
+    return {
+      REASONING_NOTICE: 'Higher reasoning effort may increase response time and credit consumption.',
+      shortModelLabel: function(m) {
+        var id = (m && typeof m === 'object') ? (m.name || m.id || '') : String(m || '');
+        var s = id.indexOf('/');
+        return s >= 0 ? id.slice(s + 1) : id;
+      },
+      formatModelPricing: function() { return ''; },
+      formatContextLength: function() { return ''; },
+      normalizeArmillaryCatalog: function(localDoc, apiCat, upDoc, st) {
+        var def = (localDoc && localDoc.default_model) || (st && st.model) || '';
+        var prim = def ? [{ id: def, name: '', provider: '', isDefault: true, configured: true, primary: true, roles: ['default'], tags: [] }] : [];
+        var byId = Object.create(null);
+        if (def) byId[def] = prim[0];
+        return {
+          mode: (localDoc && localDoc.mode) || (st && st.mode) || 'none',
+          vendor: (localDoc && localDoc.vendor) || (st && st.vendor) || '',
+          defaultModel: def,
+          canSearchUpstream: !!(localDoc && localDoc.can_search_upstream),
+          openrouterUpstream: !!(localDoc && localDoc.openrouter_upstream),
+          upstreamLoaded: false,
+          primaryModels: prim,
+          additionalModels: [],
+          allModels: prim,
+          byId: byId
+        };
+      },
+      searchModels: function(cat) {
+        return { query: '', primary: (cat && cat.primaryModels) || [], additional: [], additionalTotal: 0 };
+      },
+      getReasoningCapabilities: function() {
+        return { supported: false, options: [], maxApiEffort: null, notice: '' };
+      },
+      resolveEffortForRequest: function() { return null; },
+      generateId: function(pre) { return (pre || 'chat') + '-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e6).toString(36); },
+      deriveConversationTitle: function(p) { return String(p || '').trim().slice(0, 56) || 'New chat'; },
+      createConversation: function(o) {
+        o = o || {};
+        var now = Date.now();
+        return {
+          id: o.id || ('chat-' + now.toString(36)),
+          title: o.title || 'New chat',
+          folder_id: o.folderId || o.folder_id || '',
+          model: o.model || '',
+          reasoning_effort: o.reasoningEffort || o.reasoning_effort || '',
+          created_at: now,
+          updated_at: now,
+          usage: { prompt: 0, completion: 0, total: 0, estimated: false, turns: 0 },
+          turns: Array.isArray(o.turns) ? o.turns.slice() : []
+        };
+      },
+      normalizeStore: function(raw) {
+        var r = (raw && typeof raw === 'object') ? raw : {};
+        return {
+          version: 1,
+          folders: Array.isArray(r.folders) ? r.folders : [],
+          conversations: Array.isArray(r.conversations) ? r.conversations : []
+        };
+      },
+      groupConversationsByFolder: function(store) {
+        var st = (store && typeof store === 'object') ? store : { folders: [], conversations: [] };
+        return { folders: [], unfiled: st.conversations || [], totalMatches: (st.conversations || []).length, totalConversations: (st.conversations || []).length };
+      },
+      formatRelativeTime: function() { return ''; }
+    };
+  })();
+
+  var askStore = { version: 1, folders: [], conversations: [] };
+  var askStoreLoaded = false;
+  var askActiveConvId = null;
+  var askDraftFolderId = '';
+  var askSelectedModel = '';
+  var askSelectedEffort = '';
+  var askConvQuery = '';
+  var askCollapsedFolders = Object.create(null);
+  var askRenamingKind = null;
+  var askRenamingId = null;
+  var askSidebarCollapsed = false;
+  var askSidebarMobileOpen = false;
+  var askModelPickerOpen = false;
+  var askModelQuery = '';
+  var askModelBrowseAll = false;
+  var askModelHighlightIdx = -1;
+  var askModelFlatItems = [];
+  var askModelsLocal = null;
+  var askApiCatalog = null;
+  var askUpstreamModels = null;
+  var askModelsLoading = false;
+  var askUpstreamLoading = false;
+  var askUpstreamLoadedAt = 0;
+  var askUpstreamFailedAt = 0;
+  var askUpstreamError = '';
+  var askPersistSeq = 0;
+  var askPersistChain = Promise.resolve();
+  var askModelCatalog = askUtil.normalizeArmillaryCatalog(null, null, null, helperStatus);
+  var askBeaconSource = null;
+  var askBalanceTimer = null;
+  var askBeaconDebounce = null;
+  var ASK_STORE_LS_KEY = 'grubbery-ask-store-v1';
+  var ASK_BEACON_URL = '/grubbery/api/keep/apps/shell.shell/desks/armillary.desk/desk/data/armillary.armillary_app/beacon/rev';
+
+  function getActiveModelId() {
+    return askSelectedModel || (askModelCatalog && askModelCatalog.defaultModel) || (helperStatus && helperStatus.model) || '';
+  }
+
+  function getActiveModelEntry() {
+    var id = getActiveModelId();
+    if (!id) return null;
+    if (askModelCatalog && askModelCatalog.byId && askModelCatalog.byId[id]) {
+      return askModelCatalog.byId[id];
+    }
+    return { id: id, name: '', provider: '', providerKind: '', tags: [] };
+  }
+
+  function getActiveReasoningCaps() {
+    var entry = getActiveModelEntry();
+    var mode = (askModelCatalog && askModelCatalog.mode) || (helperStatus && helperStatus.mode) || 'none';
+    return askUtil.getReasoningCapabilities(entry, mode);
+  }
+
+  function isUsingArmillaryDefault() {
+    var def = (askModelCatalog && askModelCatalog.defaultModel) || (helperStatus && helperStatus.model) || '';
+    return !askSelectedModel || (!!def && askSelectedModel === def);
+  }
+
+  function saveAskStoreLocal() {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) {
+        var safeStore = {
+          version: 1,
+          folders: Array.isArray(askStore.folders) ? askStore.folders : [],
+          conversations: (Array.isArray(askStore.conversations) ? askStore.conversations : []).map(function(c) {
+            return Object.assign({}, c, { turns: cleanTurnsForPersist(c.turns) });
+          })
+        };
+        localStorage.setItem(ASK_STORE_LS_KEY, JSON.stringify(safeStore));
+      }
+    } catch (e) {}
+  }
+
+  function loadAskStoreLocal() {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) {
+        var raw = localStorage.getItem(ASK_STORE_LS_KEY);
+        if (raw) return askUtil.normalizeStore(JSON.parse(raw));
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function persistAskStoreAction(payload) {
+    saveAskStoreLocal();
+    var seq = ++askPersistSeq;
+    var run = function() {
+      return fetch('/apps/grubbery/helper/conversations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      })
+        .then(function(r) { return r.ok ? r.json() : null; })
+        .then(function(serverStore) {
+          // Ignore stale responses if a newer mutation was queued or a stream is in flight
+          if (seq !== askPersistSeq || helperBusy) return;
+          if (serverStore && typeof serverStore === 'object' && Array.isArray(serverStore.conversations)) {
+            var localActive = askActiveConvId ? findAskConversation(askActiveConvId) : null;
+            var norm = askUtil.normalizeStore(serverStore);
+            // Carry over a local active conversation if the server has not received it yet
+            // (for example, if its initial upsert failed before a folder mutation).
+            if (localActive && payload.action !== 'delete-conversation') {
+              var hasRemote = norm.conversations.some(function(c) { return c.id === localActive.id; });
+              if (!hasRemote) norm.conversations.unshift(localActive);
+            }
+            askStore = norm;
+            saveAskStoreLocal();
+            if (askActiveConvId) {
+              var found = findAskConversation(askActiveConvId);
+              if (found) helperTurns = found.turns;
+            }
+            renderAskSidebar();
+          }
+        })
+        .catch(function() {});
+    };
+    askPersistChain = askPersistChain.then(run, run);
+    return askPersistChain;
+  }
+
+  function findAskConversation(id) {
+    if (!id) return null;
+    for (var i = 0; i < askStore.conversations.length; i++) {
+      if (askStore.conversations[i].id === id) return askStore.conversations[i];
+    }
+    return null;
+  }
+
+  function loadAskConversations() {
+    if (!askStoreLoaded) {
+      var cached = loadAskStoreLocal();
+      if (cached && (cached.conversations.length || cached.folders.length)) {
+        askStore = cached;
+        renderAskSidebar();
+      }
+    }
+    var runLoad = function() {
+      var seqAtStart = askPersistSeq;
+      return fetch('/apps/grubbery/helper/conversations')
+        .then(function(r) { return r.ok ? r.json() : null; })
+        .then(function(data) {
+          askStoreLoaded = true;
+          if (seqAtStart !== askPersistSeq || helperBusy) return;
+          if (!data || typeof data !== 'object' || !Array.isArray(data.conversations)) return;
+          var norm = askUtil.normalizeStore(data);
+          // Keep any active unsaved/streaming local conversation in memory
+          if (askActiveConvId) {
+            var localActive = findAskConversation(askActiveConvId);
+            var hasRemote = norm.conversations.some(function(c) { return c.id === askActiveConvId; });
+            if (localActive && !hasRemote) norm.conversations.unshift(localActive);
+          }
+          askStore = norm;
+          saveAskStoreLocal();
+          renderAskSidebar();
+        })
+        .catch(function() { askStoreLoaded = true; });
+    };
+    return askPersistChain.then(runLoad, runLoad);
+  }
+
+  function cleanTurnsForPersist(turns) {
+    return (Array.isArray(turns) ? turns : []).filter(function(t) {
+      return t && typeof t === 'object' && !t.streaming && (t.role === 'user' || t.role === 'assistant');
+    }).map(function(t) {
+      var o = { role: t.role, content: String(t.content || '') };
+      if (t.model) o.model = t.model;
+      if (t.reasoning_effort) o.reasoning_effort = t.reasoning_effort;
+      if (t.usage) o.usage = t.usage;
+      if (t.truncated) o.truncated = true;
+      if (t.stopped) o.stopped = true;
+      if (t.error) o.error = true;
+      if (t.errorText) o.errorText = t.errorText;
+      if (t.failed) o.failed = true;
+      if (t.emptyBalance) o.emptyBalance = true;
+      if (t.retryPrompt) o.retryPrompt = t.retryPrompt;
+      return o;
+    });
+  }
+
+  function ensureActiveConversation(firstPrompt) {
+    var conv = findAskConversation(askActiveConvId);
+    var now = Date.now();
+    if (!conv) {
+      conv = askUtil.createConversation({
+        title: firstPrompt ? askUtil.deriveConversationTitle(firstPrompt) : 'New chat',
+        folderId: askDraftFolderId || '',
+        model: askSelectedModel || '',
+        reasoningEffort: askSelectedEffort || '',
+        turns: helperTurns,
+        now: now
+      });
+      conv.turns = helperTurns;
+      conv.usage = Object.assign({}, helperSessionUsage);
+      askActiveConvId = conv.id;
+      askStore.conversations.unshift(conv);
+    } else {
+      if (firstPrompt && (!conv.title || conv.title === 'New chat')) {
+        conv.title = askUtil.deriveConversationTitle(firstPrompt);
+      }
+      conv.turns = helperTurns;
+      conv.model = askSelectedModel || '';
+      conv.reasoning_effort = askSelectedEffort || '';
+      conv.updated_at = now;
+      conv.usage = Object.assign({}, helperSessionUsage);
+    }
+    askStore.conversations.sort(function(a, b) { return (b.updated_at || 0) - (a.updated_at || 0); });
+    renderAskSidebar();
+    return conv;
+  }
+
+  function persistActiveConversation() {
+    var conv = findAskConversation(askActiveConvId);
+    if (!conv) return;
+    conv.turns = helperTurns;
+    conv.model = askSelectedModel || '';
+    conv.reasoning_effort = askSelectedEffort || '';
+    conv.usage = Object.assign({}, helperSessionUsage);
+    conv.updated_at = Date.now();
+    askStore.conversations.sort(function(a, b) { return (b.updated_at || 0) - (a.updated_at || 0); });
+    renderAskSidebar();
+    var wire = Object.assign({}, conv, { turns: cleanTurnsForPersist(conv.turns) });
+    persistAskStoreAction({ action: 'upsert-conversation', conversation: wire });
+  }
+
+  function rebuildModelCatalog() {
+    askModelCatalog = askUtil.normalizeArmillaryCatalog(
+      askModelsLocal,
+      askApiCatalog,
+      askUpstreamModels,
+      helperStatus
+    );
+    updateHelperBalanceUI();
+    if (askModelPickerOpen) renderAskModelPicker();
+  }
+
+  function loadUpstreamModels(force) {
+    if (askUpstreamLoading) return Promise.resolve();
+    var now = Date.now();
+    if (!force && askUpstreamModels && (now - askUpstreamLoadedAt < 300000)) {
+      return Promise.resolve();
+    }
+    if (!force && askUpstreamFailedAt && (now - askUpstreamFailedAt < 60000)) {
+      return Promise.resolve();
+    }
+    if (!helperStatus || !helperStatus.configured) return Promise.resolve();
+    askUpstreamLoading = true;
+    askUpstreamError = '';
+    if (askModelPickerOpen) renderAskModelPicker();
+    return fetch('/apps/grubbery/helper/models/upstream')
+      .then(function(r) {
+        return r.json().catch(function() { return null; }).then(function(d) {
+          if (!r.ok) throw new Error((d && d.error) || ('Upstream catalog unavailable (' + r.status + ')'));
+          return d;
+        });
+      })
+      .then(function(doc) {
+        if (!doc || (!Array.isArray(doc) && !Array.isArray(doc.data))) {
+          throw new Error('Upstream catalog returned an unrecognized response.');
+        }
+        askUpstreamLoading = false;
+        askUpstreamModels = doc;
+        askUpstreamLoadedAt = Date.now();
+        askUpstreamFailedAt = 0;
+        askUpstreamError = '';
+        rebuildModelCatalog();
+      })
+      .catch(function(err) {
+        askUpstreamLoading = false;
+        askUpstreamFailedAt = Date.now();
+        askUpstreamError = (err && err.message) || 'Could not load additional models.';
+        if (askModelPickerOpen) renderAskModelPicker();
+      });
+  }
+
+  function loadArmillaryModels(opts) {
+    if (askModelsLoading) return Promise.resolve();
+    askModelsLoading = true;
+    return Promise.all([
+      fetch('/apps/grubbery/helper/models').then(function(r) { return r.ok ? r.json() : null; }).catch(function() { return null; }),
+      fetch('/apps/armillary/api/catalog').then(function(r) { return r.ok ? r.json() : null; }).catch(function() { return null; })
+    ]).then(function(res) {
+      askModelsLoading = false;
+      if (res[0] && typeof res[0] === 'object') askModelsLocal = res[0];
+      if (Array.isArray(res[1])) askApiCatalog = res[1];
+      rebuildModelCatalog();
+      if ((opts && opts.includeUpstream) || (askModelCatalog.canSearchUpstream && !askUpstreamModels)) {
+        return loadUpstreamModels(false);
+      }
+    }).catch(function() {
+      askModelsLoading = false;
+      rebuildModelCatalog();
+    });
+  }
+
+  function syncAskSidebarAria() {
+    var btn = document.getElementById('ask-sidebar-toggle');
+    var view = document.getElementById('ask-view');
+    var isNarrow = typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth <= 860;
+    var open = isNarrow ? !!askSidebarMobileOpen : !askSidebarCollapsed;
+    if (view) {
+      if (isNarrow) {
+        view.classList.toggle('is-sidebar-mobile-open', !!askSidebarMobileOpen);
+        view.classList.remove('is-sidebar-collapsed');
+      } else {
+        view.classList.toggle('is-sidebar-collapsed', !!askSidebarCollapsed);
+        view.classList.remove('is-sidebar-mobile-open');
+      }
+    }
+    if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  function toggleAskSidebar(force) {
+    var isNarrow = typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth <= 860;
+    if (isNarrow) {
+      askSidebarMobileOpen = force === undefined ? !askSidebarMobileOpen : !!force;
+    } else {
+      if (force === undefined) askSidebarCollapsed = !askSidebarCollapsed;
+      else askSidebarCollapsed = !force;
+      askSidebarMobileOpen = false;
+    }
+    syncAskSidebarAria();
+  }
+
+  function openAskFolderForm() {
+    var form = document.getElementById('ask-folder-form');
+    var inp = document.getElementById('ask-folder-input');
+    if (form) form.style.display = '';
+    if (inp) { inp.value = ''; if (inp.focus) inp.focus(); }
+  }
+
+  function closeAskFolderForm() {
+    var form = document.getElementById('ask-folder-form');
+    var inp = document.getElementById('ask-folder-input');
+    if (form) form.style.display = 'none';
+    if (inp) inp.value = '';
+  }
+
+  function submitAskFolderForm(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    var inp = document.getElementById('ask-folder-input');
+    var name = inp ? String(inp.value || '').trim().slice(0, 64) : '';
+    if (!name) return;
+    var folder = { id: askUtil.generateId('fld'), name: name, created_at: Date.now() };
+    askStore.folders.push(folder);
+    closeAskFolderForm();
+    renderAskSidebar();
+    persistAskStoreAction({ action: 'create-folder', id: folder.id, name: folder.name, created_at: folder.created_at });
+  }
+
+  function toggleAskFolderCollapse(folderId) {
+    askCollapsedFolders[folderId] = !askCollapsedFolders[folderId];
+    renderAskSidebar();
+  }
+
+  function deleteAskFolder(folderId) {
+    askStore.folders = askStore.folders.filter(function(f) { return f.id !== folderId; });
+    for (var i = 0; i < askStore.conversations.length; i++) {
+      if (askStore.conversations[i].folder_id === folderId) {
+        askStore.conversations[i].folder_id = '';
+      }
+    }
+    if (askDraftFolderId === folderId) askDraftFolderId = '';
+    renderAskSidebar();
+    persistAskStoreAction({ action: 'delete-folder', id: folderId });
+  }
+
+  function startAskRename(kind, id) {
+    askRenamingKind = kind;
+    askRenamingId = id;
+    renderAskSidebar(true);
+    var ed = document.getElementById('ask-inline-rename');
+    if (ed && ed.focus) { ed.focus(); if (ed.select) ed.select(); }
+  }
+
+  function cancelAskRename() {
+    askRenamingKind = null;
+    askRenamingId = null;
+    renderAskSidebar(true);
+  }
+
+  function commitAskRename(kind, id, rawVal) {
+    var val = String(rawVal == null ? '' : rawVal).trim();
+    askRenamingKind = null;
+    askRenamingId = null;
+    if (!val) { renderAskSidebar(true); return; }
+    var now = Date.now();
+    if (kind === 'folder') {
+      var cleanF = val.slice(0, 64);
+      for (var i = 0; i < askStore.folders.length; i++) {
+        if (askStore.folders[i].id === id) { askStore.folders[i].name = cleanF; break; }
+      }
+      renderAskSidebar(true);
+      persistAskStoreAction({ action: 'rename-folder', id: id, name: cleanF });
+    } else if (kind === 'conv') {
+      var cleanC = val.slice(0, 120);
+      var conv = findAskConversation(id);
+      if (conv) { conv.title = cleanC; conv.updated_at = now; }
+      renderAskSidebar(true);
+      persistAskStoreAction({ action: 'rename-conversation', id: id, title: cleanC, updated_at: now });
+    }
+  }
+
+  function moveAskConversation(convId, folderId) {
+    var conv = findAskConversation(convId);
+    if (!conv) return;
+    conv.folder_id = folderId || '';
+    conv.updated_at = Date.now();
+    renderAskSidebar();
+    persistAskStoreAction({ action: 'move-conversation', id: convId, folder_id: conv.folder_id, updated_at: conv.updated_at });
+  }
+
+  function deleteAskConversation(convId) {
+    if (convId === askActiveConvId && helperBusy) stopHelperStream();
+    askStore.conversations = askStore.conversations.filter(function(c) { return c.id !== convId; });
+    if (convId === askActiveConvId) {
+      askActiveConvId = null;
+      askDraftFolderId = '';
+      helperTurns = [];
+      helperLastModel = '';
+      askSelectedModel = '';
+      askSelectedEffort = '';
+      helperSessionUsage = { prompt: 0, completion: 0, total: 0, estimated: false, turns: 0 };
+      updateHelperBalanceUI();
+      renderHelperBody();
+    }
+    renderAskSidebar();
+    persistAskStoreAction({ action: 'delete-conversation', id: convId });
+  }
+
+  function onAskConvSearch(val) {
+    askConvQuery = String(val == null ? '' : val);
+    renderAskSidebar();
+  }
+
+  function selectAskConversation(convId) {
+    if (convId === askActiveConvId) {
+      if (askSidebarMobileOpen) toggleAskSidebar(false);
+      return;
+    }
+    var conv = findAskConversation(convId);
+    if (!conv) return;
+    if (helperBusy) stopHelperStream();
+    askActiveConvId = conv.id;
+    askDraftFolderId = conv.folder_id || '';
+    helperTurns = conv.turns;
+    askSelectedModel = conv.model || '';
+    askSelectedEffort = conv.reasoning_effort || '';
+    helperLastModel = '';
+    for (var i = conv.turns.length - 1; i >= 0; i--) {
+      if (conv.turns[i] && conv.turns[i].role === 'assistant' && conv.turns[i].model) {
+        helperLastModel = conv.turns[i].model;
+        break;
+      }
+    }
+    var u = conv.usage || {};
+    helperSessionUsage = {
+      prompt: Number(u.prompt) || 0,
+      completion: Number(u.completion) || 0,
+      total: Number(u.total) || 0,
+      estimated: !!u.estimated,
+      turns: Number(u.turns) || 0
+    };
+    if (askSidebarMobileOpen) toggleAskSidebar(false);
+    updateHelperBalanceUI();
+    renderAskSidebar();
+    renderHelperBody(true);
+    focusHelperModal(false);
+  }
+
+  function buildConvRowEl(conv) {
+    var row = document.createElement('div');
+    row.className = 'ask-conv-item' + (conv.id === askActiveConvId ? ' is-active' : '');
+    row.dataset.convId = conv.id;
+
+    if (askRenamingKind === 'conv' && askRenamingId === conv.id) {
+      var ed = document.createElement('input');
+      ed.id = 'ask-inline-rename';
+      ed.type = 'text';
+      ed.className = 'ask-inline-edit';
+      ed.maxLength = 120;
+      ed.value = conv.title || '';
+      ed.setAttribute('aria-label', 'Rename conversation');
+      var done = false;
+      var finish = function(save) {
+        if (done) return;
+        done = true;
+        if (save) commitAskRename('conv', conv.id, ed.value);
+        else cancelAskRename();
+      };
+      ed.addEventListener('keydown', function(ev) {
+        if (ev.isComposing || ev.keyCode === 229) return;
+        if (ev.key === 'Enter') { ev.preventDefault(); if (ev.stopPropagation) ev.stopPropagation(); finish(true); }
+        else if (ev.key === 'Escape') { ev.preventDefault(); if (ev.stopPropagation) ev.stopPropagation(); finish(false); }
+      });
+      ed.addEventListener('blur', function() { finish(true); });
+      row.appendChild(ed);
+      return row;
+    }
+
+    var selBtn = document.createElement('button');
+    selBtn.type = 'button';
+    selBtn.className = 'ask-conv-select';
+    selBtn.setAttribute('aria-current', conv.id === askActiveConvId ? 'page' : 'false');
+    selBtn.onclick = function() { selectAskConversation(conv.id); };
+
+    var ttl = document.createElement('span');
+    ttl.className = 'ask-conv-title';
+    ttl.textContent = conv.title || 'New chat';
+    selBtn.appendChild(ttl);
+
+    var subParts = [];
+    var rel = askUtil.formatRelativeTime(conv.updated_at || conv.created_at);
+    if (rel) subParts.push(rel);
+    if (conv.model) subParts.push(askUtil.shortModelLabel(conv.model));
+    if (subParts.length) {
+      var sub = document.createElement('span');
+      sub.className = 'ask-conv-sub';
+      sub.textContent = subParts.join(' \u00b7 ');
+      selBtn.appendChild(sub);
+    }
+    row.appendChild(selBtn);
+
+    var acts = document.createElement('div');
+    acts.className = 'ask-conv-acts';
+
+    if (askStore.folders.length) {
+      var mv = document.createElement('select');
+      mv.className = 'ask-move-select';
+      mv.title = 'Move to folder';
+      mv.setAttribute('aria-label', 'Move ' + (conv.title || 'conversation') + ' to folder');
+      var noneOpt = document.createElement('option');
+      noneOpt.value = '';
+      noneOpt.textContent = 'No folder';
+      mv.appendChild(noneOpt);
+      askStore.folders.forEach(function(f) {
+        var opt = document.createElement('option');
+        opt.value = f.id;
+        opt.textContent = f.name;
+        mv.appendChild(opt);
+      });
+      mv.value = conv.folder_id || '';
+      mv.onchange = function() { moveAskConversation(conv.id, mv.value); };
+      acts.appendChild(mv);
+    }
+
+    var renBtn = document.createElement('button');
+    renBtn.type = 'button';
+    renBtn.className = 'ask-mini-btn';
+    renBtn.title = 'Rename';
+    renBtn.setAttribute('aria-label', 'Rename conversation');
+    renBtn.textContent = '\u270e';
+    renBtn.onclick = function() { startAskRename('conv', conv.id); };
+    acts.appendChild(renBtn);
+
+    var delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'ask-mini-btn danger';
+    delBtn.title = 'Delete conversation';
+    delBtn.setAttribute('aria-label', 'Delete conversation');
+    delBtn.textContent = '\u00d7';
+    delBtn.onclick = function() { deleteAskConversation(conv.id); };
+    acts.appendChild(delBtn);
+
+    row.appendChild(acts);
+    return row;
+  }
+
+  function renderAskSidebar(force) {
+    if (!force && askRenamingId && document.getElementById('ask-inline-rename')) return;
+    var list = document.getElementById('ask-conv-list');
+    if (!list) return;
+    list.innerHTML = '';
+
+    var grouped = askUtil.groupConversationsByFolder(askStore, askConvQuery);
+
+    if (grouped.folders.length) {
+      var fHdr = document.createElement('div');
+      fHdr.className = 'ask-conv-section-hdr';
+      fHdr.textContent = 'Folders';
+      list.appendChild(fHdr);
+
+      grouped.folders.forEach(function(fg) {
+        var folder = fg.folder;
+        var collapsed = !!askCollapsedFolders[folder.id];
+        var gEl = document.createElement('div');
+        gEl.className = 'ask-folder-group';
+        gEl.dataset.folderId = folder.id;
+
+        var fRow = document.createElement('div');
+        fRow.className = 'ask-folder-row';
+
+        if (askRenamingKind === 'folder' && askRenamingId === folder.id) {
+          var fed = document.createElement('input');
+          fed.id = 'ask-inline-rename';
+          fed.type = 'text';
+          fed.className = 'ask-inline-edit';
+          fed.maxLength = 64;
+          fed.value = folder.name;
+          fed.setAttribute('aria-label', 'Rename folder');
+          var fDone = false;
+          var fFinish = function(save) {
+            if (fDone) return;
+            fDone = true;
+            if (save) commitAskRename('folder', folder.id, fed.value);
+            else cancelAskRename();
+          };
+          fed.addEventListener('keydown', function(ev) {
+            if (ev.isComposing || ev.keyCode === 229) return;
+            if (ev.key === 'Enter') { ev.preventDefault(); if (ev.stopPropagation) ev.stopPropagation(); fFinish(true); }
+            else if (ev.key === 'Escape') { ev.preventDefault(); if (ev.stopPropagation) ev.stopPropagation(); fFinish(false); }
+          });
+          fed.addEventListener('blur', function() { fFinish(true); });
+          fRow.appendChild(fed);
+        } else {
+          var tog = document.createElement('button');
+          tog.type = 'button';
+          tog.className = 'ask-folder-toggle';
+          tog.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+          tog.onclick = function() { toggleAskFolderCollapse(folder.id); };
+
+          var chv = document.createElement('span');
+          chv.setAttribute('aria-hidden', 'true');
+          chv.textContent = collapsed ? '\u25b8' : '\u25be';
+          tog.appendChild(chv);
+
+          var fn = document.createElement('span');
+          fn.className = 'ask-folder-name';
+          fn.textContent = folder.name;
+          tog.appendChild(fn);
+
+          var cnt = document.createElement('span');
+          cnt.className = 'ask-folder-count';
+          cnt.textContent = String(fg.conversations.length);
+          tog.appendChild(cnt);
+          fRow.appendChild(tog);
+
+          var facts = document.createElement('div');
+          facts.className = 'ask-conv-acts';
+
+          var addInBtn = document.createElement('button');
+          addInBtn.type = 'button';
+          addInBtn.className = 'ask-mini-btn';
+          addInBtn.title = 'New chat in ' + folder.name;
+          addInBtn.setAttribute('aria-label', 'New chat in ' + folder.name);
+          addInBtn.textContent = '+';
+          addInBtn.onclick = function() { newAskChat(folder.id); };
+          facts.appendChild(addInBtn);
+
+          var fRen = document.createElement('button');
+          fRen.type = 'button';
+          fRen.className = 'ask-mini-btn';
+          fRen.title = 'Rename folder';
+          fRen.setAttribute('aria-label', 'Rename folder');
+          fRen.textContent = '\u270e';
+          fRen.onclick = function() { startAskRename('folder', folder.id); };
+          facts.appendChild(fRen);
+
+          var fDel = document.createElement('button');
+          fDel.type = 'button';
+          fDel.className = 'ask-mini-btn danger';
+          fDel.title = 'Delete folder (keeps chats)';
+          fDel.setAttribute('aria-label', 'Delete folder');
+          fDel.textContent = '\u00d7';
+          fDel.onclick = function() { deleteAskFolder(folder.id); };
+          facts.appendChild(fDel);
+
+          fRow.appendChild(facts);
+        }
+
+        gEl.appendChild(fRow);
+
+        if (!collapsed) {
+          var itemsWrap = document.createElement('div');
+          itemsWrap.className = 'ask-folder-items';
+          if (fg.conversations.length) {
+            fg.conversations.forEach(function(c) { itemsWrap.appendChild(buildConvRowEl(c)); });
+          } else {
+            var emptyF = document.createElement('div');
+            emptyF.className = 'ask-conv-sub';
+            emptyF.style.padding = '3px 6px';
+            emptyF.textContent = 'No conversations yet';
+            itemsWrap.appendChild(emptyF);
+          }
+          gEl.appendChild(itemsWrap);
+        }
+        list.appendChild(gEl);
+      });
+    }
+
+    if (grouped.unfiled.length) {
+      var cHdr = document.createElement('div');
+      cHdr.className = 'ask-conv-section-hdr';
+      cHdr.textContent = grouped.folders.length ? 'Recent' : 'Conversations';
+      list.appendChild(cHdr);
+      grouped.unfiled.forEach(function(c) {
+        list.appendChild(buildConvRowEl(c));
+      });
+    }
+
+    if (!grouped.folders.length && !grouped.unfiled.length) {
+      var empty = document.createElement('div');
+      empty.className = 'ask-conv-empty';
+      empty.textContent = askConvQuery.trim()
+        ? 'No conversations match your search.'
+        : 'Start a conversation and it will appear here.';
+      list.appendChild(empty);
+    }
+  }
+
+  function toggleAskModelPicker(force) {
+    var pop = document.getElementById('ask-model-popover');
+    var btn = document.getElementById('ask-model-btn');
+    var inp = document.getElementById('ask-model-search');
+    var next = force === undefined ? !askModelPickerOpen : !!force;
+    askModelPickerOpen = next;
+    if (pop) pop.style.display = next ? '' : 'none';
+    if (btn) btn.setAttribute('aria-expanded', next ? 'true' : 'false');
+    if (next) {
+      askModelHighlightIdx = -1;
+      if (!askModelsLocal) loadArmillaryModels({ includeUpstream: true });
+      else if (askModelCatalog.canSearchUpstream && !askUpstreamModels) loadUpstreamModels(false);
+      renderAskModelPicker();
+      if (inp && inp.focus) inp.focus();
+    } else {
+      askModelQuery = '';
+      askModelBrowseAll = false;
+      if (inp) inp.value = '';
+    }
+  }
+
+  function onAskModelSearch(val) {
+    askModelQuery = String(val == null ? '' : val);
+    askModelHighlightIdx = -1;
+    if (askModelQuery.trim() && askModelCatalog.canSearchUpstream && !askUpstreamModels && !askUpstreamLoading && !askUpstreamError) {
+      loadUpstreamModels(false);
+    }
+    renderAskModelPicker();
+  }
+
+  function browseAllOpenRouterModels(ev) {
+    if (ev && ev.stopPropagation) ev.stopPropagation();
+    askModelBrowseAll = true;
+    if (askModelCatalog.canSearchUpstream && !askUpstreamModels && !askUpstreamLoading) {
+      loadUpstreamModels(false);
+    }
+    renderAskModelPicker();
+  }
+
+  function selectAskModel(modelId) {
+    var def = (askModelCatalog && askModelCatalog.defaultModel) || (helperStatus && helperStatus.model) || '';
+    var chosen = String(modelId || '').trim();
+    askSelectedModel = (!chosen || (def && chosen === def)) ? '' : chosen;
+    var caps = getActiveReasoningCaps();
+    if (!caps.supported) {
+      askSelectedEffort = '';
+    } else if (askSelectedEffort) {
+      var clamped = askUtil.resolveEffortForRequest(askSelectedEffort, caps);
+      askSelectedEffort = clamped ? clamped.uiId : '';
+    }
+    var conv = findAskConversation(askActiveConvId);
+    if (conv) {
+      conv.model = askSelectedModel;
+      conv.reasoning_effort = askSelectedEffort;
+      persistActiveConversation();
+    }
+    toggleAskModelPicker(false);
+    updateHelperBalanceUI();
+    renderAskSidebar();
+  }
+
+  function buildModelOptionEl(m, idx, activeId, mode) {
+    var opt = document.createElement('button');
+    opt.id = 'ask-model-opt-' + idx;
+    opt.type = 'button';
+    opt.className = 'ask-model-opt' +
+      (m.id === activeId ? ' is-selected' : '') +
+      (idx === askModelHighlightIdx ? ' is-highlighted' : '');
+    opt.setAttribute('role', 'option');
+    opt.setAttribute('aria-selected', m.id === activeId ? 'true' : 'false');
+    opt.dataset.modelId = m.id;
+    opt.onclick = function() { selectAskModel(m.id); };
+
+    var top = document.createElement('div');
+    top.className = 'ask-model-opt-top';
+    var nameEl = document.createElement('span');
+    nameEl.className = 'ask-model-opt-name';
+    nameEl.textContent = m.name || askUtil.shortModelLabel(m.id);
+    top.appendChild(nameEl);
+
+    var badges = document.createElement('span');
+    badges.className = 'ask-model-opt-badges';
+    if (m.isDefault) {
+      var db = document.createElement('span');
+      db.className = 'ask-model-tag is-default';
+      db.textContent = 'Armillary default';
+      badges.appendChild(db);
+    }
+    var roles = Array.isArray(m.roles) ? m.roles : [];
+    roles.forEach(function(r) {
+      if (r === 'default') return;
+      var rb = document.createElement('span');
+      rb.className = 'ask-model-tag';
+      rb.textContent = r;
+      badges.appendChild(rb);
+    });
+    var caps = askUtil.getReasoningCapabilities(m, mode);
+    if (caps.supported) {
+      var rsb = document.createElement('span');
+      rsb.className = 'ask-model-tag is-reason';
+      rsb.textContent = 'Reasoning';
+      badges.appendChild(rsb);
+    }
+    top.appendChild(badges);
+    opt.appendChild(top);
+
+    var sub = document.createElement('div');
+    sub.className = 'ask-model-opt-sub';
+    var idEl = document.createElement('span');
+    idEl.className = 'ask-model-opt-id';
+    idEl.textContent = m.id;
+    sub.appendChild(idEl);
+
+    var metaParts = [];
+    var ctx = askUtil.formatContextLength(m.contextLength);
+    if (ctx) metaParts.push(ctx);
+    var price = askUtil.formatModelPricing(m);
+    if (price) metaParts.push(price);
+    if (metaParts.length) {
+      var pEl = document.createElement('span');
+      pEl.className = 'ask-model-opt-price';
+      pEl.textContent = metaParts.join(' \u00b7 ');
+      sub.appendChild(pEl);
+    }
+    opt.appendChild(sub);
+    return opt;
+  }
+
+  function renderAskModelPicker() {
+    var list = document.getElementById('ask-model-list');
+    var statusEl = document.getElementById('ask-model-status');
+    var resetBtn = document.getElementById('ask-model-reset');
+    if (!list) return;
+    list.innerHTML = '';
+    askModelFlatItems = [];
+
+    var activeId = getActiveModelId();
+    var mode = (askModelCatalog && askModelCatalog.mode) || (helperStatus && helperStatus.mode) || 'none';
+    var res = askUtil.searchModels(askModelCatalog, askModelQuery, { browseAll: askModelBrowseAll, limit: 60 });
+
+    if (resetBtn) {
+      resetBtn.style.display = (!isUsingArmillaryDefault() && askModelCatalog.defaultModel) ? '' : 'none';
+    }
+
+    if (statusEl) {
+      statusEl.innerHTML = '';
+      if (askUpstreamLoading) {
+        statusEl.textContent = 'Loading OpenRouter models from Armillary\u2026';
+      } else if (askUpstreamError && askModelCatalog.canSearchUpstream) {
+        var errSpan = document.createElement('span');
+        errSpan.textContent = 'Armillary configured models loaded (' + askUpstreamError + ') ';
+        statusEl.appendChild(errSpan);
+        var retryUp = document.createElement('button');
+        retryUp.type = 'button';
+        retryUp.className = 'ask-link-btn';
+        retryUp.textContent = 'Retry';
+        retryUp.onclick = function(ev) {
+          if (ev && ev.stopPropagation) ev.stopPropagation();
+          loadUpstreamModels(true);
+        };
+        statusEl.appendChild(retryUp);
+      } else if (askModelQuery.trim()) {
+        var totalFound = res.primary.length + res.additionalTotal;
+        statusEl.textContent = totalFound + (totalFound === 1 ? ' model' : ' models') + ' matching \u201c' + askModelQuery.trim() + '\u201d';
+      } else if (askModelCatalog.additionalModels.length > 0) {
+        statusEl.textContent = 'Armillary configured defaults shown first \u00b7 Search ' + askModelCatalog.additionalModels.length + ' OpenRouter models';
+      } else if (askModelCatalog.primaryModels.length > 0) {
+        statusEl.textContent = 'Models configured in Armillary (' + askModelCatalog.primaryModels.length + ')';
+      } else {
+        statusEl.textContent = 'No models configured in Armillary yet.';
+      }
+    }
+
+    var idx = 0;
+    var hiEl = null;
+    if (res.primary.length) {
+      var pHdr = document.createElement('div');
+      pHdr.className = 'ask-model-group-hdr';
+      pHdr.textContent = 'Armillary Configured';
+      list.appendChild(pHdr);
+      res.primary.forEach(function(m) {
+        askModelFlatItems.push(m);
+        var optEl = buildModelOptionEl(m, idx, activeId, mode);
+        if (idx === askModelHighlightIdx) hiEl = optEl;
+        idx++;
+        list.appendChild(optEl);
+      });
+    }
+
+    if (res.additional.length) {
+      var aHdr = document.createElement('div');
+      aHdr.className = 'ask-model-group-hdr';
+      aHdr.textContent = askModelCatalog.openrouterUpstream ? 'OpenRouter Models (via Armillary)' : 'Additional Armillary Models';
+      list.appendChild(aHdr);
+      res.additional.forEach(function(m) {
+        askModelFlatItems.push(m);
+        var optEl = buildModelOptionEl(m, idx, activeId, mode);
+        if (idx === askModelHighlightIdx) hiEl = optEl;
+        idx++;
+        list.appendChild(optEl);
+      });
+      if (res.additionalTotal > res.additional.length) {
+        var moreNote = document.createElement('div');
+        moreNote.className = 'ask-model-empty';
+        moreNote.textContent = 'Showing ' + res.additional.length + ' of ' + res.additionalTotal + ' matches. Refine search to narrow results.';
+        list.appendChild(moreNote);
+      }
+    } else if (!askModelQuery.trim() && res.additionalTotal > 0 && !askModelBrowseAll) {
+      var browseWrap = document.createElement('div');
+      browseWrap.style.padding = '8px 6px 4px';
+      browseWrap.style.textAlign = 'center';
+      var browseBtn = document.createElement('button');
+      browseBtn.type = 'button';
+      browseBtn.className = 'ask-link-btn';
+      browseBtn.textContent = 'Browse all ' + res.additionalTotal + ' OpenRouter models exposed by Armillary';
+      browseBtn.onclick = browseAllOpenRouterModels;
+      browseWrap.appendChild(browseBtn);
+      list.appendChild(browseWrap);
+    }
+
+    if (!res.primary.length && !res.additional.length) {
+      var empty = document.createElement('div');
+      empty.className = 'ask-model-empty';
+      empty.textContent = askModelQuery.trim()
+        ? 'No models matched your search in Armillary.'
+        : 'Configure a vendor or provider in Armillary to list available models.';
+      list.appendChild(empty);
+    }
+
+    var mSearch = document.getElementById('ask-model-search');
+    if (mSearch) {
+      if (hiEl && hiEl.id) {
+        mSearch.setAttribute('aria-activedescendant', hiEl.id);
+        if (typeof hiEl.scrollIntoView === 'function') hiEl.scrollIntoView({ block: 'nearest' });
+      } else {
+        mSearch.removeAttribute('aria-activedescendant');
+      }
+    }
+  }
+
+  function selectAskEffort(effortId) {
+    askSelectedEffort = String(effortId || '').trim();
+    var conv = findAskConversation(askActiveConvId);
+    if (conv) {
+      conv.reasoning_effort = askSelectedEffort;
+      persistActiveConversation();
+    }
+    syncReasoningUI();
+  }
+
+  function syncReasoningUI() {
+    var bar = document.getElementById('ask-reasoning-bar');
+    var optsEl = document.getElementById('ask-reasoning-options');
+    var noteEl = document.getElementById('ask-reasoning-note');
+    if (!bar || !optsEl) return;
+
+    var caps = getActiveReasoningCaps();
+    if (!caps.supported || !caps.options.length) {
+      bar.style.display = 'none';
+      optsEl.innerHTML = '';
+      if (noteEl) { noteEl.textContent = ''; noteEl.className = 'ask-reasoning-note'; }
+      return;
+    }
+
+    // Compute effective display selection without mutating askSelectedEffort
+    // so transient catalog hydration never wipes a conversation's saved effort.
+    var resolved = askSelectedEffort ? askUtil.resolveEffortForRequest(askSelectedEffort, caps) : null;
+    var activeUiId = resolved ? resolved.uiId : '';
+
+    bar.style.display = '';
+    optsEl.innerHTML = '';
+
+    var defBtn = document.createElement('button');
+    defBtn.type = 'button';
+    defBtn.className = 'ask-effort-btn' + (!activeUiId ? ' active' : '');
+    defBtn.setAttribute('role', 'radio');
+    defBtn.setAttribute('aria-checked', !activeUiId ? 'true' : 'false');
+    defBtn.dataset.effort = '';
+    defBtn.textContent = 'Default';
+    defBtn.onclick = function() { selectAskEffort(''); };
+    optsEl.appendChild(defBtn);
+
+    var activeOpt = null;
+    caps.options.forEach(function(o) {
+      var isAct = activeUiId === o.id;
+      if (isAct) activeOpt = o;
+      var b = document.createElement('button');
+      b.type = 'button';
+      var heavy = (o.id === 'high' || o.id === 'xhigh' || o.id === 'ultra');
+      b.className = 'ask-effort-btn' + (heavy ? ' is-heavy' : '') + (isAct ? ' active' : '');
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', isAct ? 'true' : 'false');
+      b.dataset.effort = o.id;
+      b.dataset.apiEffort = o.apiValue;
+      b.title = o.hint;
+      b.textContent = o.label;
+      b.onclick = function() { selectAskEffort(o.id); };
+      optsEl.appendChild(b);
+    });
+
+    if (noteEl) {
+      var isHeavyActive = activeOpt && (activeOpt.id === 'high' || activeOpt.id === 'xhigh' || activeOpt.id === 'ultra');
+      noteEl.className = 'ask-reasoning-note' + (isHeavyActive ? ' is-warn' : '');
+      noteEl.textContent = activeOpt
+        ? activeOpt.hint
+        : ('Optional. ' + (caps.notice || askUtil.REASONING_NOTICE));
+    }
+  }
+
+  function startAskLiveBalance() {
+    stopAskLiveBalance();
+    if (helperStatus && helperStatus.configured && !helperStatus.free) {
+      refreshArmillaryBalanceLive();
+    }
+    if (typeof EventSource === 'function') {
+      try {
+        askBeaconSource = new EventSource(ASK_BEACON_URL);
+        askBeaconSource.onmessage = function() {
+          if (askBeaconDebounce) clearTimeout(askBeaconDebounce);
+          askBeaconDebounce = setTimeout(function() {
+            askBeaconDebounce = null;
+            if (!helperModalOpen()) return;
+            loadHelperStatus();
+            refreshArmillaryBalanceLive();
+            loadArmillaryModels({ includeUpstream: false });
+          }, 400);
+        };
+      } catch (e) { askBeaconSource = null; }
+    }
+    askBalanceTimer = setInterval(function() {
+      if (!helperModalOpen()) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      refreshArmillaryBalanceLive();
+    }, 30000);
+  }
+
+  function stopAskLiveBalance() {
+    if (askBeaconSource) {
+      try { askBeaconSource.close(); } catch (e) {}
+      askBeaconSource = null;
+    }
+    if (askBeaconDebounce) {
+      clearTimeout(askBeaconDebounce);
+      askBeaconDebounce = null;
+    }
+    if (askBalanceTimer) {
+      clearInterval(askBalanceTimer);
+      askBalanceTimer = null;
+    }
+  }
+
   function updateHelperBalanceUI() {
     var pill = document.getElementById('helper-balance');
     var dockPill = document.getElementById('ask-usage-pill');
     var chip = document.getElementById('ask-model-chip');
+    var defBadge = document.getElementById('ask-model-default-badge');
+    var sbBal = document.getElementById('ask-sidebar-bal-val');
+    var sbDot = document.getElementById('ask-sidebar-bal-dot');
+    var sbTopup = document.getElementById('ask-sidebar-topup');
     var meta = document.getElementById('helper-meta');
     var tone = helperUtil.balanceTone(helperStatus);
     if (dockPill) {
       dockPill.className = 'ask-usage-pill' +
         (tone === 'free' ? ' is-free' : (tone === 'low' ? ' is-low' : (tone === 'empty' ? ' is-empty' : ' is-ok')));
     }
+    var hasInfo = !!(helperStatus && (helperStatus.configured || helperStatus.balance_text || helperStatus.free));
+    var balLabel = hasInfo
+      ? (helperStatus.free ? 'Free' : (helperStatus.balance_text || helperUtil.formatMicroUsd(helperStatus.balance_micro, false)))
+      : (helperStatusLoaded ? 'No AI configured' : '\u2026');
+    var toneCls = tone === 'free' ? ' is-free' : (tone === 'low' ? ' is-low' : (tone === 'empty' ? ' is-empty' : ''));
     if (pill) {
-      var hasInfo = !!(helperStatus && (helperStatus.configured || helperStatus.balance_text || helperStatus.free));
       if (hasInfo) {
-        var label = helperStatus.free
-          ? 'Free'
-          : (helperStatus.balance_text || helperUtil.formatMicroUsd(helperStatus.balance_micro, false));
-        pill.textContent = label;
-        pill.className = 'helper-balance ask-usage-bal' +
-          (tone === 'free' ? ' is-free' : (tone === 'low' ? ' is-low' : (tone === 'empty' ? ' is-empty' : '')));
+        pill.textContent = balLabel;
+        pill.className = 'helper-balance ask-usage-bal' + toneCls;
         var detail = helperStatus.free
           ? 'Self-hosted Armillary inference (no charge)'
           : ('Armillary balance' + (helperStatus.vendor ? (' via ' + helperStatus.vendor) : '') + (helperStatus.mode && helperStatus.mode !== 'none' ? (' (' + helperStatus.mode + ')') : ''));
@@ -4166,19 +5301,35 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         pill.style.display = 'none';
       }
     }
-    var mod = helperLastModel || (helperStatus && helperStatus.model) || '';
+    if (sbBal) {
+      sbBal.textContent = balLabel;
+      sbBal.className = 'ask-sidebar-bal-val' + (hasInfo ? toneCls : (helperStatusLoaded ? ' is-empty' : ''));
+    }
+    if (sbDot) {
+      sbDot.style.background = tone === 'free' ? 'var(--accent)' : (tone === 'low' ? 'var(--amber)' : (tone === 'empty' ? 'var(--red)' : 'var(--green)'));
+    }
+    if (sbTopup) {
+      var canTopup = !!(helperStatus && helperStatus.configured && !helperStatus.free);
+      sbTopup.style.display = canTopup ? '' : 'none';
+      sbTopup.textContent = tone === 'empty' ? 'Top up now' : (tone === 'low' ? 'Low \u00b7 Top up' : 'Top up');
+    }
+    var activeMod = getActiveModelId() || helperLastModel || '';
     if (chip) {
-      if (mod) {
-        chip.textContent = mod;
+      if (activeMod) {
+        chip.textContent = activeMod;
         chip.style.display = '';
       } else {
         chip.style.display = 'none';
       }
     }
+    if (defBadge) {
+      defBadge.style.display = (activeMod && isUsingArmillaryDefault()) ? '' : 'none';
+    }
     if (meta) {
-      var left = 'Read-only ship guide' + (mod ? (' \u00b7 ' + esc(mod)) : '');
+      var left = 'Armillary AI' + (activeMod ? (' \u00b7 ' + esc(activeMod)) : '');
       meta.innerHTML = '<span>' + left + '</span><span>Enter to send \u00b7 Shift+Enter for new line</span>';
     }
+    syncReasoningUI();
     updateTokenMeterUI();
     syncHelperTopupControls();
   }
@@ -4208,7 +5359,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       topup_endpoint: helperUtil.safeTopupEndpoint(st.topup_endpoint)
     };
     syncAssistantNameUI();
-    updateHelperBalanceUI();
+    rebuildModelCatalog();
     if (helperModalOpen() && !helperTurns.length && !helperBusy) renderHelperBody();
   }
 
@@ -4304,8 +5455,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       helperStreamingEl.innerHTML = helperUtil.renderMarkdown(turn.content) +
         '<span class="ask-cursor" aria-hidden="true"></span>';
     } else {
-      var mod = turn.model || (helperStatus && helperStatus.model) || '';
-      var label = mod ? ('Streaming from ' + mod + '\u2026') : 'Thinking\u2026';
+      var mod = turn.model || getActiveModelId() || '';
+      var label = turn.thinking
+        ? (mod ? ('Reasoning with ' + mod + '\u2026') : 'Reasoning\u2026')
+        : (mod ? ('Streaming from ' + mod + '\u2026') : 'Thinking\u2026');
       helperStreamingEl.innerHTML = '<div class="helper-loading"><div class="spinner"></div><span>' + esc(label) + '</span></div>';
     }
     if (wasNearBottom) scrollAskToBottom(true);
@@ -4445,6 +5598,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             mSpan.textContent = t.model;
             foot.appendChild(mSpan);
           }
+          if (t.reasoning_effort && typeof t.reasoning_effort === 'string') {
+            var eSpan = document.createElement('span');
+            var effRaw = t.reasoning_effort.trim();
+            var effLbl = effRaw === 'ultra' ? 'Ultra (max)'
+              : (effRaw === 'xhigh' ? 'Extra High' : (effRaw.charAt(0).toUpperCase() + effRaw.slice(1)));
+            eSpan.textContent = 'Reasoning: ' + effLbl;
+            foot.appendChild(eSpan);
+          }
           if (t.usage && t.usage.total_tokens) {
             var uSpan = document.createElement('span');
             uSpan.textContent = helperUtil.formatTokenCount(t.usage.total_tokens, false);
@@ -4574,6 +5735,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     updateHelperBalanceUI();
     syncAssistantNameUI();
+    syncAskSidebarAria();
+    renderAskSidebar();
+    if (!wasOpen) {
+      loadAskConversations();
+      loadArmillaryModels({ includeUpstream: true });
+      startAskLiveBalance();
+    }
   }
 
   function focusHelperModal(preferTopup) {
@@ -4656,13 +5824,19 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     focusHelperModal(false);
   }
 
-  function newAskChat() {
+  function newAskChat(folderId) {
     if (helperBusy) stopHelperStream();
     helperPendingQuery = '';
+    askActiveConvId = null;
+    askDraftFolderId = (typeof folderId === 'string') ? folderId : '';
     helperTurns = [];
     helperLastModel = '';
+    askSelectedModel = '';
+    askSelectedEffort = '';
     helperSessionUsage = { prompt: 0, completion: 0, total: 0, estimated: false, turns: 0 };
+    if (askSidebarMobileOpen) toggleAskSidebar(false);
     updateHelperBalanceUI();
+    renderAskSidebar();
     renderHelperBody();
     focusHelperModal(false);
   }
@@ -4711,6 +5885,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (last.content) {
         last.stopped = true;
         recordTurnUsage(null, (prev && prev.role === 'user') ? prev.content : '', last.content);
+        persistActiveConversation();
         refreshArmillaryBalanceLive();
       } else {
         helperTurns.pop();
@@ -4721,6 +5896,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             fInp.value = removed.content;
             resizeAskInput();
           }
+        }
+        if (!helperTurns.length && askActiveConvId) {
+          askStore.conversations = askStore.conversations.filter(function(c) { return c.id !== askActiveConvId; });
+          askActiveConvId = null;
+          renderAskSidebar();
         }
       }
     }
@@ -4744,16 +5924,22 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (helperBusy) return;
     helperPendingQuery = '';
     var prior = helperUtil.buildPriorHistory(helperTurns);
+    var activeModelId = getActiveModelId();
+    var effCaps = getActiveReasoningCaps();
+    var effReq = askUtil.resolveEffortForRequest(askSelectedEffort, effCaps);
     var userTurn = { role: 'user', content: question };
     var assistantTurn = {
       role: 'assistant',
       content: '',
       streaming: true,
-      model: (helperStatus && helperStatus.model) || '',
+      thinking: false,
+      model: activeModelId,
+      reasoning_effort: effReq ? effReq.uiId : '',
       usage: null
     };
     helperTurns.push(userTurn);
     helperTurns.push(assistantTurn);
+    ensureActiveConversation(question);
     helperBusy = true;
     var seq = ++helperReqSeq;
     var ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
@@ -4762,7 +5948,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     announceAskStatus(getAssistantName() + ' is responding.');
     renderHelperBody();
 
-    var payload = JSON.stringify({ prompt: question, history: prior });
+    var bodyObj = { prompt: question, history: prior };
+    if (askSelectedModel) bodyObj.model = askSelectedModel;
+    if (effReq) {
+      bodyObj.reasoning_effort = effReq.apiEffort;
+      bodyObj.reasoning_max_effort = effReq.maxApiEffort;
+    }
+    var payload = JSON.stringify(bodyObj);
 
     function finishError(msg, emptyBalance) {
       if (seq !== helperReqSeq) return;
@@ -4772,9 +5964,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       helperStreamReader = null;
       cancelPendingPaint();
       assistantTurn.streaming = false;
+      assistantTurn.thinking = false;
       if (assistantTurn.content) {
         assistantTurn.errorText = msg;
         recordTurnUsage(null, question, assistantTurn.content);
+        persistActiveConversation();
         refreshArmillaryBalanceLive();
       } else {
         userTurn.failed = true;
@@ -4782,6 +5976,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         assistantTurn.errorText = msg;
         assistantTurn.emptyBalance = !!emptyBalance;
         assistantTurn.retryPrompt = question;
+        persistActiveConversation();
       }
       announceAskStatus(msg || 'Request failed.');
       renderHelperBody(wasNear);
@@ -4797,6 +5992,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       helperStreamReader = null;
       cancelPendingPaint();
       assistantTurn.streaming = false;
+      assistantTurn.thinking = false;
       if (typeof answerText === 'string' && answerText) assistantTurn.content = answerText;
       if (modelName) {
         assistantTurn.model = modelName;
@@ -4805,6 +6001,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       assistantTurn.truncated = !!truncated;
       assistantTurn.usage = usageObj || null;
       recordTurnUsage(usageObj, question, assistantTurn.content);
+      persistActiveConversation();
       updateHelperBalanceUI();
       refreshArmillaryBalanceLive();
       announceAskStatus('Response complete.');
@@ -4856,11 +6053,17 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           }
           updateHelperBalanceUI();
           paintStreamingTurn(assistantTurn);
+        } else if (ev.event === 'thinking') {
+          if (!assistantTurn.content && !assistantTurn.thinking) {
+            assistantTurn.thinking = true;
+            paintStreamingTurn(assistantTurn);
+          }
         } else if (ev.event === 'delta') {
           var piece = typeof d.text === 'string'
             ? d.text
             : (typeof ev.data === 'string' && ev.data.trim().charAt(0) !== '{' ? ev.data : '');
           if (piece) {
+            assistantTurn.thinking = false;
             assistantTurn.content += piece;
             paintStreamingTurn(assistantTurn);
           }
@@ -4985,8 +6188,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function closeHelperNow(fromPopstate) {
     if (helperBusy) stopHelperStream();
     helperPendingQuery = '';
+    stopAskLiveBalance();
     // Keep any active checkout poll or payment watch alive so leaving chat
     // while paying in another tab still opens checkout and updates balance.
+    if (askModelPickerOpen) toggleAskModelPicker(false);
+    if (askSidebarMobileOpen) toggleAskSidebar(false);
     helperTopupOpen = false;
     syncHelperTopupControls();
     var appEl = document.getElementById('app');
@@ -9906,15 +11112,79 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   function wireAskComposer() {
     var inp = document.getElementById('helper-followup');
-    if (!inp || !inp.addEventListener) return;
-    inp.addEventListener('input', resizeAskInput);
-    inp.addEventListener('keydown', function(e) {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault();
-        submitHelperFollowup(e);
-      }
-    });
+    if (inp && inp.addEventListener) {
+      inp.addEventListener('input', resizeAskInput);
+      inp.addEventListener('keydown', function(e) {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          submitHelperFollowup(e);
+        }
+      });
+    }
+    var mInp = document.getElementById('ask-model-search');
+    if (mInp && mInp.addEventListener) {
+      mInp.addEventListener('keydown', function(e) {
+        if (!askModelPickerOpen || e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (askModelFlatItems.length) {
+            askModelHighlightIdx = (askModelHighlightIdx + 1) % askModelFlatItems.length;
+            renderAskModelPicker();
+          }
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (askModelFlatItems.length) {
+            askModelHighlightIdx = askModelHighlightIdx <= 0 ? (askModelFlatItems.length - 1) : (askModelHighlightIdx - 1);
+            renderAskModelPicker();
+          }
+        } else if (e.key === 'Enter') {
+          if (askModelHighlightIdx >= 0 && askModelFlatItems[askModelHighlightIdx]) {
+            e.preventDefault();
+            selectAskModel(askModelFlatItems[askModelHighlightIdx].id);
+          } else if (askModelFlatItems.length === 1) {
+            e.preventDefault();
+            selectAskModel(askModelFlatItems[0].id);
+          }
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          if (e.stopPropagation) e.stopPropagation();
+          toggleAskModelPicker(false);
+          var mBtn = document.getElementById('ask-model-btn');
+          if (mBtn && mBtn.focus) mBtn.focus();
+        }
+      });
+    }
+    var fldInp = document.getElementById('ask-folder-input');
+    if (fldInp && fldInp.addEventListener) {
+      fldInp.addEventListener('keydown', function(e) {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          if (e.stopPropagation) e.stopPropagation();
+          closeAskFolderForm();
+        }
+      });
+    }
+    if (typeof window !== 'undefined' && window.addEventListener) {
+      window.addEventListener('resize', function() {
+        if (helperModalOpen()) syncAskSidebarAria();
+      });
+    }
+    if (typeof document !== 'undefined' && document.addEventListener) {
+      document.addEventListener('click', function(e) {
+        if (!askModelPickerOpen) return;
+        var pop = document.getElementById('ask-model-popover');
+        var btn = document.getElementById('ask-model-btn');
+        var path = (e && typeof e.composedPath === 'function') ? e.composedPath() : null;
+        if (path && ((pop && path.indexOf(pop) >= 0) || (btn && path.indexOf(btn) >= 0))) return;
+        var tgt = e && e.target;
+        if (tgt && tgt.isConnected === false) return;
+        if (pop && pop.contains && pop.contains(tgt)) return;
+        if (btn && btn.contains && btn.contains(tgt)) return;
+        toggleAskModelPicker(false);
+      });
+    }
   }
 
   function queryParam(name) {
@@ -10171,8 +11441,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
       if (helperModalOpen()) {
         if (e.key === 'Escape') {
+          if (e.defaultPrevented) return;
           e.preventDefault();
-          if (helperTopupOpen) toggleHelperTopup(false);
+          if (askModelPickerOpen) toggleAskModelPicker(false);
+          else if (helperTopupOpen) toggleHelperTopup(false);
+          else if (askSidebarMobileOpen) toggleAskSidebar(false);
           else if (helperBusy) stopHelperStream();
           else closeHelperNow();
         }
