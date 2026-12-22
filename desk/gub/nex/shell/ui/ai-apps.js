@@ -10,9 +10,9 @@
     "img-src data: blob:; " +
     "font-src data:; " +
     "media-src data: blob:; " +
+    "worker-src blob: data:; " +
     "connect-src 'none'; " +
     "frame-src 'none'; " +
-    "child-src 'none'; " +
     "object-src 'none'; " +
     "form-action 'none'; " +
     "base-uri 'none';";
@@ -164,7 +164,7 @@
       'var F=Object.freeze(D.files||{});' +
       'function post(kind,payload){try{if(window.parent&&window.parent!==window){window.parent.postMessage({grubberyAiApp:true,nonce:D.nonce,slug:D.slug,kind:kind,payload:payload},"*");}}catch(e){}}' +
       'try{var _noRtc=function(){throw new Error("WebRTC disabled in sandbox");};Object.defineProperty(window,"RTCPeerConnection",{value:_noRtc,writable:false,configurable:false});if("webkitRTCPeerConnection" in window)Object.defineProperty(window,"webkitRTCPeerConnection",{value:_noRtc,writable:false,configurable:false});}catch(e){}' +
-      'try{var _ce=Document.prototype.createElement;Document.prototype.createElement=function(t,o){if(String(t||"").toLowerCase()==="iframe")throw new Error("Nested iframes disabled in sandbox");return _ce.call(this,t,o);};var _cens=Document.prototype.createElementNS;Document.prototype.createElementNS=function(ns,t,o){if(String(t||"").toLowerCase()==="iframe")throw new Error("Nested iframes disabled in sandbox");return _cens.call(this,ns,t,o);};}catch(e){}' +
+      'try{var _badTag=function(t){var n=String(t||"").toLowerCase().replace(/^.*:/,"");return n==="iframe"||n==="frame"||n==="object"||n==="embed";};var _ce=Document.prototype.createElement;Document.prototype.createElement=function(t,o){if(_badTag(t))throw new Error("Nested frames disabled in sandbox");return _ce.call(this,t,o);};var _cens=Document.prototype.createElementNS;Document.prototype.createElementNS=function(ns,t,o){if(_badTag(t))throw new Error("Nested frames disabled in sandbox");return _cens.call(this,ns,t,o);};var _killEl=function(el){try{if(el.contentWindow){el.contentWindow.RTCPeerConnection=function(){throw new Error("WebRTC disabled in sandbox");};}}catch(e){}try{if(el.parentNode)el.parentNode.removeChild(el);}catch(e){}};var _scrub=function(node){if(!node||node.nodeType!==1)return;if(_badTag(node.localName||node.tagName)){_killEl(node);return;}if(node.querySelectorAll){var list=node.querySelectorAll("iframe,frame,object,embed");for(var i=0;i<list.length;i++)_killEl(list[i]);}};if(typeof MutationObserver==="function"){new MutationObserver(function(muts){for(var i=0;i<muts.length;i++){var a=muts[i].addedNodes;for(var j=0;j<a.length;j++)_scrub(a[j]);}}).observe(document,{childList:true,subtree:true});}}catch(e){}' +
       'try{Object.defineProperty(window,"grubberyApp",{value:Object.freeze({' +
       'slug:D.slug,' +
       'listFiles:function(){return Object.keys(F);},' +
@@ -296,6 +296,12 @@
       }
       return tag;
     });
+
+    // Strip nested frame/plugin markup (<iframe, <frame, <object, <embed)
+    // including quoted attributes containing '>' (e.g. srcdoc="..."), so app
+    // HTML cannot spawn fresh child windows with unpatched globals.
+    html = html.replace(/<\s*(?:[a-z0-9_-]+:)?(iframe|frame|object|embed)\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\s*\/\s*(?:[a-z0-9_-]+:)?\1\s*>/gi, '<!-- blocked embedded frame -->');
+    html = html.replace(/<\s*\/?\s*(?:[a-z0-9_-]+:)?(?:iframe|frame|object|embed)\b(?:[^>"']|"[^"]*"|'[^']*')*\/?>/gi, '<!-- blocked embedded frame -->');
 
     if (/<html\b/i.test(html)) {
       return prologue + html;

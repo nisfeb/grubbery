@@ -4945,9 +4945,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           if (seqAtStart !== askPersistSeq || helperBusy) return;
           if (!data || typeof data !== 'object' || !Array.isArray(data.conversations)) return;
           var norm = askUtil.normalizeStore(data);
-          // Keep any active unsaved/streaming local conversation and its live
-          // helperTurns in memory so reopening Ask never loses unsaved turns or
-          // transient confirmation cards/tool logs.
+          // Keep local live turns when they are at least as recent as the server
+          // copy (preserving unsaved turns and live confirmation cards/tool logs),
+          // while adopting newer server turns from another device when server
+          // updated_at is strictly newer.
           var prevActiveTurns = helperTurns;
           var localActive = askActiveConvId ? findAskConversation(askActiveConvId) : null;
           if (askActiveConvId) {
@@ -4958,8 +4959,25 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           if (askActiveConvId && prevActiveTurns.length) {
             var activeRemote = findAskConversation(askActiveConvId);
             if (activeRemote) {
-              activeRemote.turns = prevActiveTurns;
-              if (localActive && localActive.private_read) activeRemote.private_read = true;
+              var localTs = localActive ? (Number(localActive.updated_at) || 0) : 0;
+              var remoteTs = Number(activeRemote.updated_at) || 0;
+              if (localTs >= remoteTs) {
+                activeRemote.turns = prevActiveTurns;
+                if (localActive && localActive.private_read) activeRemote.private_read = true;
+              } else {
+                var mlen = Math.min(prevActiveTurns.length, activeRemote.turns.length);
+                for (var mi = 0; mi < mlen; mi++) {
+                  var pt = prevActiveTurns[mi];
+                  var rt = activeRemote.turns[mi];
+                  if (pt && rt && pt.role === rt.role) {
+                    if (Array.isArray(pt.confirmations) && pt.confirmations.length) rt.confirmations = pt.confirmations;
+                    if (Array.isArray(pt.toolEvents) && pt.toolEvents.length) rt.toolEvents = pt.toolEvents;
+                    if (Array.isArray(pt.updatedApps) && pt.updatedApps.length) rt.updatedApps = pt.updatedApps;
+                  }
+                }
+                if (localActive && localActive.private_read) activeRemote.private_read = true;
+                helperTurns = activeRemote.turns;
+              }
             }
           }
           saveAskStoreLocal();
@@ -6738,11 +6756,18 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
                 }
               }
               try {
-                loadAiAppsList(updSlug).then(function() {
-                  if (artifactState.open && artifactState.activeSlug === updSlug) {
-                    openArtifactApp(updSlug, { refresh: true });
+                if (artifactState.open) {
+                  loadAiAppsList(artifactState.activeSlug || updSlug).then(function() {
+                    if (artifactState.activeSlug === updSlug) {
+                      openArtifactApp(updSlug, { refresh: true });
+                    }
+                  });
+                } else {
+                  if (artifactState.activeSlug === updSlug || !artifactState.activeSlug) {
+                    artifactState.bundle = null;
                   }
-                });
+                  loadAiAppsList(artifactState.activeSlug || updSlug);
+                }
               } catch (e) {}
             }
           } else {
