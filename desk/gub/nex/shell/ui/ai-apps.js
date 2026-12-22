@@ -11,6 +11,9 @@
     "font-src data:; " +
     "media-src data: blob:; " +
     "connect-src 'none'; " +
+    "frame-src 'none'; " +
+    "child-src 'none'; " +
+    "object-src 'none'; " +
     "form-action 'none'; " +
     "base-uri 'none';";
 
@@ -161,6 +164,7 @@
       'var F=Object.freeze(D.files||{});' +
       'function post(kind,payload){try{if(window.parent&&window.parent!==window){window.parent.postMessage({grubberyAiApp:true,nonce:D.nonce,slug:D.slug,kind:kind,payload:payload},"*");}}catch(e){}}' +
       'try{var _noRtc=function(){throw new Error("WebRTC disabled in sandbox");};Object.defineProperty(window,"RTCPeerConnection",{value:_noRtc,writable:false,configurable:false});if("webkitRTCPeerConnection" in window)Object.defineProperty(window,"webkitRTCPeerConnection",{value:_noRtc,writable:false,configurable:false});}catch(e){}' +
+      'try{var _ce=Document.prototype.createElement;Document.prototype.createElement=function(t,o){if(String(t||"").toLowerCase()==="iframe")throw new Error("Nested iframes disabled in sandbox");return _ce.call(this,t,o);};var _cens=Document.prototype.createElementNS;Document.prototype.createElementNS=function(ns,t,o){if(String(t||"").toLowerCase()==="iframe")throw new Error("Nested iframes disabled in sandbox");return _cens.call(this,ns,t,o);};}catch(e){}' +
       'try{Object.defineProperty(window,"grubberyApp",{value:Object.freeze({' +
       'slug:D.slug,' +
       'listFiles:function(){return Object.keys(F);},' +

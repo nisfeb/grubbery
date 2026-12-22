@@ -702,6 +702,7 @@
         folder_id: cfid,
         model: cleanStr(c.model),
         reasoning_effort: cleanStr(c.reasoning_effort),
+        private_read: !!c.private_read,
         created_at: Number(c.created_at) || 0,
         updated_at: Number(c.updated_at) || Number(c.created_at) || 0,
         usage: {

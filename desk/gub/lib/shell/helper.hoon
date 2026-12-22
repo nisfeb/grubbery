@@ -1403,6 +1403,7 @@
     ?:  &(?=(^ kept) (gth (add used sz) 160.000))  kept
     $(rev-turns t.rev-turns, used (add used sz), kept [i.rev-turns kept])
   =.  clean-turns  budget-turns
+  =/  priv-read=?  (gb j 'private_read')
   :-  %&
   %-  pairs:enjs:format
   :~  ['id' s+id]
@@ -1410,6 +1411,7 @@
       ['folder_id' s+fid]
       ['model' s+mod]
       ['reasoning_effort' s+eff]
+      ['private_read' b+priv-read]
       ['created_at' (numb:enjs:format created)]
       ['updated_at' (numb:enjs:format updated)]
       ['usage' (sanitize-stored-usage (gj j 'usage'))]

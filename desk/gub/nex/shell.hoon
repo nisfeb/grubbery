@@ -5836,13 +5836,14 @@
 ::  and list of updated sandboxed AI app slugs
 ::
 ++  helper-done-json
-  |=  [model=@t truncated=? usage=(unit chat-usage:helper) after=armillary-state:helper aname=@t updated=(list @ta)]
+  |=  [model=@t truncated=? usage=(unit chat-usage:helper) after=armillary-state:helper aname=@t updated=(list @ta) priv=?]
   ^-  json
   =/  fields=(list [@t json])
     :~  ['model' s+model]
         ['truncated' b+truncated]
         ['status' (status-json-with-name:helper after aname)]
         ['updated_apps' a+(turn updated |=(u=@ta s+u))]
+        ['private_read' b+priv]
     ==
   =?  fields  ?=(^ usage)
     (snoc fields ['usage' (usage-json:helper u.usage)])
@@ -5938,7 +5939,7 @@
     ?:(=('' model.p.reply) req-model model.p.reply)
   ;<  ~  bind:m
     %^  send-helper-sse  eyre-id  'done'
-    (helper-done-json used-model truncated.p.reply usage.p.reply after aname ~)
+    (helper-done-json used-model truncated.p.reply usage.p.reply after aname ~ |)
   (send-kick:http-res:io eyre-id)
 ::  +stream-via-upstream-sse: stream live tokens from a streaming-capable
 ::  upstream (Armillary lease / OpenRouter) via /sys/iris %progress events,
@@ -6097,7 +6098,7 @@
   =/  final-model=@t  ?:(=('' used-model.st) req-model used-model.st)
   ;<  ~  bind:m
     %^  send-helper-sse  eyre-id  'done'
-    (helper-done-json final-model truncated.st usage.st after aname ~)
+    (helper-done-json final-model truncated.st usage.st after aname ~ |)
   (send-kick:http-res:io eyre-id)
 ::  ── AI MCP Tool Discovery, Execution, Confirmations & Agentic Loop ──
 ::
@@ -6189,10 +6190,14 @@
   =/  eff=[target=@t target-args=(map @t json)]
     (effective-tool-target:helper tool args)
   =/  raw-args=json  [%o target-args.eff]
-  ?:  (gth (met 3 (en:json:html raw-args)) 8.192)
-    (pure:m [%| 'Refused to stage confirmation: tool arguments exceed 8 KB limit.'])
-  =/  safe-args=json  (redact-json-secrets:helper raw-args)
-  ?.  =(raw-args safe-args)
+  =/  is-sbx=?  (is-sandbox-tool:sfs target.eff)
+  =/  arg-cap=@ud  ?:(is-sbx 270.000 8.192)
+  ?:  (gth (met 3 (en:json:html raw-args)) arg-cap)
+    (pure:m [%| ?:(is-sbx 'Refused to stage confirmation: sandbox file payload exceeds 256 KB limit.' 'Refused to stage confirmation: tool arguments exceed 8 KB limit.')])
+  =/  safe-args=json
+    ?:  is-sbx  raw-args
+    (redact-json-secrets:helper raw-args)
+  ?:  &(!is-sbx !=(raw-args safe-args))
     (pure:m [%| 'Refused to stage confirmation: arguments contain sensitive or secret fields that cannot be staged or executed via AI confirmation.'])
   =/  sum=@t  (confirm-summary:helper tool args)
   =/  req=json
@@ -6496,10 +6501,11 @@
           prompt=@t
           emit-sse=?
           readonly-tools=?
+          init-priv=?
       ==
   =/  m
     %-  fiber:fiber:nexus
-    $%  [%ok answer=@t model=@t truncated=? usage=(unit chat-usage:helper) events=(list json) confirms=(list json) updated=(list @ta)]
+    $%  [%ok answer=@t model=@t truncated=? usage=(unit chat-usage:helper) events=(list json) confirms=(list json) updated=(list @ta) priv=?]
         [%fallback ~]
         [%err code=@ud msg=@t]
     ==
@@ -6530,7 +6536,7 @@
   =/  calls-used=@ud    0
   =/  step-seq=@ud      0
   =/  final-only=?      |
-  =/  read-private=?    |
+  =/  read-private=?    init-priv
   =/  used-model=@t     ?:(=('' req-model) model.arm req-model)
   =/  total-usage=(unit chat-usage:helper)  ~
   =|  updated-set=(set @ta)
@@ -6539,7 +6545,7 @@
   |-  ^-  form:m
   ;<  now=@da  bind:m  get-time:io
   ?:  &(!final-only (gth now deadline))
-    (pure:m [%ok 'Stopped because the turn reached the four-minute time limit. Ask a follow-up to continue.' used-model & total-usage (flop rev-events) (flop rev-confirms) (sort ~(tap in updated-set) aor)])
+    (pure:m [%ok 'Stopped because the turn reached the four-minute time limit. Ask a follow-up to continue.' used-model & total-usage (flop rev-events) (flop rev-confirms) (sort ~(tap in updated-set) aor) read-private])
   =/  choice=@t  ?:(final-only 'none' 'auto')
   =/  body=json
     (build-messages-body-choice-opts:helper used-model msgs `all-tools choice 8.192 eff or-style)
@@ -6562,7 +6568,11 @@
   =/  nu=(unit chat-usage:helper)  (add-usage:helper total-usage usage.rep)
   ::  No tool calls (or final summary pass) -> done
   ?:  |(?=(~ calls.rep) final-only)
-    (pure:m [%ok content.rep nm truncated.rep nu (flop rev-events) (flop rev-confirms) (sort ~(tap in updated-set) aor)])
+    =/  final-txt=@t
+      ?:  &(=('' content.rep) ?=(^ rev-confirms))
+        'Please review and confirm the action below.'
+      content.rep
+    (pure:m [%ok final-txt nm truncated.rep nu (flop rev-events) (flop rev-confirms) (sort ~(tap in updated-set) aor) read-private])
   =/  call-list=(list tool-call:helper)  calls.rep
   ::  Never execute partial/malformed JSON arguments
   =/  has-bad-args=?
@@ -6617,11 +6627,11 @@
           cur-evs    [ev cur-evs]
         ==
       ::  Private-read taint gate: once private/peer content was read in this
-      ::  turn, require %write confirmation before writing to /apps/ai-apps so
-      ::  prompt-injected DMs/inbox messages cannot silently write exfil apps.
+      ::  conversation, require %write confirmation before writing to /apps/ai-apps
+      ::  so prompt-injected DMs/inbox messages cannot silently write exfil apps.
       ?:  &(cur-priv (is-mutating-tool:sfs s-name))
-        ?:  (gte (lent cur-cfs) 4)
-          =/  lmsg=@t  'Too many pending confirmations in one turn (max 4). Ask the user to confirm existing actions first.'
+        ?:  (gte (lent cur-cfs) 12)
+          =/  lmsg=@t  'Too many pending sandbox write confirmations in one turn (max 12). Ask the user to confirm existing actions first.'
           =/  ev=json  (pairs:enjs:format ~[['id' s+id.c] ['tool' s+s-name] ['status' s+'error'] ['summary' s+lmsg]])
           ;<  ~  bind:mt
             ?.  emit-sse  (pure:(fiber:fiber:nexus ,~) ~)
@@ -6914,21 +6924,34 @@
     ==
   =/  args-j=json  (gj:helper u.rec 'args')
   =/  args-m=(map @t json)  ?.(?=([%o *] args-j) ~ p.args-j)
-  ;<  out=(each @t @t)  bind:m
-    (helper-exec-tool rail eyre-id 0 tool args-m)
+  ;<  exec-res=[out=(each @t @t) upd=(unit @ta)]  bind:m
+    =/  me  (fiber:fiber:nexus ,[out=(each @t @t) upd=(unit @ta)])
+    ?.  (is-sandbox-tool:sfs tool)
+      ;<  o=(each @t @t)  bind:me  (helper-exec-tool rail eyre-id 0 tool args-m)
+      (pure:me [o ~])
+    =/  tid=@ta  (crip "{(trip eyre-id)}-cf")
+    ;<  sres=(each [text=@t slug=(unit @ta)] @t)  bind:me
+      (run-sandbox-tool:mcp rail tid tool args-m)
+    ?:  ?=(%| -.sres)  (pure:me [[%| p.sres] ~])
+    =/  us=(unit @ta)  ?:((is-mutating-tool:sfs tool) slug.p.sres ~)
+    (pure:me [[%& text.p.sres] us])
+  =/  out=(each @t @t)  out.exec-res
   ;<  after=armillary-state:helper  bind:m  read-armillary-state
   ;<  aname=@t  bind:m  (read-assistant-name rail)
   =/  is-err=?  ?=(%| -.out)
+  =/  resp-fields=(list [@t json])
+    :~  ['ok' b+!is-err]
+        ['status' s+?:(is-err 'error' 'executed')]
+        ['id' s+cid]
+        ['tool' s+tool]
+        ['result' s+p.out]
+        ['is_error' b+is-err]
+        ['helper_status' (status-json-with-name:helper after aname)]
+    ==
+  =?  resp-fields  ?=(^ upd.exec-res)
+    (snoc resp-fields ['updated_app' s+u.upd.exec-res])
   %^  send-helper-json  eyre-id  ?:(is-err 502 200)
-  %-  pairs:enjs:format
-  :~  ['ok' b+!is-err]
-      ['status' s+?:(is-err 'error' 'executed')]
-      ['id' s+cid]
-      ['tool' s+tool]
-      ['result' s+p.out]
-      ['is_error' b+is-err]
-      ['helper_status' (status-json-with-name:helper after aname)]
-  ==
+  (pairs:enjs:format resp-fields)
 ::  +send-helper-json: send a JSON HTTP response from the helper routes
 ::
 ++  send-helper-json
@@ -7382,6 +7405,7 @@
   =/  hist=(list chat-turn:helper)  (parse-history:helper jon)
   =/  active-raw=@t  (gs:helper jon 'active_app')
   =/  readonly-tools=?  (gb:helper jon 'readonly_tools')
+  =/  init-priv=?  (gb:helper jon 'private_read')
   =/  sandbox-hint=?
     (wants-sandbox-tools:helper active-raw (gb:helper jon 'enable_tools') prompt)
   ;<  sys=@t  bind:m  (build-helper-system rail arm aname active-raw)
@@ -7399,9 +7423,9 @@
     (snoc meta-fields ['reasoning_effort' s+u.eff])
   ;<  ~  bind:m
     (send-helper-sse eyre-id 'meta' (pairs:enjs:format meta-fields))
-  ;<  loop-res=$%([%ok answer=@t model=@t truncated=? usage=(unit chat-usage:helper) events=(list json) confirms=(list json) updated=(list @ta)] [%fallback ~] [%err code=@ud msg=@t])
+  ;<  loop-res=$%([%ok answer=@t model=@t truncated=? usage=(unit chat-usage:helper) events=(list json) confirms=(list json) updated=(list @ta) priv=?] [%fallback ~] [%err code=@ud msg=@t])
     bind:m
-    (run-helper-agent-loop rail eyre-id arm req-model eff or-style sys hist prompt & readonly-tools)
+    (run-helper-agent-loop rail eyre-id arm req-model eff or-style sys hist prompt & readonly-tools init-priv)
   ?:  ?=(%fallback -.loop-res)
     =/  fallback-sys=@t
       (rap 3 sys `@t`10 `@t`10 'Note: Live tools are unavailable with this inference provider in this session. Answer as a read-only guide and never claim to have executed tools or modified state.' ~)
@@ -7430,7 +7454,7 @@
     model.after
   ;<  ~  bind:m
     %^  send-helper-sse  eyre-id  'done'
-    (helper-done-json used-model truncated.loop-res usage.loop-res after aname updated.loop-res)
+    (helper-done-json used-model truncated.loop-res usage.loop-res after aname updated.loop-res priv.loop-res)
   (send-kick:http-res:io eyre-id)
 ::  +serve-helper-ask: POST /apps/grubbery/helper/ask
 ::
@@ -7483,10 +7507,11 @@
   =/  hist=(list chat-turn:helper)  (parse-history:helper jon)
   =/  active-raw=@t  (gs:helper jon 'active_app')
   =/  readonly-tools=?  (gb:helper jon 'readonly_tools')
+  =/  init-priv=?  (gb:helper jon 'private_read')
   ;<  sys=@t  bind:m  (build-helper-system rail arm aname active-raw)
-  ;<  loop-res=$%([%ok answer=@t model=@t truncated=? usage=(unit chat-usage:helper) events=(list json) confirms=(list json) updated=(list @ta)] [%fallback ~] [%err code=@ud msg=@t])
+  ;<  loop-res=$%([%ok answer=@t model=@t truncated=? usage=(unit chat-usage:helper) events=(list json) confirms=(list json) updated=(list @ta) priv=?] [%fallback ~] [%err code=@ud msg=@t])
     bind:m
-    (run-helper-agent-loop rail eyre-id arm req-model eff or-style sys hist prompt | readonly-tools)
+    (run-helper-agent-loop rail eyre-id arm req-model eff or-style sys hist prompt | readonly-tools init-priv)
   ?:  ?=(%ok -.loop-res)
     ;<  after=armillary-state:helper  bind:m  read-armillary-state
     =/  used-model=@t
@@ -7500,6 +7525,7 @@
           ['tool_events' a+events.loop-res]
           ['pending_confirmations' a+confirms.loop-res]
           ['updated_apps' a+(turn updated.loop-res |=(u=@ta s+u))]
+          ['private_read' b+priv.loop-res]
           ['status' (status-json-with-name:helper after aname)]
       ==
     =?  fields  ?=(^ eff)

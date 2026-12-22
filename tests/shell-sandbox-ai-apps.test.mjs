@@ -619,6 +619,8 @@ test('Backend MCP tools, sandbox endpoint, shell routes, and prompt contracts ar
     files: [{ path: 'index.html', content: '<h1>hi</h1>' }],
   });
   assert.match(srcdocSample, /RTCPeerConnection/);
+  assert.match(srcdocSample, /Nested iframes disabled in sandbox/);
+  assert.match(srcdocSample, /child-src &#39;none&#39;/);
 
   // Syntax check ai-apps.js
   new Function(fs.readFileSync(aiAppsJsPath, 'utf8'));

@@ -4876,22 +4876,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return null;
   }
 
-  function mergeTransientTurnFields(prevTurns, nextTurns) {
-    if (!Array.isArray(prevTurns) || !Array.isArray(nextTurns)) return;
-    var len = Math.min(prevTurns.length, nextTurns.length);
-    for (var i = 0; i < len; i++) {
-      var prev = prevTurns[i];
-      var next = nextTurns[i];
-      if (!prev || !next || prev.role !== next.role || String(prev.content || '') !== String(next.content || '')) {
-        continue;
-      }
-      if (Array.isArray(prev.confirmations) && prev.confirmations.length) next.confirmations = prev.confirmations;
-      if (Array.isArray(prev.toolEvents) && prev.toolEvents.length) next.toolEvents = prev.toolEvents;
-      if (Array.isArray(prev.updatedApps) && prev.updatedApps.length) next.updatedApps = prev.updatedApps;
-      if (prev.thinking) next.thinking = prev.thinking;
-    }
-  }
-
   function persistAskStoreAction(payload) {
     saveAskStoreLocal();
     var seq = ++askPersistSeq;
@@ -4916,14 +4900,17 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
               if (!hasRemote) norm.conversations.unshift(localActive);
             }
             askStore = norm;
-            saveAskStoreLocal();
-            if (askActiveConvId) {
+            // Keep live in-memory helperTurns as the source of truth for the active
+            // conversation so confirmations, tool logs, >8KB turns, and empty-text
+            // confirmation turns are never overwritten by the lossy persisted copy.
+            if (askActiveConvId && payload.action !== 'delete-conversation') {
               var found = findAskConversation(askActiveConvId);
               if (found) {
-                mergeTransientTurnFields(prevActiveTurns, found.turns);
-                helperTurns = found.turns;
+                found.turns = prevActiveTurns;
+                if (localActive && localActive.private_read) found.private_read = true;
               }
             }
+            saveAskStoreLocal();
             renderAskSidebar();
           }
         })
@@ -4958,19 +4945,21 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           if (seqAtStart !== askPersistSeq || helperBusy) return;
           if (!data || typeof data !== 'object' || !Array.isArray(data.conversations)) return;
           var norm = askUtil.normalizeStore(data);
-          // Keep any active unsaved/streaming local conversation in memory
+          // Keep any active unsaved/streaming local conversation and its live
+          // helperTurns in memory so reopening Ask never loses unsaved turns or
+          // transient confirmation cards/tool logs.
           var prevActiveTurns = helperTurns;
+          var localActive = askActiveConvId ? findAskConversation(askActiveConvId) : null;
           if (askActiveConvId) {
-            var localActive = findAskConversation(askActiveConvId);
             var hasRemote = norm.conversations.some(function(c) { return c.id === askActiveConvId; });
             if (localActive && !hasRemote) norm.conversations.unshift(localActive);
           }
           askStore = norm;
-          if (askActiveConvId) {
+          if (askActiveConvId && prevActiveTurns.length) {
             var activeRemote = findAskConversation(askActiveConvId);
             if (activeRemote) {
-              mergeTransientTurnFields(prevActiveTurns, activeRemote.turns);
-              helperTurns = activeRemote.turns;
+              activeRemote.turns = prevActiveTurns;
+              if (localActive && localActive.private_read) activeRemote.private_read = true;
             }
           }
           saveAskStoreLocal();
@@ -6738,6 +6727,24 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             cf.state = 'executed';
             cf.result = typeof data.result === 'string' ? data.result : '';
             updateConfirmToolChip(cf.id, 'ok');
+            var updSlug = typeof data.updated_app === 'string' ? data.updated_app.trim().toLowerCase() : '';
+            if (updSlug && (!aiAppsApi || aiAppsApi.isValidAppSlug(updSlug))) {
+              for (var uti = helperTurns.length - 1; uti >= 0; uti--) {
+                var ut = helperTurns[uti];
+                if (ut && Array.isArray(ut.confirmations) && ut.confirmations.indexOf(cf) >= 0) {
+                  if (!Array.isArray(ut.updatedApps)) ut.updatedApps = [];
+                  if (ut.updatedApps.indexOf(updSlug) < 0) ut.updatedApps.push(updSlug);
+                  break;
+                }
+              }
+              try {
+                loadAiAppsList(updSlug).then(function() {
+                  if (artifactState.open && artifactState.activeSlug === updSlug) {
+                    openArtifactApp(updSlug, { refresh: true });
+                  }
+                });
+              } catch (e) {}
+            }
           } else {
             cf.state = 'error';
             var rawErr = (typeof data.error === 'string' && data.error)
@@ -6816,21 +6823,30 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       bodyObj.reasoning_effort = effReq.apiEffort;
       bodyObj.reasoning_max_effort = effReq.maxApiEffort;
     }
+    var curConvObj = findAskConversation(askActiveConvId);
+    if (curConvObj && curConvObj.private_read) bodyObj.private_read = true;
     if (artifactState.open && artifactState.activeSlug) bodyObj.active_app = artifactState.activeSlug;
     if (artifactState.open) bodyObj.enable_tools = true;
     var payload = JSON.stringify(bodyObj);
     var turnInitialSlug = artifactState.activeSlug;
     var pendingReloadSlug = '';
 
+    function markActiveConvPrivateRead() {
+      var c = findAskConversation(askActiveConvId);
+      if (c) c.private_read = true;
+    }
+
     function refreshArtifactOnce(slug) {
       var valid = String(slug || '').trim().toLowerCase();
       if (!valid || (aiAppsApi && !aiAppsApi.isValidAppSlug(valid))) return;
-      // Never auto-open an AI-written app if the turn also called a non-sandbox
-      // (private/external) MCP tool and the studio was not already open.
+      // Never auto-open an AI-written app if this turn or an earlier turn in
+      // this conversation read private/external data and studio is closed.
       var usedExternalTool = Array.isArray(assistantTurn.toolEvents) && assistantTurn.toolEvents.some(function(ev) {
         return ev && ev.tool && !ev.sandbox;
       });
-      if (!artifactState.open && usedExternalTool) {
+      var c = findAskConversation(askActiveConvId);
+      var convTainted = !!(c && c.private_read);
+      if (!artifactState.open && (usedExternalTool || convTainted)) {
         loadAiAppsList(artifactState.activeSlug || valid);
         return;
       }
@@ -6902,6 +6918,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         if (seq !== helperReqSeq) return;
         data = data || {};
         if (data.status) applyHelperStatus(data.status);
+        if (data.private_read) markActiveConvPrivateRead();
         if (Array.isArray(data.tool_events)) {
           assistantTurn.toolEvents = data.tool_events.slice();
         }
@@ -7090,6 +7107,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           finished = true;
           closeReader();
           if (d.status) applyHelperStatus(d.status);
+          if (d.private_read) markActiveConvPrivateRead();
           if (d.model) lastModel = d.model;
           if (d.truncated) lastTrunc = true;
           if (d.usage) lastUsage = d.usage;
