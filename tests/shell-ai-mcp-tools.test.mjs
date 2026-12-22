@@ -498,7 +498,8 @@ test('General MCP discovery, tool bundles, security policy, and confirmation end
   // General MCP discovery runs external tools strictly under mounted [/ %tools] nexuses (weir-respecting)
   assert.match(mcpHoon, /\+\+\s+find-tools-nexuses/);
   assert.match(mcpHoon, /\+\+\s+invoke-tool/);
-  assert.match(mcpHoon, /peek-soft:io/);
+  assert.match(mcpHoon, /\+\+\s+peek-shallow-soft/);
+  assert.match(mcpHoon, /\+\+\s+code-tree-soft/);
   assert.doesNotMatch(callToolHoon, /get-code-full:io \[%& %& \(weld \(welp u\.at/, 'call_tool never compiles untrusted app code inside shell /tools');
   assert.match(listToolsHoon, /peek-soft:io/);
 

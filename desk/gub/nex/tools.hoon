@@ -307,23 +307,40 @@
   ::  A file that will not build, or builds to something that is not a
   ::  tool, is skipped: one bad tool must not hide the rest.
   ::
+  ++  code-tree-soft
+    |=  =road:tarball
+    =/  m  (fiber:fiber:nexus ,(unit (axal (map @ta built:nexus))))
+    ^-  form:m
+    ;<  =wire  bind:m  (nonce:io /code-tree)
+    ;<  ~  bind:m  (send-dart:io %node wire road %code ~)
+    |=  =input:fiber:nexus
+    :+  ~  q.state.input
+    ?+  in.input  [%skip ~]
+        ~  [%wait ~]
+        [~ %veto *]
+      ?.  ?=([%node *] dart.u.in.input)  [%skip ~]
+      ?.  =(wire wire.dart.u.in.input)  [%skip ~]
+      [%done ~]
+        [~ %code * *]
+      ?.  =(wire wire.u.in.input)  [%skip ~]
+      ?.  ?=(%& -.res.u.in.input)  [%done ~]
+      [%done `p.res.u.in.input]
+    ==
   ++  scan-tools
     =/  m  (fiber:fiber:nexus ,(map @t tool:tools))
     ^-  form:m
-    ;<  src=view:nexus  bind:m  (peek:io (walk [%| /code/lib/tools]) ~)
-    ?.  ?=([%ball *] src)  (pure:m ~)
-    =/  pairs=(list [sub=path file=@ta])  (ball-code-files:tools ~ ball.src)
-    =/  result=(map @t tool:tools)  ~
-    |-
-    ?~  pairs  (pure:m result)
-    =/  [sub=path file=@ta]  i.pairs
-    ;<  res=built:nexus  bind:m
-      %-  get-code-full:io
-      (walk [%& (weld /code/lib/tools sub) (strip-hoon:tools file)])
-    ?.  ?=(%vase -.res)  $(pairs t.pairs)
+    ;<  tree=(unit (axal (map @ta built:nexus)))  bind:m
+      (code-tree-soft (walk [%| /code/lib/tools]))
+    ?~  tree  (pure:m ~)
+    %-  pure:m
+    %+  roll  ~(tap of u.tree)
+    |=  [[sub=path node=(map @ta built:nexus)] acc=(map @t tool:tools)]
+    %+  roll  ~(tap by node)
+    |=  [[file=@ta res=built:nexus] inner=_acc]
+    ?.  ?=(%vase -.res)  inner
     =/  got=(each tool:tools tang)  (mule |.(!<(tool:tools vase.res)))
-    ?.  ?=(%& -.got)  $(pairs t.pairs)
-    $(pairs t.pairs, result (~(put by result) (derive-name:tools sub file) p.got))
+    ?.  ?=(%& -.got)  inner
+    (~(put by inner) (derive-name:tools sub file) p.got)
   ::  +build-tool: the compiled handler a tool name refers to, out of this
   ::  instance's own seeded /code, or the tang saying why it would not
   ::  build. There is no fallback: a tool that fails to build reports that,
