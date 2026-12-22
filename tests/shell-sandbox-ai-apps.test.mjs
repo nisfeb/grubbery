@@ -627,6 +627,10 @@ test('Backend MCP tools, sandbox endpoint, shell routes, and prompt contracts ar
   assert.match(srcdocSample, /bind\.bind\(Function\.prototype\.call\)/);
   assert.match(srcdocSample, /addedNodes/);
   assert.match(srcdocSample, /"writeln"/);
+  assert.match(srcdocSample, /"execCommand"/);
+  assert.match(srcdocSample, /"insertAdjacentHTML"/);
+  assert.match(srcdocSample, /"createContextualFragment"/);
+  assert.match(srcdocSample, /"parseFromString"/);
   assert.match(srcdocSample, /setHTMLUnsafe/);
   assert.match(srcdocSample, /parseHTMLUnsafe/);
   assert.match(srcdocSample, /worker-src blob: data:/);
