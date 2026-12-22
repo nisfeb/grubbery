@@ -72,7 +72,7 @@
       [%tools text=@t calls=(list tool-call) model=@t usage=(unit chat-usage)]
   ==
 ::
-+$  confirm-category  ?(%none %financial %messaging %app %destructive)
++$  confirm-category  ?(%none %financial %messaging %app %destructive %write)
 ::  JSON field helpers (defensive: never crash on missing or wrong types)
 ::
 ++  gj
@@ -908,8 +908,17 @@
   %-  crip
   %+  turn  (ascii-lower (trip name))
   |=(c=@tD ?:(=('-' c) '_' c))
+::  +tool-leaf: extract the leaf segment after the last '/' (or whole name)
+::
+++  tool-leaf
+  |=  name=@t
+  ^-  @t
+  =/  t=tape  (trip name)
+  =/  cuts=(list @ud)  (fand "/" t)
+  ?~  cuts  name
+  (crip (slag +((rear cuts)) t))
 ::  +is-wallet-or-secret-tool: block any wallet, seed phrase, private key,
-::  or secret-access tool from ever being exposed to or invoked by AI.
+::  signing, or secret-access tool from ever being exposed to or invoked by AI.
 ::
 ++  is-wallet-or-secret-tool
   |=  name=@t
@@ -917,67 +926,127 @@
   =/  k=@t  (normalize-tool-key name)
   %+  lien
     ^-  (list @t)
-    :~  'wallet'      'seed'         'mnemonic'    'privkey'
-        'private_key' 'xprv'         'tprv'        'zprv'
-        'wif'         'secret'       'key_export'  'export_key'
-        'sign_tx'     'send_btc'     'btc_rpc'     'btc_tx'
-        'bip32'       'taproot'      'gevulot'     'password'
-        'credential'  'decrypt'      'raw_key'     'nsec'
+    :~  'wallet'       'seed'         'mnemonic'    'privkey'
+        'private_key'  'xprv'         'tprv'        'zprv'
+        'wif'          'secret'       'key_export'  'export_key'
+        'get_key'      'dump_key'     'sign'        'psbt'
+        'utxo'         'btc'          'bitcoin'     'bip32'
+        'taproot'      'gevulot'      'password'    'credential'
+        'decrypt'      'raw_key'      'nsec'        'access_code'
     ==
   |=(pat=@t (has-substr-ci pat k))
-::  +is-raw-kernel-tool: raw kernel/ball/Clay/Dojo/weir-editing tools in
-::  shell's bundle that must NOT be exposed directly to Grubbery AI.
+::  +is-raw-kernel-tool: raw kernel/ball/Clay/Dojo/weir-editing or nested
+::  wrapper tools that must NEVER be exposed or invoked, whether bare or
+::  under any app namespace (<app>/<leaf>).
 ::
 ++  is-raw-kernel-tool
   |=  name=@t
   ^-  ?
-  =/  k=@t  (normalize-tool-key name)
-  %-  ~(has in raw-kernel-tool-set)
-  k
+  =/  full=@t  (normalize-tool-key name)
+  =/  leaf=@t  (normalize-tool-key (tool-leaf name))
+  ?|  (~(has in raw-kernel-tool-set) full)
+      (~(has in raw-kernel-tool-set) leaf)
+      (has-substr-ci 'relay' leaf)
+  ==
+::  +allowed-bare-ai-tools: explicit allowlist of bare (shell-owned) tools
+::  that Grubbery AI may call. Any bare tool-bundle tool not listed here
+::  (e.g. read_grub, make_grub, run_dojo, eval) is refused by default.
+::
+++  allowed-bare-ai-tools
+  ^-  (set @t)
+  %-  silt
+  ^-  (list @t)
+  :~  'mcp_list_tools'       'mcp_call_tool'
+      'apps_list'            'apps_permissions'
+      'apps_install'         'apps_uninstall'
+      'inbox_read'
+      'messages_list_dms'    'messages_send_dm'
+      'messages_list_groups' 'messages_send_group'
+      'lattice_pages_list'   'lattice_page_read'
+      'lattice_page_create'  'lattice_page_edit'
+      'lattice_recall'       'lattice_read'
+      'lattice_save'         'lattice_search'
+      'lattice_list'         'lattice_index'
+      'lattice_explore'      'lattice_tags'
+      'lattice_tag'          'lattice_untag'
+      'lattice_verify'       'lattice_supersede'
+      'lattice_move'         'lattice_delete'
+      'lattice_restore'      'lattice_lint'
+      'armillary_status'     'armillary_balance'
+      'armillary_topup'
+      'calendar_list_events' 'calendar_create_event'
+      'calendar_update_event' 'calendar_delete_event'
+  ==
+::  +raw-kernel-tool-set: explicitly blocked kernel, ball, Clay, Dojo, weir,
+::  and wrapper tool leaves (blocked even if mounted under another app nexus).
 ::
 ++  raw-kernel-tool-set
   ^-  (set @t)
   %-  silt
   ^-  (list @t)
   :~  'read_grub'             'write_grub'             'copy_grub'
-      'delete_grub'           'poke_grub'              'peek_by_name'
-      'poke_by_name'          'make_by_name'           'poke_agent'
-      'nuke_agent'            'revive_agent'           'run_dojo'
-      'run_spawn'             'eval'                   'scry'
-      'scry_test'             'remote_peek'            'remote_poke'
-      'remote_load'           'remote_make'            'remote_over'
-      'remote_cull'           'remote_sand'            'add_weir'
-      'del_weir'              'clear_weir'             'read_weir'
-      'toggle_permissions'    'set_group_permissions'  'set_group_members'
-      'create_usergroup'      'delete_usergroup'       'add_mcp_tool'
-      'write_code'            'edit_file'              'edit_clay_file'
-      'insert_clay_file'      'delete_clay_file'       'batch_edit_clay'
-      'get_clay_file'         'list_clay_files'        'commit'
-      'mount_desk'            'new_desk'               'create_desk'
-      'mount_to_grubbery'     'unmount_from_grubbery'  'silo_audit'
-      'silo_repair'           'probe_block'            'probe_scan'
-      'install_app'           'read_terminal'          'read_logs'
-      'read_subs'             'set_gain'               'browse'
-      'grep'                  'glob'                   'create_folder'
-      'delete_folder'         'move_folder'            'copy_dir'
-      'create_symlink'        'check_bin'              'run_tests'
-      'dir_history'           'desk_version'           'get_ship'
-      'echo'                  'list_tools'             'call_tool'
+      'delete_grub'           'poke_grub'              'peek_grub'
+      'make_grub'             'cull_grub'              'over_grub'
+      'peek_by_name'          'poke_by_name'           'make_by_name'
+      'poke_agent'            'nuke_agent'             'revive_agent'
+      'run_dojo'              'run_spawn'              'eval'
+      'scry'                  'scry_test'              'remote_peek'
+      'remote_poke'           'remote_load'            'remote_make'
+      'remote_over'           'remote_cull'            'remote_sand'
+      'add_weir'              'del_weir'               'clear_weir'
+      'read_weir'             'toggle_permissions'     'set_group_permissions'
+      'set_group_members'     'create_usergroup'       'delete_usergroup'
+      'add_mcp_tool'          'write_code'             'edit_file'
+      'edit_clay_file'        'insert_clay_file'       'delete_clay_file'
+      'batch_edit_clay'       'get_clay_file'          'list_clay_files'
+      'commit'                'mount_desk'             'new_desk'
+      'create_desk'           'mount_to_grubbery'      'unmount_from_grubbery'
+      'silo_audit'            'silo_repair'            'probe_block'
+      'probe_scan'            'install_app'            'read_terminal'
+      'read_logs'             'read_subs'              'set_gain'
+      'browse'                'grep'                   'glob'
+      'create_folder'         'delete_folder'          'move_folder'
+      'copy_dir'              'create_symlink'         'check_bin'
+      'run_tests'             'dir_history'            'desk_version'
+      'get_ship'              'echo'                   'list_tools'
+      'call_tool'
   ==
 ::  +is-ai-tool-allowed: whether Grubbery AI may discover or invoke a tool.
-::  Refuses empty names, path traversal, leading '/', wallet/secret tools,
-::  and raw kernel/ball mutation tools.
+::  - Refuses empty names, leading '/', trailing '/', or '..' traversal.
+::  - Refuses any wallet/seed/secret/signing tool or raw kernel/wrapper leaf.
+::  - Bare (un-namespaced) shell tools MUST be in +allowed-bare-ai-tools.
+::  - Namespaced app tools (<app>/<tool>) are permitted if neither namespace
+::    nor leaf violates wallet/secret/kernel rules.
 ::
 ++  is-ai-tool-allowed
   |=  name=@t
   ^-  ?
   ?:  =('' name)  |
   =/  t=tape  (trip name)
+  ?~  t  |
   ?:  =('/' i.t)  |
+  ?:  =('/' (rear t))  |
   ?:  ?=(^ (find ".." t))  |
   ?:  (is-wallet-or-secret-tool name)  |
   ?:  (is-raw-kernel-tool name)  |
+  =/  has-slash=?  ?=(^ (find "/" t))
+  ?.  has-slash
+    (~(has in allowed-bare-ai-tools) (normalize-tool-key name))
   &
+::  +is-ai-call-allowed: full call check that unwraps mcp_call_tool and
+::  refuses missing/empty inner names, recursive mcp_call_tool wrapping,
+::  or any inner tool that fails +is-ai-tool-allowed.
+::
+++  is-ai-call-allowed
+  |=  [name=@t args=(map @t json)]
+  ^-  ?
+  ?.  (is-ai-tool-allowed name)  |
+  ?.  =('mcp_call_tool' (normalize-tool-key name))  &
+  =/  sub=@t  (gs [%o args] 'tool_name')
+  ?:  =('' sub)  |
+  ?:  =('mcp_call_tool' (normalize-tool-key sub))  |
+  ?:  =('mcp_call_tool' (normalize-tool-key (tool-leaf sub)))  |
+  (is-ai-tool-allowed sub)
 ::  +effective-tool-target: unwrap mcp_call_tool to inspect the actual
 ::  target tool name and arguments for policy and confirmation checks.
 ::
@@ -989,10 +1058,12 @@
   =/  sub=@t  (gs [%o args] 'tool_name')
   =/  sub-j=json  (gj [%o args] 'tool_args')
   =/  sub-a=(map @t json)  ?.(?=([%o *] sub-j) ~ p.sub-j)
-  ?:  =('' sub)  [name args]
+  ?:  =('' sub)  ['' ~]
   [sub sub-a]
-::  +tool-confirm-category: classify whether a tool invocation requires
-::  explicit user confirmation before execution. Always unwraps mcp_call_tool.
+::  +tool-confirm-category: fail-closed confirmation policy.
+::  ONLY explicitly allowlisted read-only tools return %none. All financial,
+::  messaging, app-install/uninstall, destructive, write, and third-party app
+::  tools require explicit user confirmation before executing.
 ::
 ++  tool-confirm-category
   |=  [name=@t args=(map @t json)]
@@ -1000,7 +1071,8 @@
   =/  eff=[target=@t target-args=(map @t json)]
     (effective-tool-target name args)
   =/  k=@t  (normalize-tool-key target.eff)
-  ::  Explicit safe read-only tools never need confirmation
+  ?:  =('' k)  %destructive
+  ::  Explicit safe read-only allowlist -> %none
   ?:  ?|  =('armillary_status' k)
           =('armillary_balance' k)
           =('inbox_read' k)
@@ -1017,6 +1089,7 @@
           =('lattice_index' k)
           =('lattice_explore' k)
           =('lattice_tags' k)
+          =('lattice_lint' k)
           =('apps_list' k)
           =('apps_permissions' k)
           =('mcp_list_tools' k)
@@ -1047,27 +1120,29 @@
           |=(pat=@t (has-substr-ci pat k))
       ==
     %messaging
-  ::  App installation, removal, permissions, or publishing
-  ?:  ?|  =('apps_install' k)
-          =('apps_uninstall' k)
-          %+  lien
-            ^-  (list @t)
-            :~  'install'  'uninstall'  'approve'  'revoke'  'publish'
-            ==
-          |=(pat=@t (has-substr-ci pat k))
-      ==
-    %app
-  ::  Destructive deletions or account closures
-  ?:  ?|  =('calendar_delete_event' k)
+  ::  Destructive deletions, uninstalls, or account closures
+  ?:  ?|  =('apps_uninstall' k)
+          =('calendar_delete_event' k)
           =('lattice_delete' k)
           %+  lien
             ^-  (list @t)
-            :~  'delete'  'remove'  'drop'  'purge'  'destroy'  'close_account'
+            :~  'uninstall'  'delete'  'remove'  'drop'
+                'purge'      'destroy' 'close_account'
             ==
           |=(pat=@t (has-substr-ci pat k))
       ==
     %destructive
-  %none
+  ::  App installation, permissions, or publishing
+  ?:  ?|  =('apps_install' k)
+          %+  lien
+            ^-  (list @t)
+            :~  'install'  'approve'  'revoke'  'publish'  'share'
+            ==
+          |=(pat=@t (has-substr-ci pat k))
+      ==
+    %app
+  ::  Fail-closed default: all writes, edits, and third-party app tools require confirmation
+  %write
 ::  +confirm-summary: concise human-readable description for a confirmation card
 ::
 ++  confirm-summary
@@ -1088,11 +1163,11 @@
     (rap 3 'Initiate Armillary balance top-up via ' (clean-field rail 16) ~)
   ?:  =('messages_send_dm' k)
     =/  to=@t   (clean-field (gs aj 'to') 48)
-    =/  txt=@t  (clean-field (gs aj 'text') 100)
+    =/  txt=@t  (clean-field (gs aj 'text') 240)
     (rap 3 'Send direct message to ' to ': "' txt '"' ~)
   ?:  =('messages_send_group' k)
     =/  nest=@t  (clean-field (gs aj 'nest') 64)
-    =/  txt=@t   (clean-field (gs aj 'text') 100)
+    =/  txt=@t   (clean-field (gs aj 'text') 240)
     (rap 3 'Send group message to ' nest ': "' txt '"' ~)
   ?:  |(=('push_notify' k) =('notifications/push_notify' k))
     (rap 3 'Send push notification: "' (clean-field (gs aj 'title') 80) '"' ~)
@@ -1105,32 +1180,62 @@
     (rap 3 'Permanently uninstall app "' (clean-field (gs aj 'app') 64) '" and its data' ~)
   ?:  =('calendar_delete_event' k)
     (rap 3 'Delete calendar event ' (clean-field (gs aj 'id') 64) ~)
-  (rap 3 'Execute sensitive tool ' (clean-field target.eff 64) ~)
-::  +is-secret-json-key: whether a JSON property name holds secret material
+  ?:  =('calendar_create_event' k)
+    (rap 3 'Create calendar event "' (clean-field (gs aj 'name') 80) '"' ~)
+  ?:  =('calendar_update_event' k)
+    (rap 3 'Update calendar event ' (clean-field (gs aj 'id') 64) ~)
+  ?:  =('lattice_page_create' k)
+    (rap 3 'Create Lattice document "' (clean-field (gs aj 'path') 80) '"' ~)
+  ?:  =('lattice_page_edit' k)
+    (rap 3 'Edit Lattice document "' (clean-field (gs aj 'path') 80) '"' ~)
+  ?:  =('lattice_save' k)
+    (rap 3 'Save Lattice memory "' (clean-field (gs aj 'key') 80) '"' ~)
+  (rap 3 'Run tool ' (clean-field target.eff 64) ~)
+::  +has-suffix-ci: whether cord ends with suffix (case-insensitive)
+::
+++  has-suffix-ci
+  |=  [hay=@t suf=@t]
+  ^-  ?
+  =/  h=tape  (ascii-lower (trip hay))
+  =/  s=tape  (ascii-lower (trip suf))
+  =/  hl=@ud  (lent h)
+  =/  sl=@ud  (lent s)
+  ?:  (lth hl sl)  |
+  =(s (slag (sub hl sl) h))
+::  +is-secret-json-key: whether a JSON property name holds secret material.
+::  Preserves bare 'key' (used by Lattice memory entries like {"key":"user/profile"})
+::  while catching api_key, private_key, access_token, client_secret, seed, etc.
 ::
 ++  is-secret-json-key
   |=  k=@t
   ^-  ?
   =/  n=@t  (normalize-tool-key k)
-  ?|  =('key' n)
-      =('api_key' n)
-      =('apikey' n)
+  ?:  =('key' n)  |
+  ?|  =('apikey' n)
       =('secret' n)
       =('token' n)
       =('password' n)
       =('passwd' n)
       =('seed' n)
       =('mnemonic' n)
-      =('private_key' n)
       =('privkey' n)
       =('xprv' n)
       =('tprv' n)
       =('zprv' n)
       =('wif' n)
-      =('provisioning_key' n)
       =('authorization' n)
       =('cookie' n)
       =('nsec' n)
+      =('jwt' n)
+      =('session' n)
+      (has-suffix-ci n '_key')
+      (has-suffix-ci n '_secret')
+      (has-suffix-ci n '_token')
+      (has-suffix-ci n '_password')
+      (has-suffix-ci n '_seed')
+      (has-substr-ci 'secret' n)
+      (has-substr-ci 'mnemonic' n)
+      (has-substr-ci 'privkey' n)
   ==
 ::  +redact-json-secrets: recursively redact secret JSON fields
 ::
@@ -1147,35 +1252,48 @@
     ?:  (is-secret-json-key k)  s+'[REDACTED]'
     (redact-json-secrets v)
   ==
-::  +scrub-secret-prefix: redact occurrences of a token prefix up to whitespace/quote
+::  +scrub-secret-prefix: linear-time case-insensitive prefix redactor.
+::  Accumulates reversed segments and flops once at the end (no O(n^2) weld).
 ::
 ++  scrub-secret-prefix
   |=  [src=tape pre=tape]
   ^-  tape
   ?~  pre  src
-  =/  plen=@ud  (lent pre)
-  =|  acc=tape
+  =/  low-pre=tape  (ascii-lower pre)
+  =/  plen=@ud  (lent low-pre)
+  =/  low-src=tape  (ascii-lower src)
+  =|  rev-acc=tape
   |-  ^-  tape
-  =/  idx=(unit @ud)  (find pre src)
-  ?~  idx  (weld acc src)
-  =/  before=tape  (scag u.idx src)
-  =/  after=tape   (slag (add u.idx plen) src)
-  =/  rest=tape
-    |-  ^-  tape
-    ?~  after  ~
-    ?:  |((lte i.after 32) =('"' i.after) =('\'' i.after) =(')' i.after) =(',' i.after) =('}' i.after))
-      after
-    $(after t.after)
-  $(acc (weld acc (weld before "[REDACTED]")), src rest)
-::  +scrub-tool-output: redact secrets from JSON or text tool output and
-::  cap length to 12,000 Unicode codepoints.
+  =/  idx=(unit @ud)  (find low-pre low-src)
+  ?~  idx  (weld (flop rev-acc) src)
+  =/  before=tape   (scag u.idx src)
+  =/  after=tape    (slag (add u.idx plen) src)
+  =/  after-l=tape  (slag (add u.idx plen) low-src)
+  =/  skip-len=@ud
+    =/  cur=tape  after
+    =/  n=@ud  0
+    |-  ^-  @ud
+    ?~  cur  n
+    ?:  |((lte i.cur 32) =('"' i.cur) =('\'' i.cur) =(')' i.cur) =(',' i.cur) =('}' i.cur))
+      n
+    $(cur t.cur, n +(n))
+  =/  rest=tape    (slag skip-len after)
+  =/  rest-l=tape  (slag skip-len after-l)
+  %=  $
+    rev-acc  (weld (flop "[REDACTED]") (weld (flop before) rev-acc))
+    src      rest
+    low-src  rest-l
+  ==
+::  +scrub-tool-output: pre-cap input to bound CPU, redact secrets from JSON
+::  or text tool output, and cap final output to 12,000 Unicode codepoints.
 ::
 ++  scrub-tool-output
   |=  raw=@t
   ^-  @t
-  =/  parsed=(unit json)  (de:json:html raw)
+  =/  bounded=@t  (trim-utf8 raw 48.000)
+  =/  parsed=(unit json)  (de:json:html bounded)
   =/  step1=@t
-    ?~  parsed  raw
+    ?~  parsed  bounded
     (en:json:html (redact-json-secrets u.parsed))
   =/  t=tape  (trip step1)
   =.  t  (scrub-secret-prefix t "sk-or-")
@@ -1184,7 +1302,8 @@
   =.  t  (scrub-secret-prefix t "xprv")
   =.  t  (scrub-secret-prefix t "tprv")
   =.  t  (scrub-secret-prefix t "zprv")
-  =.  t  (scrub-secret-prefix t "Bearer ")
+  =.  t  (scrub-secret-prefix t "nsec1")
+  =.  t  (scrub-secret-prefix t "bearer ")
   (trim-utf8 (crip t) 12.000)
 ::  +openai-tool-json: encode one tool-spec in OpenAI function-calling format
 ::
@@ -1240,14 +1359,15 @@
   |=  msg=json
   ^-  (list tool-call)
   =/  raw=(list json)  (ga msg 'tool_calls')
-  %-  scag  :-  4
-  %+  murn  raw
-  |=  item=json
-  ^-  (unit tool-call)
-  =/  id=@t   (gs item 'id')
+  =/  idx=@ud  0
+  =|  acc=(list tool-call)
+  |-  ^-  (list tool-call)
+  ?:  |(?=(~ raw) (gte (lent acc) 4))  (flop acc)
+  =/  item=json  i.raw
+  =/  id=@t    (gs item 'id')
   =/  fn=json  (gj item 'function')
-  =/  nm=@t   (gs fn 'name')
-  ?:  =('' nm)  ~
+  =/  nm=@t    (gs fn 'name')
+  ?:  =('' nm)  $(raw t.raw, idx +(idx))
   =/  arg-j=json  (gj fn 'arguments')
   =/  raw-a=@t
     ?:  ?=([%s *] arg-j)  p.arg-j
@@ -1258,7 +1378,10 @@
     =/  dec=(unit json)  (de:json:html raw-a)
     ?.  ?=([~ %o *] dec)  ~
     p.u.dec
-  `[?:(=('' id) (cat 3 'call_' nm) id) nm parsed-args raw-a]
+  =/  fid=@t
+    ?.  =('' id)  id
+    (rap 3 'call_' (crip (a-co:co idx)) '_' nm ~)
+  $(raw t.raw, idx +(idx), acc [[fid nm parsed-args raw-a] acc])
 ::  +parse-chat-turn: parse OpenAI chat completion supporting both final text
 ::  answers and tool_calls turns.
 ::

@@ -3376,7 +3376,32 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (c === 'messaging') return 'Send message';
       if (c === 'app') return 'App management';
       if (c === 'destructive') return 'Destructive action';
+      if (c === 'write') return 'Write action';
       return 'Confirmation required';
+    }
+    function safeConfirmCategory(cat) {
+      var c = String(cat || '').toLowerCase();
+      return /^(financial|messaging|app|destructive|write)$/.test(c) ? c : 'default';
+    }
+    function safeToolStatus(st) {
+      var s = String(st || '').toLowerCase();
+      return /^(running|ok|error|blocked|awaiting_confirmation|interrupted)$/.test(s) ? s : 'ok';
+    }
+    function formatConfirmResult(raw) {
+      var s = String(raw == null ? '' : raw).trim();
+      if (!s) return '';
+      try {
+        var obj = JSON.parse(s);
+        if (obj && typeof obj === 'object') {
+          if (obj.note) return String(obj.note).slice(0, 240);
+          if (obj.amount_text && obj.rail) return 'Queued ' + String(obj.amount_text) + ' via ' + String(obj.rail);
+          if (obj.to) return 'Sent to ' + String(obj.to);
+          if (obj.nest) return 'Posted to ' + String(obj.nest);
+          if (obj.path) return String(obj.path);
+          if (obj.name) return String(obj.name);
+        }
+      } catch (e) {}
+      return s.length > 240 ? (s.slice(0, 237) + '...') : s;
     }
     function formatToolLabel(name) {
       var s = String(name || '').trim();
@@ -3417,6 +3442,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       webUrl: webUrl,
       extractTopupPlans: extractTopupPlans,
       formatConfirmCategory: formatConfirmCategory,
+      safeConfirmCategory: safeConfirmCategory,
+      safeToolStatus: safeToolStatus,
+      formatConfirmResult: formatConfirmResult,
       formatToolLabel: formatToolLabel,
       buildPriorHistory: buildPriorHistory
     };
@@ -4195,13 +4223,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           toolList.className = 'ask-tool-list';
           t.toolEvents.forEach(function(ev) {
             var chip = document.createElement('span');
-            var st = String((ev && ev.status) || 'ok');
+            var st = helperUtil.safeToolStatus(ev && ev.status);
             chip.className = 'ask-tool-chip ask-tool-' + st;
             var label = helperUtil.formatToolLabel(ev && ev.tool);
             if (st === 'running') chip.textContent = 'Running ' + label + '\u2026';
             else if (st === 'awaiting_confirmation') chip.textContent = 'Needs confirmation: ' + label;
             else if (st === 'blocked') chip.textContent = 'Blocked: ' + label;
             else if (st === 'error') chip.textContent = 'Error: ' + label;
+            else if (st === 'interrupted') chip.textContent = 'Stopped: ' + label;
             else chip.textContent = 'Used ' + label;
             if (ev && (ev.summary || ev.preview)) {
               chip.setAttribute('title', String(ev.summary || ev.preview));
@@ -4233,18 +4262,19 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
         if (Array.isArray(t.confirmations) && t.confirmations.length) {
           t.confirmations.forEach(function(cf) {
+            var safeCat = helperUtil.safeConfirmCategory(cf.category);
             var card = document.createElement('div');
-            card.className = 'ask-confirm-card ask-confirm-' + String(cf.category || 'default');
+            card.className = 'ask-confirm-card ask-confirm-' + safeCat;
             card.setAttribute('data-confirm-id', String(cf.id || ''));
 
             var badge = document.createElement('div');
             badge.className = 'ask-confirm-badge';
-            badge.textContent = helperUtil.formatConfirmCategory(cf.category) + ' \u00b7 ' + helperUtil.formatToolLabel(cf.tool);
+            badge.textContent = helperUtil.formatConfirmCategory(safeCat) + ' \u00b7 ' + helperUtil.formatToolLabel(cf.tool);
             card.appendChild(badge);
 
             var sumEl = document.createElement('div');
             sumEl.className = 'ask-confirm-summary';
-            sumEl.textContent = String(cf.summary || ('Run ' + cf.tool));
+            sumEl.textContent = String(cf.summary || ('Run ' + helperUtil.formatToolLabel(cf.tool)));
             card.appendChild(sumEl);
 
             if (cf.args && typeof cf.args === 'object' && Object.keys(cf.args).length) {
@@ -4255,6 +4285,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             }
 
             if (cf.state === 'pending' || !cf.state) {
+              if (cf.netError) {
+                var warnEl = document.createElement('div');
+                warnEl.className = 'ask-confirm-result ask-confirm-state-error';
+                warnEl.textContent = String(cf.netError);
+                card.appendChild(warnEl);
+              }
               var actsEl = document.createElement('div');
               actsEl.className = 'ask-confirm-actions';
               var okBtn = document.createElement('button');
@@ -4273,14 +4309,16 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
               actsEl.appendChild(cancelBtn);
               card.appendChild(actsEl);
             } else {
+              var safeSt = /^(denied|executed|error)$/.test(String(cf.state)) ? String(cf.state) : 'error';
               var resEl = document.createElement('div');
-              resEl.className = 'ask-confirm-result ask-confirm-state-' + String(cf.state);
-              if (cf.state === 'denied') {
+              resEl.className = 'ask-confirm-result ask-confirm-state-' + safeSt;
+              if (safeSt === 'denied') {
                 resEl.textContent = 'Cancelled. No action was taken.';
-              } else if (cf.state === 'executed') {
-                resEl.textContent = cf.result ? ('Confirmed and completed: ' + cf.result) : 'Confirmed and completed.';
+              } else if (safeSt === 'executed') {
+                var nice = helperUtil.formatConfirmResult(cf.result);
+                resEl.textContent = nice ? ('Confirmed and completed: ' + nice) : 'Confirmed and completed.';
               } else {
-                resEl.textContent = cf.error || 'Action failed.';
+                resEl.textContent = String(cf.error || 'Action failed.');
               }
               card.appendChild(resEl);
             }
@@ -4524,6 +4562,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var prev = helperTurns.length >= 2 ? helperTurns[helperTurns.length - 2] : null;
     if (last && last.role === 'assistant' && last.streaming) {
       last.streaming = false;
+      finalizeRunningTools(last, 'interrupted');
       if (last.content) {
         last.stopped = true;
         recordTurnUsage(null, (prev && prev.role === 'user') ? prev.content : '', last.content);
@@ -4556,9 +4595,19 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return '';
   }
 
+  function finalizeRunningTools(turn, fallbackStatus) {
+    if (!turn || !Array.isArray(turn.toolEvents)) return;
+    for (var i = 0; i < turn.toolEvents.length; i++) {
+      if (turn.toolEvents[i] && turn.toolEvents[i].status === 'running') {
+        turn.toolEvents[i].status = fallbackStatus || 'interrupted';
+      }
+    }
+  }
+
   function submitHelperConfirmation(cf, decision) {
     if (!cf || !cf.id || cf.busy || (cf.state && cf.state !== 'pending')) return;
     cf.busy = true;
+    cf.netError = '';
     renderHelperBody(false);
     fetch('/apps/grubbery/helper/confirm', {
       method: 'POST',
@@ -4566,21 +4615,32 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       body: JSON.stringify({ id: cf.id, decision: decision })
     })
       .then(function(r) {
-        return r.json().catch(function() { return {}; }).then(function(data) {
+        return r.json().catch(function() { return null; }).then(function(data) {
           cf.busy = false;
-          data = data || {};
+          if (!data || typeof data !== 'object') {
+            cf.state = 'error';
+            cf.error = 'Unexpected response from ship (' + r.status + '). Check status before retrying.';
+            announceAskStatus(cf.error);
+            renderHelperBody(false);
+            return;
+          }
           if (data.helper_status) applyHelperStatus(data.helper_status);
-          if (decision === 'deny' && r.ok) {
+          if (decision === 'deny' && r.ok && data.status === 'denied') {
             cf.state = 'denied';
             announceAskStatus('Action cancelled.');
-          } else if (r.ok && data.ok !== false && !data.is_error) {
+          } else if (r.ok && data.status === 'executed' && !data.is_error) {
             cf.state = 'executed';
             cf.result = typeof data.result === 'string' ? data.result : '';
             announceAskStatus('Action confirmed and completed.');
-            refreshArmillaryBalanceLive();
+            if (helperUtil.safeConfirmCategory(cf.category) === 'financial') {
+              refreshArmillaryBalanceLive();
+            }
           } else {
             cf.state = 'error';
-            cf.error = data.error || data.result || ('Confirmation failed (' + r.status + ').');
+            var rawErr = (typeof data.error === 'string' && data.error)
+              || (typeof data.result === 'string' && data.result)
+              || ('Confirmation failed (' + r.status + ').');
+            cf.error = String(rawErr).slice(0, 240);
             announceAskStatus(cf.error);
           }
           renderHelperBody(false);
@@ -4588,9 +4648,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       })
       .catch(function() {
         cf.busy = false;
-        cf.state = 'error';
-        cf.error = 'Could not reach your ship to process confirmation.';
-        announceAskStatus(cf.error);
+        cf.state = 'pending';
+        cf.netError = 'Connection interrupted \u2014 status is unknown. Check your app or balance before retrying.';
+        announceAskStatus(cf.netError);
         renderHelperBody(false);
       });
   }
@@ -4628,6 +4688,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       helperStreamReader = null;
       cancelPendingPaint();
       assistantTurn.streaming = false;
+      finalizeRunningTools(assistantTurn, 'error');
       if (assistantTurn.content) {
         assistantTurn.errorText = msg;
         recordTurnUsage(null, question, assistantTurn.content);
@@ -4653,6 +4714,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       helperStreamReader = null;
       cancelPendingPaint();
       assistantTurn.streaming = false;
+      finalizeRunningTools(assistantTurn, 'ok');
       if (typeof answerText === 'string' && answerText) assistantTurn.content = answerText;
       if (modelName) {
         assistantTurn.model = modelName;
@@ -4739,9 +4801,19 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           if (d && d.tool) {
             var matched = null;
             for (var ti = assistantTurn.toolEvents.length - 1; ti >= 0; ti--) {
-              if (assistantTurn.toolEvents[ti].id && assistantTurn.toolEvents[ti].id === d.id) {
-                matched = assistantTurn.toolEvents[ti];
+              var cand = assistantTurn.toolEvents[ti];
+              if (d.id && cand.id && cand.id === d.id) {
+                matched = cand;
                 break;
+              }
+            }
+            if (!matched) {
+              for (var tj = assistantTurn.toolEvents.length - 1; tj >= 0; tj--) {
+                var c2 = assistantTurn.toolEvents[tj];
+                if (c2 && c2.status === 'running' && c2.tool === d.tool) {
+                  matched = c2;
+                  break;
+                }
               }
             }
             if (matched) {

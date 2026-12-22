@@ -39,9 +39,16 @@
   ?.  |(=('stripe' rail) =('btcpay' rail))
     (pure:m [%error 'rail must be "stripe" or "btcpay"'])
   =/  plan=@t  (gs:arm [%o args.st-tool] 'plan_id')
+  =/  has-amt=?  (~(has by args.st-tool) 'amount_usd')
   =/  amt-usd=(unit @ud)  (gn:arm [%o args.st-tool] 'amount_usd')
-  ?:  &(=('' plan) ?=(~ amt-usd))
+  ?:  &(has-amt ?=(~ amt-usd))
+    (pure:m [%error 'amount_usd must be a whole positive integer (1-500)'])
+  ?:  &(!=('' plan) has-amt)
+    (pure:m [%error 'Provide either amount_usd or plan_id, not both'])
+  ?:  &(=('' plan) !has-amt)
     (pure:m [%error 'Provide either amount_usd (e.g. 10) or plan_id'])
+  ?:  &(!=('' plan) !(lien plans.u.st |=(p=json =(plan (gs:arm p 'id')))))
+    (pure:m [%error (cat 3 'Unknown Armillary plan_id: ' plan)])
   ?:  &(?=(^ amt-usd) |(=(0 u.amt-usd) (gth u.amt-usd 500)))
     (pure:m [%error 'amount_usd must be between 1 and 500'])
   =/  amount-micro=@ud
@@ -67,18 +74,20 @@
     (poke-soft:io [%& %& base:arm %'main.sig'] [[/ %json] op])
   ?^  err
     (pure:m [%error (cat 3 'Armillary refused checkout request: ' (render-tang:build u.err))])
-  =/  out=json
-    %-  pairs:enjs:format
+  =/  fields=(list [@t json])
     :~  ['ok' b+%.y]
         ['queued' b+%.y]
         ['vendor' s+vendor.u.st]
         ['rail' s+rail]
         ['plan' s+plan]
-        ['amount_micro' (numb:enjs:format amount-micro)]
-        ['amount_text' s+(format-usd:arm (sun:si amount-micro) %.n)]
         ['nonce' s+nonce]
         ['status_endpoint' s+(cat 3 '/apps/armillary/api/checkout/' nonce)]
         ['billing_url' s+'/apps/armillary']
     ==
-  (pure:m [%text (en:json:html out)])
+  =?  fields  =('' plan)
+    %+  weld  fields
+    :~  ['amount_micro' (numb:enjs:format amount-micro)]
+        ['amount_text' s+(format-usd:arm (sun:si amount-micro) %.n)]
+    ==
+  (pure:m [%text (en:json:html (pairs:enjs:format fields))])
 --

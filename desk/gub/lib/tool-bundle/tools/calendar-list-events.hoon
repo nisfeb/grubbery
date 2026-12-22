@@ -36,6 +36,10 @@
   =/  to-iso=@t    (gs:cm [%o args.st] 'to_iso')
   =/  from-ms=(unit @ud)  ?:(=('' from-iso) ~ (parse-iso-ms:cm from-iso))
   =/  to-ms=(unit @ud)    ?:(=('' to-iso) ~ (parse-iso-ms:cm to-iso))
+  ?:  &(!=('' from-iso) ?=(~ from-ms))
+    (pure:m [%error (cat 3 'Invalid from_iso datetime: ' from-iso)])
+  ?:  &(!=('' to-iso) ?=(~ to-ms))
+    (pure:m [%error (cat 3 'Invalid to_iso datetime: ' to-iso)])
   =/  lim=@ud
     =/  n=@ud  (fall (gn:cm [%o args.st] 'limit') 50)
     ?:(=(0 n) 50 (min 200 n))

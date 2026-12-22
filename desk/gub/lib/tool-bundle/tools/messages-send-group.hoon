@@ -13,7 +13,7 @@
 ++  parameters
   ^-  (map @t parameter-def:tools)
   %-  ~(gas by *(map @t parameter-def:tools))
-  :~  ['nest' [%string 'Target channel nest in form "chat/~host/name" (also diary or heap)']]
+  :~  ['nest' [%string 'Target chat channel nest in form "chat/~host/name"']]
       ['text' [%string 'Message text to post (max 4000 bytes)']]
   ==
 ++  required  ~['nest' 'text']
@@ -30,12 +30,13 @@
     (pure:m [%error 'Message text exceeds 4000-byte limit'])
   =/  parts=(list @t)  (turn (split-char:msg '/' (trip nest)) crip)
   ?.  ?=([@ @ @ ~] parts)
-    (pure:m [%error (cat 3 'Invalid channel nest (expected kind/~host/name): ' nest)])
-  =/  kind=@tas  (fall ((soft @tas) i.parts) %$)
+    (pure:m [%error (cat 3 'Invalid channel nest (expected chat/~host/name): ' nest)])
+  ?.  =('chat' i.parts)
+    (pure:m [%error (cat 3 'Only chat/ channels are supported for posting: ' nest)])
   =/  host=(unit @p)  (slaw %p i.t.parts)
-  =/  cname=(unit @tas)  ((soft @tas) i.t.t.parts)
-  ?:  |(?=(~ host) ?=(~ cname) !?=(?(%chat %diary %heap) kind))
+  ?.  &(?=(^ host) ((sane %tas) i.t.t.parts))
     (pure:m [%error (cat 3 'Invalid channel nest: ' nest)])
+  =/  cname=@tas  `@tas`i.t.t.parts
   ;<  live=(unit ?)  bind:m  (scry-loob:msg /gu/channels/$)
   ?~  live
     (pure:m [%error 'Group messaging unavailable: /sys/scry permission is refused'])
@@ -43,7 +44,7 @@
     (pure:m [%error 'Group messaging (%channels / groups desk) is not installed on this ship'])
   ;<  now=@da  bind:m  get-time:io
   ;<  our=@p   bind:m  get-our:io
-  =/  action=*  [%channel [kind u.host u.cname] [%post [%add (essay-of:msg text our now)]]]
+  =/  action=*  [%channel [%chat u.host cname] [%post [%add (essay-of:msg text our now)]]]
   ;<  err=(unit @t)  bind:m
     (gall-poke-wait:msg our %channels %channel-action-2 action)
   ?^  err  (pure:m [%error (cat 3 'Failed to send group message: ' u.err)])

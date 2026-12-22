@@ -2440,41 +2440,44 @@
     color: var(--text);
   }
   .ask-tool-chip.ask-tool-awaiting_confirmation {
-    border-color: #d97706;
-    color: #b45309;
-    background: rgba(217, 119, 6, 0.1);
+    border-color: var(--warn, #d97706);
+    color: var(--warn-text, var(--text));
+    background: color-mix(in srgb, var(--warn, #d97706) 14%, transparent);
   }
   .ask-tool-chip.ask-tool-blocked,
-  .ask-tool-chip.ask-tool-error {
-    border-color: #dc2626;
-    color: #b91c1c;
-    background: rgba(220, 38, 38, 0.08);
+  .ask-tool-chip.ask-tool-error,
+  .ask-tool-chip.ask-tool-interrupted {
+    border-color: var(--danger, #dc2626);
+    color: var(--danger-text, var(--text));
+    background: color-mix(in srgb, var(--danger, #dc2626) 12%, transparent);
   }
   .ask-confirm-card {
     margin: 10px 0 8px;
     padding: 12px 14px;
     border-radius: 10px;
-    border: 1px solid #d97706;
+    border: 1px solid var(--warn, #d97706);
     background: var(--surface-muted);
     display: flex;
     flex-direction: column;
     gap: 8px;
   }
   .ask-confirm-card.ask-confirm-financial {
-    border-color: #d97706;
+    border-color: var(--warn, #d97706);
+  }
+  .ask-confirm-card.ask-confirm-messaging,
+  .ask-confirm-card.ask-confirm-write,
+  .ask-confirm-card.ask-confirm-app {
+    border-color: var(--accent, #2563eb);
   }
   .ask-confirm-card.ask-confirm-destructive {
-    border-color: #dc2626;
+    border-color: var(--danger, #dc2626);
   }
   .ask-confirm-badge {
     font-size: 11px;
     font-weight: 650;
     text-transform: uppercase;
     letter-spacing: 0.04em;
-    color: #b45309;
-  }
-  .ask-confirm-card.ask-confirm-destructive .ask-confirm-badge {
-    color: #b91c1c;
+    color: var(--text);
   }
   .ask-confirm-summary {
     font-size: 13.5px;
@@ -2500,8 +2503,8 @@
     font-size: 12.5px;
     color: var(--text-muted);
   }
-  .ask-confirm-state-executed { color: #15803d; }
-  .ask-confirm-state-error { color: #b91c1c; }
+  .ask-confirm-state-executed { color: var(--ok-text, var(--text)); font-weight: 550; }
+  .ask-confirm-state-error { color: var(--danger-text, var(--text)); font-weight: 550; }
   .helper-loading {
     display: inline-flex;
     align-items: center;

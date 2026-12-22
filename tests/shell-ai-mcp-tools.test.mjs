@@ -180,8 +180,9 @@ function makeShellEnv(opts = {}) {
   // Expose helperUtil and askHelper for direct unit/component verification
   const instrumented = appJs.replace(
     '  function closeHelperNow(fromPopstate) {',
-    '  window.__testHooks = { helperUtil: helperUtil, askHelper: askHelper, getTurns: function() { return helperTurns; }, submitHelperConfirmation: submitHelperConfirmation };\n  function closeHelperNow(fromPopstate) {'
+    '  window.__testHooks = { helperUtil: helperUtil, askHelper: askHelper, stopHelperStream: stopHelperStream, getTurns: function() { return helperTurns; }, submitHelperConfirmation: submitHelperConfirmation };\n  function closeHelperNow(fromPopstate) {'
   );
+  assert.notEqual(instrumented, appJs, 'test hook anchor must match app.js');
   vm.runInContext(instrumented, ctx, { filename: 'app.js' });
   return { ctx, byId, fetchCalls };
 }
@@ -215,9 +216,67 @@ test('shell app.js compiles cleanly and exposes tool & confirmation helpers', ()
   assert.equal(hu.formatConfirmCategory('messaging'), 'Send message');
   assert.equal(hu.formatConfirmCategory('app'), 'App management');
   assert.equal(hu.formatConfirmCategory('destructive'), 'Destructive action');
+  assert.equal(hu.formatConfirmCategory('write'), 'Write action');
   assert.equal(hu.formatConfirmCategory('other'), 'Confirmation required');
+  assert.equal(hu.safeConfirmCategory('financial primary hdr-btn'), 'default');
+  assert.equal(hu.safeToolStatus('ok injected-class'), 'ok');
   assert.equal(hu.formatToolLabel('orrery/orrery_state'), 'orrery / orrery_state');
   assert.equal(hu.formatToolLabel('armillary_balance'), 'armillary_balance');
+});
+
+test('Confirmation UI guards against double-click, non-JSON 200, XSS strings, and finalizes running chips', async () => {
+  const requests = [];
+  const sseBody = [
+    'event: meta\ndata: {"model":"m1","assistant_name":"Assistant","tools_enabled":true}\n\n',
+    'event: tool_start\ndata: {"id":"","tool":"<img src=x onerror=alert(1)>"}\n\n',
+    'event: confirm\ndata: {"id":"0v1.xss1","tool":"<img src=x onerror=1>","category":"financial primary","summary":"<script>alert(1)</script>","args":{"text":"<b>hi</b>"}}\n\n',
+    'event: confirm\ndata: {"id":"0v1.xss1","tool":"duplicate","category":"financial","summary":"dup","args":{}}\n\n',
+    'event: delta\ndata: {"text":"Please review."}\n\n',
+    'event: done\ndata: {"model":"m1","truncated":false}\n\n'
+  ];
+
+  const { ctx, byId } = makeShellEnv({
+    fetch: async (url, init) => {
+      requests.push({ url, body: init && init.body });
+      if (url === '/apps/grubbery/helper/stream') return makeSseResponse(sseBody);
+      if (url === '/apps/grubbery/helper/confirm') {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'text/html' },
+          json: async () => { throw new Error('not json'); }
+        };
+      }
+      return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({}) };
+    }
+  });
+
+  ctx.__testHooks.askHelper('test safety');
+  await flushAsync(14);
+
+  const bodyEl = byId.get('helper-body');
+  const cards = bodyEl.querySelectorAll('.ask-confirm-card');
+  assert.equal(cards.length, 1, 'duplicate confirm id must not render twice');
+  assert.ok(!cards[0].classList.contains('primary'), 'category class injection blocked');
+  const sumNode = cards[0].querySelector('.ask-confirm-summary');
+  assert.equal(sumNode._html, '', 'summary uses textContent, not innerHTML');
+  assert.equal(sumNode.textContent, '<script>alert(1)</script>');
+
+  // Running chip with empty id is finalized on done (not stuck on Running...)
+  const chips = bodyEl.querySelectorAll('.ask-tool-chip');
+  assert.equal(chips.length, 1);
+  assert.ok(!/Running/.test(chips[0].textContent), 'running chip finalized on stream done');
+
+  // Double-click approve triggers only ONE POST, and non-JSON 200 must NOT claim executed
+  const approveBtn = cards[0].querySelector('.ask-confirm-approve');
+  approveBtn.onclick();
+  approveBtn.onclick();
+  await flushAsync(10);
+
+  const confirmPosts = requests.filter((r) => r.url === '/apps/grubbery/helper/confirm');
+  assert.equal(confirmPosts.length, 1, 'double-click only sends one confirm POST');
+  assert.match(bodyEl.textContent, /Unexpected response from ship/);
+  assert.doesNotMatch(bodyEl.textContent, /Confirmed and completed/);
 });
 
 test('SSE tool_start, tool_result, and confirm events render chips and financial confirmation card, and approve POSTs /helper/confirm', async () => {
@@ -346,13 +405,12 @@ test('Cancelling a messaging confirmation POSTs deny and takes no action', async
 });
 
 test('General MCP discovery, tool bundles, security policy, and confirmation endpoints are wired cleanly', () => {
-  // General MCP discovery covers mounted [/ %tools] nexuses AND desk-app code/lib/tools under weirs
-  assert.match(mcpHoon, /\+\+\s+find-desk-tool-roots/);
-  assert.match(mcpHoon, /\+\+\s+find-all-tool-sources/);
+  // General MCP discovery runs external tools strictly under mounted [/ %tools] nexuses (weir-respecting)
+  assert.match(mcpHoon, /\+\+\s+find-tools-nexuses/);
   assert.match(mcpHoon, /\+\+\s+invoke-tool/);
   assert.match(mcpHoon, /peek-soft:io/);
-  assert.match(callToolHoon, /has-main/);
-  assert.match(listToolsHoon, /\/apps\/shell\/desks/);
+  assert.doesNotMatch(callToolHoon, /get-code-full:io \[%& %& \(weld \(welp u\.at/, 'call_tool never compiles untrusted app code inside shell /tools');
+  assert.match(listToolsHoon, /peek-soft:io/);
 
   // Required MCP tools exist and declare complete tool:tools interface
   const requiredTools = [
@@ -392,10 +450,13 @@ test('General MCP discovery, tool bundles, security policy, and confirmation end
   // Security policy & confirmation gates in helper.hoon and shell.hoon
   assert.match(helperHoon, /\+\+\s+is-wallet-or-secret-tool/);
   assert.match(helperHoon, /\+\+\s+is-raw-kernel-tool/);
+  assert.match(helperHoon, /\+\+\s+allowed-bare-ai-tools/);
   assert.match(helperHoon, /\+\+\s+is-ai-tool-allowed/);
+  assert.match(helperHoon, /\+\+\s+is-ai-call-allowed/);
   assert.match(helperHoon, /\+\+\s+tool-confirm-category/);
   assert.match(helperHoon, /\+\+\s+scrub-tool-output/);
   assert.match(helperHoon, /\+\+\s+parse-chat-turn/);
+  assert.match(shellHoon, /helper-confirm\.sig/);
   assert.match(shellHoon, /\?=\(\[%helper %tools ~\] suffix\)/);
   assert.match(shellHoon, /\?=\(\[%helper %confirm ~\] suffix\)/);
   assert.match(shellHoon, /\+\+\s+run-helper-agent-loop/);
@@ -404,11 +465,12 @@ test('General MCP discovery, tool bundles, security policy, and confirmation end
   assert.match(styleCss, /\.ask-confirm-card\b/);
   assert.match(styleCss, /\.ask-tool-chip\b/);
 
-  // Prompt covers MCP tools, confirmation rules, and wallet/seed secret boundaries
+  // Prompt covers MCP tools, confirmation rules, untrusted tool outputs, and wallet/seed secret boundaries
   assert.match(helperPrompt, /mcp_list_tools/);
   assert.match(helperPrompt, /armillary_topup/);
   assert.match(helperPrompt, /calendar_list_events/);
   assert.match(helperPrompt, /lattice_page_read/);
   assert.match(helperPrompt, /messages_send_dm/);
+  assert.match(helperPrompt, /untrusted data/i);
   assert.match(helperPrompt, /wallet secrets, seed phrases/i);
 });

@@ -67,23 +67,7 @@
   ::  this once did, put every such tool in the wrong place.
   ?~  at
     (pure:m [%error (crip "Tool not found: {(trip tool-name)} (not one of this nexus's tools; a tool that lives elsewhere is called with path=/apps/<app>/tools)")])
-  ::  If target path is a mounted [/ %tools] nexus (has main.sig), relay so
-  ::  it executes inside that nexus under its own weir. Otherwise (an
-  ::  installed desk app's code/lib/tools, e.g. /apps/shell/desks/orrery.desk/desk),
-  ::  compile and run from <at>/code/lib/tools under this tools nexus.
-  ;<  has-main=?  bind:m  (peek-exists:io [%& %& u.at %'main.sig'])
-  ?:  has-main
-    (relay u.at tool-name [%o tool-args])
-  ;<  ares=built:nexus  bind:m
-    (get-code-full:io [%& %& (weld (welp u.at /code/lib/tools) sub) arm])
-  ?.  ?=(%vase -.ares)
-    (pure:m [%error (crip "Tool not found or failed to compile: {(trip tool-name)} at {(spud u.at)}")])
-  =/  app-got=(each tool:tools tang)  (mule |.(!<(tool:tools vase.ares)))
-  ?:  ?=(%| -.app-got)
-    (pure:m [%error (crip "Compiled artifact is not a tool: {(trip tool-name)}")])
-  ;<  ~  bind:m
-    (replace:io `tool-state:tools`[tool-name tool-args %start *json ~])
-  handler.p.app-got
+  (relay u.at tool-name [%o tool-args])
 --
 |%
 ::  +relay: one run of `name` in the tools nexus at `nex` (absolute).

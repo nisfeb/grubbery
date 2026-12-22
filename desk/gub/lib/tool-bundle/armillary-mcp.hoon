@@ -142,7 +142,21 @@
   =/  mode=@t
     =/  m0=@t  (gs inf-j 'mode')
     ?:(=('' m0) 'none' m0)
-  =/  sug=json  (gj inf-j 'suggested')
+  =/  sug-raw=json  (gj inf-j 'suggested')
+  =/  str-map
+    |=  j=json
+    ^-  json
+    ?.  ?=([%o *] j)  [%o ~]
+    :-  %o
+    %-  ~(gas by *(map @t json))
+    %+  murn  ~(tap by p.j)
+    |=  [k=@t v=json]
+    ?.(?=([%s *] v) ~ `[k v])
+  =/  sug=json
+    %-  pairs:enjs:format
+    :~  ['models' (str-map (gj sug-raw 'models'))]
+        ['tiers' (str-map (gj sug-raw 'tiers'))]
+    ==
   =/  mods=json  (gj sug 'models')
   =/  model=@t
     =/  a=@t  (gs mods 'assistant')

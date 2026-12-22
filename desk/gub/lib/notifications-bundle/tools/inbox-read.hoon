@@ -89,7 +89,19 @@
           (has-sub query body)
       ==
     &(app-ok read-ok q-ok)
-  =/  shown=(list json)  (scag lim matched)
+  =/  shown=(list json)
+    %+  turn  (scag lim matched)
+    |=  n=json
+    =/  md=json  (gj n 'metadata')
+    %-  pairs:enjs:format
+    :~  ['id' s+(gs n 'id')]
+        ['app' s+(gs n 'app')]
+        ['created_ms' (gj n 'created_ms')]
+        ['acked' b+!=(~ (gj n 'mack'))]
+        ['title' s+(gs md 'title')]
+        ['body' s+(gs md 'body')]
+        ['url' s+(gs md 'url')]
+    ==
   =/  out=json
     %-  pairs:enjs:format
     :~  ['total' (numb:enjs:format (lent all))]

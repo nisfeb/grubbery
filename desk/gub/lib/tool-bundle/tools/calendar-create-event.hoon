@@ -69,11 +69,12 @@
     (weld fields ~[['month' (numb:enjs:format u.mo)] ['day' (numb:enjs:format u.dy)]])
   =?  err-msg  &(=('date' cat) |(?=(~ (gn:cm a 'month')) ?=(~ (gn:cm a 'day'))))
     'month and day are required for cat="date"'
-  =?  fields  =('todo' cat)
-    =/  due-iso=@t  (gs:cm a 'due_iso')
-    =/  due-ms=(unit @ud)  ?:(=('' due-iso) ~ (parse-iso-ms:cm due-iso))
-    ?~  due-ms  fields
-    (snoc fields ['due_ms' (numb:enjs:format u.due-ms)])
+  =/  due-iso=@t  (gs:cm a 'due_iso')
+  =/  due-ms=(unit @ud)  ?:(=('' due-iso) ~ (parse-iso-ms:cm due-iso))
+  ?:  &(=('todo' cat) !=('' due-iso) ?=(~ due-ms))
+    (pure:m [%error (cat 3 'Invalid due_iso datetime: ' due-iso)])
+  =?  fields  &(=('todo' cat) ?=(^ due-ms))
+    (snoc fields ['due_ms' (numb:enjs:format (need due-ms))])
   =/  needs-start=?  |(=('timed' cat) =('allday' cat))
   =/  start-ms=(unit @ud)
     =/  direct=(unit @ud)  (gn:cm a 'start_ms')
@@ -82,6 +83,12 @@
     ?:(=('' iso-s) ~ (parse-iso-ms:cm iso-s))
   =?  err-msg  &(needs-start ?=(~ start-ms))
     'Valid start_iso or start_ms is required for timed and allday events'
+  =/  end-iso=@t  (gs:cm a 'end_iso')
+  =/  end-ms=(unit @ud)  ?:(=('' end-iso) ~ (parse-iso-ms:cm end-iso))
+  =?  err-msg  &(=('timed' cat) !=('' end-iso) ?=(~ end-ms))
+    (cat 3 'Invalid end_iso datetime: ' end-iso)
+  =?  err-msg  &(=('timed' cat) ?=(^ end-ms) ?=(^ start-ms) (lth u.end-ms u.start-ms))
+    'end_iso must not be earlier than start'
   ?.  =('' err-msg)  (pure:m [%error err-msg])
   =?  fields  needs-start
     =/  rrule=@t  (gs:cm a 'rrule')
@@ -95,8 +102,6 @@
     (snoc fields ['span_days' (numb:enjs:format sd)])
   =?  fields  =('timed' cat)
     =/  zone=@t  (gs:cm a 'zone')
-    =/  end-iso=@t  (gs:cm a 'end_iso')
-    =/  end-ms=(unit @ud)  ?:(=('' end-iso) ~ (parse-iso-ms:cm end-iso))
     =/  fin-list=(list [@t json])
       ?^  end-ms
         ~[['fin' s+'to'] ['end_ms' (numb:enjs:format u.end-ms)]]

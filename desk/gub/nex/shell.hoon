@@ -146,6 +146,9 @@
           ::  usergroups.sig derives the groups' files from the record and
           ::  every granted app's own groups.json.
           [%fall %& [/ %'groups.sig'] [[/ %sig] ~]]
+          ::  helper-confirm.sig: serialized single-use confirmation store for
+          ::  Grubbery AI sensitive/financial/messaging/app/write actions.
+          [%fall %& [/ %'helper-confirm.sig'] [[/ %sig] ~]]
           [%fall %& [/ %'public.json'] [[/ %json] [%a ~]]]
           [%fall %& [/ %'peers.json'] [[/ %json] [%a ~]]]
           ::  authoritative permission state, in two component grubs:
@@ -389,6 +392,85 @@
         =/  sender=rail:tarball  (resolve-bend:io here from)
         ;<  err=(unit @t)  bind:m  (group-request rail sender jon)
         ~?  >>  ?=(^ err)  [%shell-groups-refused path.sender u.err]
+        $
+          ::  helper-confirm.sig: serialized single-use confirmation store so
+          ::  concurrent /helper/confirm requests can never double-execute an
+          ::  action or lose updates on /cache/helper-confirm.json.
+          ::
+          [~ %'helper-confirm.sig']
+        =/  take-cf-cmd
+          =/  mc  (fiber:fiber:nexus ,[from:fiber:nexus sage:tarball])
+          ^-  form:mc
+          |=  =input:fiber:nexus
+          :+  ~  q.state.input
+          ?+  in.input  [%skip ~]
+            ~  [%wait ~]
+            [~ %poke * *]  [%done from.u.in.input sage.u.in.input]
+            [~ %pack [%confirm-reply ~] *]  [%cont ..$]
+            [~ %veto *]  [%cont ..$]
+          ==
+        |-
+        ;<  [=from:fiber:nexus =sage:tarball]  bind:m  take-cf-cmd
+        =/  jon=json  (fall (mole |.(!<(json q.sage))) *json)
+        =/  cmd=@t    (gs:helper jon 'cmd')
+        ;<  now=@da   bind:m  get-time:io
+        ;<  cur=(map @t json)  bind:m  (helper-read-confirms rail)
+        ?:  =('save' cmd)
+          =/  tool=@t  (gs:helper jon 'tool')
+          =/  cat=@t   (gs:helper jon 'category')
+          =/  sum=@t   (gs:helper jon 'summary')
+          =/  args=json  (gj:helper jon 'args')
+          =/  fp=@t    (rap 3 tool '|' (en:json:html args) ~)
+          =/  now-ms=@ud  (da-to-ms:nib now)
+          =/  existing=(unit json)
+            =/  xs=(list [@t json])  ~(tap by cur)
+            |-
+            ?~  xs  ~
+            =/  v=json  +.i.xs
+            =/  cr=(unit @ud)  (parse-ud:helper (gj:helper v 'created_ms'))
+            ?:  ?&  ?=(^ cr)
+                    (lth (sub now-ms (min now-ms u.cr)) 600.000)
+                    =(fp (gs:helper v 'fp'))
+                ==
+              `v
+            $(xs t.xs)
+          ;<  resp=json  bind:m
+            ?^  existing  (pure:(fiber:fiber:nexus ,json) u.existing)
+            ;<  eny=@uvJ  bind:(fiber:fiber:nexus ,json)  get-entropy:io
+            =/  cid=@t  (scot %uv (end [3 8] eny))
+            =/  rec=json
+              %-  pairs:enjs:format
+              :~  ['id' s+cid]
+                  ['tool' s+tool]
+                  ['args' args]
+                  ['category' s+cat]
+                  ['summary' s+sum]
+                  ['fp' s+fp]
+                  ['created_ms' (numb:enjs:format now-ms)]
+              ==
+            ;<  ~  bind:(fiber:fiber:nexus ,json)
+              (helper-write-confirms rail (~(put by cur) cid rec) now)
+            (pure:(fiber:fiber:nexus ,json) rec)
+          ;<  ~  bind:m
+            %+  send-dart:io  %node
+            [/confirm-reply (from-road:fiber:nexus from) %poke [[/ %json] resp]]
+          $
+        ?:  =('take' cmd)
+          =/  cid=@t  (gs:helper jon 'id')
+          =/  hit=(unit json)  (~(get by cur) cid)
+          =/  now-ms=@ud  (da-to-ms:nib now)
+          ;<  resp=json  bind:m
+            ?~  hit  (pure:(fiber:fiber:nexus ,json) (pairs:enjs:format ~[['found' b+|]]))
+            ;<  ~  bind:(fiber:fiber:nexus ,json)
+              (helper-write-confirms rail (~(del by cur) cid) now)
+            =/  cr=(unit @ud)  (parse-ud:helper (gj:helper u.hit 'created_ms'))
+            ?:  |(?=(~ cr) (gte (sub now-ms (min now-ms u.cr)) 600.000))
+              (pure:(fiber:fiber:nexus ,json) (pairs:enjs:format ~[['found' b+|]]))
+            (pure:(fiber:fiber:nexus ,json) (pairs:enjs:format ~[['found' b+&] ['record' u.hit]]))
+          ;<  ~  bind:m
+            %+  send-dart:io  %node
+            [/confirm-reply (from-road:fiber:nexus from) %poke [[/ %json] resp]]
+          $
         $
           ::  sweep.sig: on any poke, spawn followers for apps that lack
           ::  them and refresh the caches if anything new appeared.
@@ -5834,6 +5916,7 @@
   =/  m  (fiber:fiber:nexus ,path)
   ^-  form:m
   ;<  here=rail:tarball  bind:m  get-here-abs:io
+  ?.  (gte (lent path.here) 2)  (pure:m /apps/shell/tools)
   (pure:m (welp (scag (sub (lent path.here) 2) path.here) /tools))
 ::  +helper-read-confirms: read pending confirmation map from /cache/helper-confirm.json
 ::
@@ -5867,55 +5950,52 @@
   =/  capped=(map @t json)  (~(gas by *(map @t json)) (scag 32 sorted))
   (put:io (nex-road:io rail [%& /cache %'helper-confirm.json']) [[/ %json] [%o capped]])
 ::  +helper-save-confirm: mint and persist one single-use confirmation record
+::  through the serialized helper-confirm.sig supervisor (deduped by target+args).
 ::
 ++  helper-save-confirm
   |=  [rail=rail:tarball tool=@t args=(map @t json) cat=confirm-category:helper]
   =/  m  (fiber:fiber:nexus ,json)
   ^-  form:m
-  ;<  now=@da   bind:m  get-time:io
-  ;<  eny=@uvJ  bind:m  get-entropy:io
-  =/  cid=@t  (scot %uv (end [3 8] eny))
   =/  eff=[target=@t target-args=(map @t json)]
     (effective-tool-target:helper tool args)
   =/  sum=@t  (confirm-summary:helper tool args)
   =/  safe-args=json  (redact-json-secrets:helper [%o target-args.eff])
-  =/  rec=json
+  =/  req=json
     %-  pairs:enjs:format
-    :~  ['id' s+cid]
+    :~  ['cmd' s+'save']
         ['tool' s+target.eff]
         ['args' safe-args]
-        ['raw_tool' s+tool]
-        ['raw_args' [%o args]]
         ['category' s+`@t`cat]
         ['summary' s+sum]
-        ['created_ms' (numb:enjs:format (da-to-ms:nib now))]
     ==
-  ;<  cur=(map @t json)  bind:m  (helper-read-confirms rail)
-  ;<  ~  bind:m  (helper-write-confirms rail (~(put by cur) cid rec) now)
+  ;<  ~  bind:m
+    (poke:io (nex-road:io rail [%& / %'helper-confirm.sig']) [[/ %json] req])
+  ;<  =sage:tarball  bind:m  take-poke:io
+  =/  rec=json  (fall (mole |.(!<(json q.sage))) *json)
   %-  pure:m
   %-  pairs:enjs:format
-  :~  ['id' s+cid]
-      ['tool' s+target.eff]
-      ['category' s+`@t`cat]
-      ['summary' s+sum]
-      ['args' safe-args]
+  :~  ['id' s+(gs:helper rec 'id')]
+      ['tool' s+(gs:helper rec 'tool')]
+      ['category' s+(gs:helper rec 'category')]
+      ['summary' s+(gs:helper rec 'summary')]
+      ['args' (gj:helper rec 'args')]
   ==
 ::  +helper-take-confirm: atomically pop one non-expired confirmation record
+::  through the serialized helper-confirm.sig supervisor.
 ::
 ++  helper-take-confirm
   |=  [rail=rail:tarball cid=@t]
   =/  m  (fiber:fiber:nexus ,(unit json))
   ^-  form:m
-  ;<  now=@da  bind:m  get-time:io
-  ;<  cur=(map @t json)  bind:m  (helper-read-confirms rail)
-  =/  hit=(unit json)  (~(get by cur) cid)
-  ?~  hit  (pure:m ~)
-  ;<  ~  bind:m  (helper-write-confirms rail (~(del by cur) cid) now)
-  =/  now-ms=@ud  (da-to-ms:nib now)
-  =/  cr=(unit @ud)  (parse-ud:helper (gj:helper u.hit 'created_ms'))
-  ?~  cr  (pure:m ~)
-  ?:  (gte (sub now-ms (min now-ms u.cr)) 600.000)  (pure:m ~)
-  (pure:m hit)
+  =/  req=json  (pairs:enjs:format ~[['cmd' s+'take'] ['id' s+cid]])
+  ;<  ~  bind:m
+    (poke:io (nex-road:io rail [%& / %'helper-confirm.sig']) [[/ %json] req])
+  ;<  =sage:tarball  bind:m  take-poke:io
+  =/  ans=json  (fall (mole |.(!<(json q.sage))) *json)
+  ?.  (gb:helper ans 'found')  (pure:m ~)
+  =/  rec=json  (gj:helper ans 'record')
+  ?.  ?=([%o *] rec)  (pure:m ~)
+  (pure:m `rec)
 ::  +helper-list-mcp-tools: discover all AI-permitted MCP tools across
 ::  shell's /tools, mounted app [/ %tools] nexuses, and installed desk-app
 ::  code/lib/tools directories (strictly filtered by weirs & blocklist).
@@ -6117,10 +6197,10 @@
   |=  [rail=rail:tarball eyre-id=@ta step-id=@ud tool=@t args=(map @t json)]
   =/  m  (fiber:fiber:nexus ,(each @t @t))
   ^-  form:m
+  ?.  (is-ai-call-allowed:helper tool args)
+    (pure:m [%| (cat 3 'Tool blocked by Grubbery AI security policy: ' tool)])
   =/  eff=[target=@t target-args=(map @t json)]
     (effective-tool-target:helper tool args)
-  ?.  (is-ai-tool-allowed:helper target.eff)
-    (pure:m [%| (cat 3 'Tool blocked by Grubbery AI security policy: ' target.eff)])
   =/  k=@t  (normalize-tool-key:helper target.eff)
   ?:  =('mcp_list_tools' k)
     =/  aj=json  [%o target-args.eff]
@@ -6143,11 +6223,13 @@
   ;<  own=path  bind:m  helper-own-tools
   =/  tid=@ta
     (crip "{(trip eyre-id)}-t{(a-co:co step-id)}")
-  ;<  res=(each @t @t)  bind:m
+  ;<  res=$%([%ok text=@t] [%unknown msg=@t] [%error msg=@t])  bind:m
     (invoke-tool:mcp rail own tid mcp-name [%o target-args.eff])
-  ?:  ?=(%| -.res)
-    (pure:m [%| (scrub-tool-output:helper p.res)])
-  (pure:m [%& (scrub-tool-output:helper p.res)])
+  ?-  -.res
+    %ok       (pure:m [%& (scrub-tool-output:helper text.res)])
+    %unknown  (pure:m [%| (scrub-tool-output:helper msg.res)])
+    %error    (pure:m [%| (scrub-tool-output:helper msg.res)])
+  ==
 ::  +helper-merge-usage: sum prompt/completion/total token counts across rounds
 ::
 ++  helper-merge-usage
@@ -6212,6 +6294,12 @@
       %tools
     =/  nm=@t  ?:(=('' model.rep) used-model model.rep)
     =/  nu=(unit chat-usage:helper)  (helper-merge-usage total-usage usage.rep)
+    ::  Hard round cap: never loop beyond 6 tool rounds even if provider returns tool_calls
+    ?:  (gte round 6)
+      =/  done-txt=@t
+        ?:  !=('' text.rep)  text.rep
+        'Reached the maximum number of tool steps for this turn. Review the tool activity above or send a follow-up.'
+      (pure:m [%ok done-txt nm & nu (flop rev-events) (flop rev-confirms)])
     =/  msgs1=(list json)  (snoc msgs (assistant-tool-call-msg:helper text.rep calls.rep))
     =/  todo=(list tool-call:helper)  calls.rep
     =/  cur-msgs=(list json)  msgs1
@@ -6225,14 +6313,15 @@
       =/  c=tool-call:helper  i.todo
       =/  eff=[target=@t target-args=(map @t json)]
         (effective-tool-target:helper name.c args.c)
+      =/  shown-tool=@t  ?:(=('' target.eff) name.c target.eff)
       ;<  ~  bind:mt
         ?.  emit-sse  (pure:(fiber:fiber:nexus ,~) ~)
         %^  send-helper-sse  eyre-id  'tool_start'
-        (pairs:enjs:format ~[['id' s+id.c] ['tool' s+target.eff]])
-      ?.  (is-ai-tool-allowed:helper target.eff)
-        =/  bmsg=@t  (cat 3 'Blocked by Grubbery AI security policy: ' target.eff)
+        (pairs:enjs:format ~[['id' s+id.c] ['tool' s+shown-tool]])
+      ?.  (is-ai-call-allowed:helper name.c args.c)
+        =/  bmsg=@t  (cat 3 'Blocked by Grubbery AI security policy: ' shown-tool)
         =/  ev=json
-          (pairs:enjs:format ~[['id' s+id.c] ['tool' s+target.eff] ['status' s+'blocked'] ['summary' s+bmsg]])
+          (pairs:enjs:format ~[['id' s+id.c] ['tool' s+shown-tool] ['status' s+'blocked'] ['summary' s+bmsg]])
         ;<  ~  bind:mt
           ?.  emit-sse  (pure:(fiber:fiber:nexus ,~) ~)
           (send-helper-sse eyre-id 'tool_result' ev)
@@ -6362,11 +6451,10 @@
         ['id' s+cid]
         ['tool' s+tool]
     ==
-  =/  raw-tool=@t  (gs:helper u.rec 'raw_tool')
-  =/  raw-args-j=json  (gj:helper u.rec 'raw_args')
-  =/  raw-args=(map @t json)  ?.(?=([%o *] raw-args-j) ~ p.raw-args-j)
+  =/  args-j=json  (gj:helper u.rec 'args')
+  =/  args-m=(map @t json)  ?.(?=([%o *] args-j) ~ p.args-j)
   ;<  out=(each @t @t)  bind:m
-    (helper-exec-tool rail eyre-id 0 raw-tool raw-args)
+    (helper-exec-tool rail eyre-id 0 tool args-m)
   ;<  after=armillary-state:helper  bind:m  read-armillary-state
   ;<  aname=@t  bind:m  (read-assistant-name rail)
   =/  is-err=?  ?=(%| -.out)
@@ -6431,7 +6519,9 @@
   =/  hist=(list chat-turn:helper)  (parse-history:helper jon)
   ;<  ctx=ship-context:helper  bind:m  (gather-ship-context rail arm)
   =/  sys=@t  (build-system-prompt-named:helper q.q.helper-prompt aname ctx)
-  =/  nonstream-body=json  (build-chat-body:helper model.arm sys hist prompt)
+  =/  fallback-sys=@t
+    (rap 3 sys `@t`10 `@t`10 'Note: Live tools are unavailable with this inference provider in this session. Answer as a read-only guide and never claim to have executed tools or modified state.' ~)
+  =/  nonstream-body=json  (build-chat-body:helper model.arm fallback-sys hist prompt)
   ;<  ~  bind:m  (send-header:http-res:io eyre-id helper-sse-header)
   ;<  ~  bind:m
     %^  send-helper-sse  eyre-id  'meta'
@@ -6447,7 +6537,7 @@
     (run-helper-agent-loop rail eyre-id arm sys hist prompt &)
   ?:  ?=(%fallback -.loop-res)
     ?:  (supports-upstream-stream:helper arm)
-      =/  stream-body=json  (build-stream-chat-body:helper model.arm sys hist prompt)
+      =/  stream-body=json  (build-stream-chat-body:helper model.arm fallback-sys hist prompt)
       (stream-via-upstream-sse eyre-id arm aname stream-body nonstream-body)
     (stream-via-nonstreaming eyre-id arm aname nonstream-body)
   ;<  after=armillary-state:helper  bind:m  read-armillary-state
@@ -6527,7 +6617,9 @@
     :~  ['error' s+msg.loop-res]
         ['status' (status-json-with-name:helper after aname)]
     ==
-  =/  body=json  (build-chat-body:helper model.arm sys hist prompt)
+  =/  fallback-sys=@t
+    (rap 3 sys `@t`10 `@t`10 'Note: Live tools are unavailable with this inference provider in this session. Answer as a read-only guide and never claim to have executed tools or modified state.' ~)
+  =/  body=json  (build-chat-body:helper model.arm fallback-sys hist prompt)
   ;<  res=[kind=?(%ok %cancel %timeout) status=@ud body=@t]  bind:m
     (helper-fetch-post (chat-url:helper base-url.arm) key.arm body ~m2 ~)
   ;<  after=armillary-state:helper  bind:m  read-armillary-state

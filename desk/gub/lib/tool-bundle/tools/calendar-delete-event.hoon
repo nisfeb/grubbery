@@ -34,6 +34,8 @@
     &(=(eid (gs:cm e 'id')) |(=('' home) =(home (gs:cm e 'home'))))
   ?~  hits
     (pure:m [%error (cat 3 'Calendar event not found: ' eid)])
+  ?:  &(=('' home) (gth (lent hits) 1))
+    (pure:m [%error (cat 3 'Ambiguous event id across multiple calendars; specify home calendar for: ' eid)])
   =/  cur-home=@t  (gs:cm i.hits 'home')
   =/  ev-name=@t   (gs:cm (gj:cm i.hits 'meta') 'name')
   =/  cmd=json

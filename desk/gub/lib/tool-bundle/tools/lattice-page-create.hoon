@@ -16,7 +16,7 @@
   %-  ~(gas by *(map @t parameter-def:tools))
   :~  ['path' [%string 'New document path in Lattice (e.g. "notes/meeting-summary")']]
       ['content' [%string 'Document body text (markdown by default)']]
-      ['type' [%string 'Optional document type: "md" (default), "text", "html", "gmi", or "hoon"']]
+      ['type' [%string 'Optional document type: "md" (default), "text", "html", or "gmi"']]
   ==
 ++  required  ~['path' 'content']
 ++  handler
@@ -43,13 +43,10 @@
       %'text'  %text
       %'html'  %html
       %'gmi'   %gmi
-      %'hoon'  %hoon
     ==
   ?:  =(%$ kind)
-    (pure:m [%error (cat 3 'Unsupported document type (use md, text, html, gmi, or hoon): ' typ)])
-  =/  src=@t
-    ?:  =(%hoon kind)  u.content
-    (wrap-page:lm kind u.content)
+    (pure:m [%error (cat 3 'Unsupported document type (use md, text, html, or gmi): ' typ)])
+  =/  src=@t  (wrap-page:lm kind u.content)
   ;<  err=(unit tang)  bind:m  (poke-eval:lm [%make-new u.rel src 'ai-assistant'])
   ?^  err
     (pure:m [%error (cat 3 'Lattice refused page creation: ' (render-tang:build u.err))])

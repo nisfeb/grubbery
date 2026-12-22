@@ -44,6 +44,8 @@
     &(=(eid (gs:cm e 'id')) |(=('' home) =(home (gs:cm e 'home'))))
   ?~  hits
     (pure:m [%error (cat 3 'Calendar event not found: ' eid)])
+  ?:  &(=('' home) (gth (lent hits) 1))
+    (pure:m [%error (cat 3 'Ambiguous event id across multiple calendars; specify home calendar for: ' eid)])
   =/  cur=json  i.hits
   =/  cur-home=@t  (gs:cm cur 'home')
   =/  cat=@t  (gs:cm cur 'cat')
@@ -72,11 +74,21 @@
     =/  d=json  (gj:cm cur 'due_ms')
     ?:(=(~ d) fields (snoc fields ['due_ms' d]))
   =/  needs-recur=?  |(=('timed' cat) =('allday' cat))
+  =/  start-iso=@t  (gs:cm a 'start_iso')
+  =/  start-parsed=(unit @ud)  ?:(=('' start-iso) ~ (parse-iso-ms:cm start-iso))
+  ?:  &(!=('' start-iso) ?=(~ start-parsed))
+    (pure:m [%error (cat 3 'Invalid start_iso datetime: ' start-iso)])
+  =/  end-iso=@t  (gs:cm a 'end_iso')
+  =/  end-ms=(unit @ud)  ?:(=('' end-iso) ~ (parse-iso-ms:cm end-iso))
+  ?:  &(!=('' end-iso) ?=(~ end-ms))
+    (pure:m [%error (cat 3 'Invalid end_iso datetime: ' end-iso)])
   =/  new-start=(unit @ud)
     =/  d=(unit @ud)  (gn:cm a 'start_ms')
-    ?^  d  d
-    =/  s=@t  (gs:cm a 'start_iso')
-    ?:(=('' s) ~ (parse-iso-ms:cm s))
+    ?^(d d start-parsed)
+  =/  eff-start=(unit @ud)
+    ?^(new-start new-start (gn:cm cur 'start_ms'))
+  ?:  &(=('timed' cat) ?=(^ end-ms) ?=(^ eff-start) (lth u.end-ms u.eff-start))
+    (pure:m [%error 'end_iso must not be earlier than start'])
   =?  fields  needs-recur
     =/  start-j=json
       ?^(new-start (numb:enjs:format u.new-start) (gj:cm cur 'start_ms'))
@@ -89,8 +101,6 @@
   =?  fields  =('timed' cat)
     =/  z=@t  (gs:cm a 'zone')
     =/  z-j=json  ?:(=('' z) (gj:cm cur 'zone') s+z)
-    =/  end-iso=@t  (gs:cm a 'end_iso')
-    =/  end-ms=(unit @ud)  ?:(=('' end-iso) ~ (parse-iso-ms:cm end-iso))
     =/  dur=(unit @ud)  (gn:cm a 'dur_min')
     =/  fin-list=(list [@t json])
       ?^  end-ms  ~[['fin' s+'to'] ['end_ms' (numb:enjs:format u.end-ms)]]

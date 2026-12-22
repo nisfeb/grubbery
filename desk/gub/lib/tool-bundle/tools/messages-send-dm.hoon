@@ -38,6 +38,8 @@
     (pure:m [%error 'Direct messaging (%chat / groups desk) is not installed on this ship'])
   ;<  now=@da  bind:m  get-time:io
   ;<  our=@p   bind:m  get-our:io
+  ?:  =(u.to our)
+    (pure:m [%error 'Cannot send a direct message to your own ship'])
   =/  action=*  [u.to [[our now] [%add (essay-of:msg text our now) ~]]]
   ;<  err=(unit @t)  bind:m
     (gall-poke-wait:msg our %chat %chat-dm-action-2 action)

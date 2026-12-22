@@ -46,16 +46,15 @@
   ?.  |(=('' mode) =('replace' mode) =('append' mode))
     (pure:m [%error 'mode must be "replace" or "append"'])
   =/  un=(unit [builder=@tas body=@t])  (unwrap-page:lm src.u.hd)
+  ?~  un
+    (pure:m [%error 'Cannot plain-text edit executable Hoon page'])
   ::  Refuse overwriting binary/rich structured editors (fodt, fods, geojson, scad)
-  ?:  &(?=(^ un) ?=(?(%fodt %fods %geojson %scad) builder.u.un))
+  ?:  ?=(?(%fodt %fods %geojson %scad) builder.u.un)
     (pure:m [%error (cat 3 'Cannot plain-text edit structured document type: ' `@t`builder.u.un)])
   =/  new-body=@t
     ?.  =('append' mode)  u.content
-    =/  cur=@t  ?~(un src.u.hd body.u.un)
-    (rap 3 cur `@t`10 u.content ~)
-  =/  new-src=@t
-    ?~  un  new-body
-    (wrap-page:lm builder.u.un new-body)
+    (rap 3 body.u.un `@t`10 u.content ~)
+  =/  new-src=@t  (wrap-page:lm builder.u.un new-body)
   ;<  err=(unit tang)  bind:m
     (poke-eval:lm [%make-by u.rel new-src 'ai-assistant' `rev.u.hd])
   ?^  err
@@ -66,7 +65,7 @@
         ['updated' b+%.y]
         ['path' s+(spat u.rel)]
         ['prev_rev' (numb:enjs:format rev.u.hd)]
-        ['type' s+?~(un 'hoon' `@t`builder.u.un)]
+        ['type' s+`@t`builder.u.un]
         ['url' s+(cat 3 '/apps/lattice/rune' (spat u.rel))]
     ==
   (pure:m [%text (en:json:html out)])

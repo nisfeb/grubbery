@@ -360,85 +360,30 @@
   %-  zing
   %+  turn  ~(tap by dir.bal)
   |=([nam=@ta kid=ball:tarball] (tools-folds (snoc at nam) kid))
-::  +find-desk-tool-roots: installed desk apps that ship tools under
-::  <root>/code/lib/tools without mounting a dedicated [/ %tools] nexus
-::  (e.g. /apps/shell/desks/orrery.desk/desk). Uses peek-soft so weirs
-::  are strictly respected.
-::
-++  find-desk-tool-roots
-  |=  skip-set=(set path)
-  =/  m  (fiber:fiber:nexus ,(list path))
-  ^-  form:m
-  ;<  desks-v=(unit view:nexus)  bind:m
-    (peek-soft:io [%& %| /apps/shell/desks] ~)
-  =/  desk-cands=(list path)
-    ?.  ?=([~ %ball *] desks-v)  ~
-    %+  turn  (sort ~(tap in ~(key by dir.ball.u.desks-v)) aor)
-    |=(d=@ta `/apps/shell/desks/[d]/desk`)
-  ;<  apps-v=(unit view:nexus)  bind:m
-    (peek-soft:io [%& %| /apps] ~)
-  =/  app-cands=(list path)
-    ?.  ?=([~ %ball *] apps-v)  ~
-    %+  murn  (sort ~(tap in ~(key by dir.ball.u.apps-v)) aor)
-    |=  a=@ta
-    ^-  (unit path)
-    ?:  =(%shell a)  ~
-    `/apps/[a]/desk`
-  =/  cands=(list path)  (weld desk-cands app-cands)
-  =|  acc=(list path)
-  |-
-  ?~  cands  (pure:m (flop acc))
-  ?:  (~(has in skip-set) i.cands)  $(cands t.cands)
-  ;<  tv=(unit view:nexus)  bind:m
-    (peek-soft:io [%& %| (welp i.cands /code/lib/tools)] ~)
-  ?.  ?=([~ %ball *] tv)  $(cands t.cands)
-  ?:  =(~ (ball-code-files ~ ball.u.tv))  $(cands t.cands)
-  $(cands t.cands, acc [i.cands acc])
-::  +find-all-tool-sources: every visible external tool source:
-::  mounted [/ %tools] nexuses (%nexus) and desk-app code/lib/tools
-::  directories (%code), mapped by unique short name.
-::
-++  find-all-tool-sources
-  |=  own=path
-  =/  m  (fiber:fiber:nexus ,(map @t [kind=?(%nexus %code) at=path]))
-  ^-  form:m
-  ;<  nexes=(list path)  bind:m  (find-tools-nexuses own)
-  =/  nex-set=(set path)  (silt nexes)
-  ;<  roots=(list path)  bind:m  (find-desk-tool-roots nex-set)
-  =/  all-paths=(list path)  (weld nexes roots)
-  =/  named=(map @t path)  (nexus-names all-paths)
-  %-  pure:m
-  %-  ~(run by named)
-  |=  at=path
-  ^-  [kind=?(%nexus %code) at=path]
-  [?:((~(has in nex-set) at) %nexus %code) at]
 ::  +gather-all-tools: what /grubbery/tools/all and Grubbery AI list.
-::  Our own tools by their names, and every other visible tools nexus
-::  or desk app's code/lib/tools as <app>/<name>.
+::  Our own tools by their names, and every other visible [/ %tools]
+::  nexus's as <nexus>/<name> (each runs under its own nexus's weir).
 ::
 ++  gather-all-tools
   |=  [=rail:tarball own=path]
   =/  m  (fiber:fiber:nexus ,(map @t tool:tools))
   ^-  form:m
   ;<  acc=(map @t tool:tools)  bind:m  (get-dynamic-tools rail)
-  ;<  srcs=(map @t [kind=?(%nexus %code) at=path])  bind:m
-    (find-all-tool-sources own)
-  =/  names=(list [@t [kind=?(%nexus %code) at=path]])
-    ~(tap by srcs)
+  ;<  others=(list path)  bind:m  (find-tools-nexuses own)
+  =/  names=(list [@t path])  ~(tap by (nexus-names others))
   |-
   ?~  names  (pure:m acc)
-  =/  [short=@t [kind=?(%nexus %code) at=path]]  i.names
+  =/  [short=@t at=path]  i.names
   ;<  found=(map @t tool:tools)  bind:m
     (scan-namespace (welp at /code/lib/tools))
   =/  named=(list [@t tool:tools])
     %+  turn  ~(tap by found)
     |=([nm=@t t=tool:tools] [(rap 3 ~[short '/' nm]) t])
   $(names t.names, acc (~(gas by acc) named))
-::  +nexus-names: a short name for each tools source, unique among them.
-::  A source is named for the dir it serves, its path less a last /tools
-::  or /desk, each segment cut at its first dot (wallet.wallet_app is
-::  wallet, orrery.desk is orrery), by the fewest trailing segments no
-::  other dir shares at the same length.
+::  +nexus-names: a short name for each tools nexus, unique among them.
+::  A nexus is named for the dir it serves, its path less a last /tools,
+::  each segment cut at its first dot (wallet.wallet_app is wallet), by
+::  the fewest trailing segments no other dir shares at the same length.
 ::
 ++  nexus-names
   |=  ats=(list path)
@@ -447,7 +392,7 @@
     %+  turn  ats
     |=  at=path
     =/  rev=path  (flop at)
-    =/  host=path  (flop ?:(?=([?(%tools %desk) ^] rev) t.rev rev))
+    =/  host=path  (flop ?:(?=([%tools ^] rev) t.rev rev))
     [at host (turn (flop host) undot)]
   %-  ~(gas by *(map @t path))
   %+  turn  hosts
@@ -513,65 +458,46 @@
   %+  roll  ~(tap by dir.bal)
   |=  [[nam=@ta kid=ball:tarball] acc=_here]
   (weld acc (ball-code-files (snoc sub nam) kid))
-::  +invoke-tool: execute any MCP tool by name (shell's own, another
-::  visible [/ %tools] nexus as <nexus>/<tool>, or an installed desk
-::  app's code/lib/tools as <app>/<tool>). Returns [%& text] or [%| err].
-::  Shared by the HTTP MCP endpoint and Grubbery AI.
+::  +invoke-tool: execute any MCP tool by name (shell's own or another
+::  visible [/ %tools] nexus as <nexus>/<tool>). Every external tool runs
+::  strictly inside its own [/ %tools] nexus under its own weir.
+::  Returns [%ok text], [%unknown msg], or [%error msg].
 ::
 ++  invoke-tool
   |=  [=rail:tarball own=path tid=@ta tool-name=@t arguments=json]
-  =/  m  (fiber:fiber:nexus ,(each @t @t))
+  =/  m  (fiber:fiber:nexus ,$%([%ok text=@t] [%unknown msg=@t] [%error msg=@t]))
   ^-  form:m
   =/  split  (split-name tool-name)
-  ;<  src=(unit [kind=?(%nexus %code) at=path])  bind:m
-    =/  n  (fiber:fiber:nexus ,(unit [kind=?(%nexus %code) at=path]))
+  ;<  at=(unit path)  bind:m
+    =/  n  (fiber:fiber:nexus ,(unit path))
     ?~  nexus.split  (pure:n ~)
-    ;<  srcs=(map @t [kind=?(%nexus %code) at=path])  bind:n
-      (find-all-tool-sources own)
-    (pure:n (~(get by srcs) u.nexus.split))
-  ?:  &(?=(^ nexus.split) ?=(~ src))
-    (pure:m [%| (cat 3 'Unknown tool: ' tool-name)])
-  =/  is-code=?  &(?=(^ src) ?=(%code kind.u.src))
-  =/  nex-at=(unit path)
-    ?:  &(?=(^ src) ?=(%nexus kind.u.src))  `at.u.src
-    ~
+    ;<  others=(list path)  bind:n  (find-tools-nexuses own)
+    (pure:n (~(get by (nexus-names others)) u.nexus.split))
+  ?:  &(?=(^ nexus.split) ?=(~ at))
+    (pure:m [%unknown (cat 3 'Unknown tool: ' tool-name)])
   =/  run-road=road:tarball
-    ?~  nex-at  (nex-road:io rail [%& /tools/runs tid])
-    [%& %& (snoc u.nex-at %runs) tid]
+    ?~  at  (nex-road:io rail [%& /tools/runs tid])
+    [%& %& (snoc u.at %runs) tid]
   =/  call-road=road:tarball
-    ?~  nex-at  (nex-road:io rail [%& /tools %'main.sig'])
-    [%& %& u.nex-at %'main.sig']
+    ?~  at  (nex-road:io rail [%& /tools %'main.sig'])
+    [%& %& u.at %'main.sig']
   =/  call-body=json
-    ?.  is-code
-      %-  pairs:enjs:format
-      :~  ['cmd' s+'call']
-          ['id' s+tid]
-          ['name' s+tool.split]
-          ['arguments' arguments]
-      ==
-    ::  desk-app code/lib/tools tool: invoke through shell's call_tool
-    ::  with path=<desk-root> so it compiles from that app's /code/lib/tools
     %-  pairs:enjs:format
     :~  ['cmd' s+'call']
         ['id' s+tid]
-        ['name' s+'call_tool']
-        :-  'arguments'
-        %-  pairs:enjs:format
-        :~  ['tool_name' s+tool.split]
-            ['tool_args' arguments]
-            ['path' s+(spat at:(need src))]
-        ==
+        ['name' s+tool.split]
+        ['arguments' arguments]
     ==
   ;<  kept=?  bind:m  (keep-or-veto /watch run-road)
   ?.  kept
-    (pure:m [%| (cat 3 'Not allowed to reach the tools nexus of ' tool-name)])
+    (pure:m [%error (cat 3 'Not allowed to reach the tools nexus of ' tool-name)])
   ;<  exists=?  bind:m  (peek-exists:io run-road)
   ;<  err=(unit tang)  bind:m
     ?:  exists  (pure:(fiber:fiber:nexus ,(unit tang)) ~)
     (poke-soft:io call-road [[/ %json] call-body])
   ?^  err
     ;<  ~  bind:m  (drop:io /watch run-road)
-    (pure:m [%| (cat 3 'The tools nexus refused the call to ' tool-name)])
+    (pure:m [%error (cat 3 'The tools nexus refused the call to ' tool-name)])
   ;<  upd=json  bind:m  (await-done:mcp-await run-road /watch)
   ;<  ~  bind:m  (drop:io /watch run-road)
   ;<  *  bind:m
@@ -581,14 +507,14 @@
   ?:  ?=([~ %s %'error'] result-type)
     =/  msg=@t
       (fall (mole |.((~(dog jo:json-utils upd) /message so:dejs:format))) 'tool error')
-    (pure:m [%| msg])
+    (pure:m [%error msg])
   ?:  ?=([~ %s %'mime'] result-type)
     =/  mt=@t
       (fall (mole |.((~(dog jo:json-utils upd) /'media_type' so:dejs:format))) 'application/octet-stream')
-    (pure:m [%& (cat 3 'Binary/media tool result: ' mt)])
+    (pure:m [%ok (cat 3 'Binary/media tool result: ' mt)])
   =/  txt=@t
     (fall (mole |.((~(dog jo:json-utils upd) /text so:dejs:format))) '')
-  (pure:m [%& txt])
+  (pure:m [%ok txt])
 ::  +serve-request: one HTTP request at /grubbery/tools, from the
 ::  shell's request grub. GET serves the page and its data routes;
 ::  POST is JSON-RPC: tools/call runs through the /tools child, the
@@ -689,17 +615,14 @@
       (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'Missing tool name')])
     ?.  ?=([%s *] u.tool-name)
       (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'Invalid tool name')])
-    ;<  out=(each @t @t)  bind:m
+    ;<  out=$%([%ok text=@t] [%unknown msg=@t] [%error msg=@t])  bind:m
       (invoke-tool rail own eyre-id p.u.tool-name (fall arguments [%o ~]))
     =/  rpc-result=json
-      ?:  ?=(%| -.out)
-        =/  is-unknown=?
-          =((scag 14 (trip p.out)) "Unknown tool: ")
-        %^  rpc-error:mcp-rpc
-          ?:(is-unknown rpc-invalid-params:mcp-rpc rpc-internal-error:mcp-rpc)
-          p.out
-          id
-      (mcp-text-result:mcp-rpc p.out id)
+      ?-  -.out
+        %ok       (mcp-text-result:mcp-rpc text.out id)
+        %unknown  (rpc-error:mcp-rpc rpc-invalid-params:mcp-rpc msg.out id)
+        %error    (rpc-error:mcp-rpc rpc-internal-error:mcp-rpc msg.out id)
+      ==
     =/  json-bytes=octs
       (as-octs:mimes:html (en:json:html rpc-result))
     %-  send-simple:http-res:io

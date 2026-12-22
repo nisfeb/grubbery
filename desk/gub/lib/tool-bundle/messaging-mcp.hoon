@@ -40,7 +40,8 @@
   |=  t=@t
   ^-  @t
   =/  tp=tape  (trip t)
-  ?.  &((gte (lent tp) 2) =('"' i.tp) =('"' (rear `tape`tp)))  t
+  ?~  tp  t
+  ?.  &(=('"' i.tp) ?=(^ t.tp) =('"' (rear tp)))  t
   (crip (snip t.tp))
 ::
 ++  num-cord
@@ -90,8 +91,7 @@
         ?.  ?=([%o *] el)  ~
         =/  ship=@t  (gs el 'ship')
         ?.  =('' ship)  `ship
-        =/  brk=json  (gj el 'break')
-        ?.  =(~ brk)  ``@t`10
+        ?:  (~(has by p.el) 'break')  ``@t`10
         =/  lnk=json  (gj el 'link')
         ?:  ?=([%o *] lnk)
           =/  show=@t  (gs lnk 'content')
