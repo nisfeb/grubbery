@@ -360,32 +360,85 @@
   %-  zing
   %+  turn  ~(tap by dir.bal)
   |=([nam=@ta kid=ball:tarball] (tools-folds (snoc at nam) kid))
-::  +gather-all-tools: what /grubbery/tools/all lists. Our own tools by
-::  their names, and every other tools nexus's as <nexus>/<name>.
+::  +find-desk-tool-roots: installed desk apps that ship tools under
+::  <root>/code/lib/tools without mounting a dedicated [/ %tools] nexus
+::  (e.g. /apps/shell/desks/orrery.desk/desk). Uses peek-soft so weirs
+::  are strictly respected.
+::
+++  find-desk-tool-roots
+  |=  skip-set=(set path)
+  =/  m  (fiber:fiber:nexus ,(list path))
+  ^-  form:m
+  ;<  desks-v=(unit view:nexus)  bind:m
+    (peek-soft:io [%& %| /apps/shell/desks] ~)
+  =/  desk-cands=(list path)
+    ?.  ?=([~ %ball *] desks-v)  ~
+    %+  turn  (sort ~(tap in ~(key by dir.ball.u.desks-v)) aor)
+    |=(d=@ta `/apps/shell/desks/[d]/desk`)
+  ;<  apps-v=(unit view:nexus)  bind:m
+    (peek-soft:io [%& %| /apps] ~)
+  =/  app-cands=(list path)
+    ?.  ?=([~ %ball *] apps-v)  ~
+    %+  murn  (sort ~(tap in ~(key by dir.ball.u.apps-v)) aor)
+    |=  a=@ta
+    ^-  (unit path)
+    ?:  =(%shell a)  ~
+    `/apps/[a]/desk`
+  =/  cands=(list path)  (weld desk-cands app-cands)
+  =|  acc=(list path)
+  |-
+  ?~  cands  (pure:m (flop acc))
+  ?:  (~(has in skip-set) i.cands)  $(cands t.cands)
+  ;<  tv=(unit view:nexus)  bind:m
+    (peek-soft:io [%& %| (welp i.cands /code/lib/tools)] ~)
+  ?.  ?=([~ %ball *] tv)  $(cands t.cands)
+  ?:  =(~ (ball-code-files ~ ball.u.tv))  $(cands t.cands)
+  $(cands t.cands, acc [i.cands acc])
+::  +find-all-tool-sources: every visible external tool source:
+::  mounted [/ %tools] nexuses (%nexus) and desk-app code/lib/tools
+::  directories (%code), mapped by unique short name.
+::
+++  find-all-tool-sources
+  |=  own=path
+  =/  m  (fiber:fiber:nexus ,(map @t [kind=?(%nexus %code) at=path]))
+  ^-  form:m
+  ;<  nexes=(list path)  bind:m  (find-tools-nexuses own)
+  =/  nex-set=(set path)  (silt nexes)
+  ;<  roots=(list path)  bind:m  (find-desk-tool-roots nex-set)
+  =/  all-paths=(list path)  (weld nexes roots)
+  =/  named=(map @t path)  (nexus-names all-paths)
+  %-  pure:m
+  %-  ~(run by named)
+  |=  at=path
+  ^-  [kind=?(%nexus %code) at=path]
+  [?:((~(has in nex-set) at) %nexus %code) at]
+::  +gather-all-tools: what /grubbery/tools/all and Grubbery AI list.
+::  Our own tools by their names, and every other visible tools nexus
+::  or desk app's code/lib/tools as <app>/<name>.
 ::
 ++  gather-all-tools
   |=  [=rail:tarball own=path]
   =/  m  (fiber:fiber:nexus ,(map @t tool:tools))
   ^-  form:m
   ;<  acc=(map @t tool:tools)  bind:m  (get-dynamic-tools rail)
-  ;<  others=(list path)  bind:m  (find-tools-nexuses own)
-  =/  names=(list [@t path])  ~(tap by (nexus-names others))
+  ;<  srcs=(map @t [kind=?(%nexus %code) at=path])  bind:m
+    (find-all-tool-sources own)
+  =/  names=(list [@t [kind=?(%nexus %code) at=path]])
+    ~(tap by srcs)
   |-
   ?~  names  (pure:m acc)
-  =/  [short=@t at=path]  i.names
+  =/  [short=@t [kind=?(%nexus %code) at=path]]  i.names
   ;<  found=(map @t tool:tools)  bind:m
     (scan-namespace (welp at /code/lib/tools))
   =/  named=(list [@t tool:tools])
     %+  turn  ~(tap by found)
     |=([nm=@t t=tool:tools] [(rap 3 ~[short '/' nm]) t])
   $(names t.names, acc (~(gas by acc) named))
-::  +nexus-names: a short name for each tools nexus, unique among them.
-::  A nexus is named for the dir it serves, its path less a last /tools,
-::  each segment cut at its first dot (wallet.wallet_app is wallet), by
-::  the fewest trailing segments no other dir shares at the same length:
-::  /apps/nostr/tools is nostr, unless another nostr makes it apps/nostr.
-::  A dir no suffix sets apart goes by its whole path, dots kept. A name
-::  can change when another nexus appears.
+::  +nexus-names: a short name for each tools source, unique among them.
+::  A source is named for the dir it serves, its path less a last /tools
+::  or /desk, each segment cut at its first dot (wallet.wallet_app is
+::  wallet, orrery.desk is orrery), by the fewest trailing segments no
+::  other dir shares at the same length.
 ::
 ++  nexus-names
   |=  ats=(list path)
@@ -394,7 +447,7 @@
     %+  turn  ats
     |=  at=path
     =/  rev=path  (flop at)
-    =/  host=path  (flop ?:(?=([%tools ^] rev) t.rev rev))
+    =/  host=path  (flop ?:(?=([?(%tools %desk) ^] rev) t.rev rev))
     [at host (turn (flop host) undot)]
   %-  ~(gas by *(map @t path))
   %+  turn  hosts
@@ -460,6 +513,82 @@
   %+  roll  ~(tap by dir.bal)
   |=  [[nam=@ta kid=ball:tarball] acc=_here]
   (weld acc (ball-code-files (snoc sub nam) kid))
+::  +invoke-tool: execute any MCP tool by name (shell's own, another
+::  visible [/ %tools] nexus as <nexus>/<tool>, or an installed desk
+::  app's code/lib/tools as <app>/<tool>). Returns [%& text] or [%| err].
+::  Shared by the HTTP MCP endpoint and Grubbery AI.
+::
+++  invoke-tool
+  |=  [=rail:tarball own=path tid=@ta tool-name=@t arguments=json]
+  =/  m  (fiber:fiber:nexus ,(each @t @t))
+  ^-  form:m
+  =/  split  (split-name tool-name)
+  ;<  src=(unit [kind=?(%nexus %code) at=path])  bind:m
+    =/  n  (fiber:fiber:nexus ,(unit [kind=?(%nexus %code) at=path]))
+    ?~  nexus.split  (pure:n ~)
+    ;<  srcs=(map @t [kind=?(%nexus %code) at=path])  bind:n
+      (find-all-tool-sources own)
+    (pure:n (~(get by srcs) u.nexus.split))
+  ?:  &(?=(^ nexus.split) ?=(~ src))
+    (pure:m [%| (cat 3 'Unknown tool: ' tool-name)])
+  =/  is-code=?  &(?=(^ src) ?=(%code kind.u.src))
+  =/  nex-at=(unit path)
+    ?:  &(?=(^ src) ?=(%nexus kind.u.src))  `at.u.src
+    ~
+  =/  run-road=road:tarball
+    ?~  nex-at  (nex-road:io rail [%& /tools/runs tid])
+    [%& %& (snoc u.nex-at %runs) tid]
+  =/  call-road=road:tarball
+    ?~  nex-at  (nex-road:io rail [%& /tools %'main.sig'])
+    [%& %& u.nex-at %'main.sig']
+  =/  call-body=json
+    ?.  is-code
+      %-  pairs:enjs:format
+      :~  ['cmd' s+'call']
+          ['id' s+tid]
+          ['name' s+tool.split]
+          ['arguments' arguments]
+      ==
+    ::  desk-app code/lib/tools tool: invoke through shell's call_tool
+    ::  with path=<desk-root> so it compiles from that app's /code/lib/tools
+    %-  pairs:enjs:format
+    :~  ['cmd' s+'call']
+        ['id' s+tid]
+        ['name' s+'call_tool']
+        :-  'arguments'
+        %-  pairs:enjs:format
+        :~  ['tool_name' s+tool.split]
+            ['tool_args' arguments]
+            ['path' s+(spat at:(need src))]
+        ==
+    ==
+  ;<  kept=?  bind:m  (keep-or-veto /watch run-road)
+  ?.  kept
+    (pure:m [%| (cat 3 'Not allowed to reach the tools nexus of ' tool-name)])
+  ;<  exists=?  bind:m  (peek-exists:io run-road)
+  ;<  err=(unit tang)  bind:m
+    ?:  exists  (pure:(fiber:fiber:nexus ,(unit tang)) ~)
+    (poke-soft:io call-road [[/ %json] call-body])
+  ?^  err
+    ;<  ~  bind:m  (drop:io /watch run-road)
+    (pure:m [%| (cat 3 'The tools nexus refused the call to ' tool-name)])
+  ;<  upd=json  bind:m  (await-done:mcp-await run-road /watch)
+  ;<  ~  bind:m  (drop:io /watch run-road)
+  ;<  *  bind:m
+    %+  poke-soft:io  call-road
+    [[/ %json] (pairs:enjs:format ~[['cmd' s+'cull'] ['id' s+tid]])]
+  =/  result-type=(unit json)  (~(get jo:json-utils upd) /type)
+  ?:  ?=([~ %s %'error'] result-type)
+    =/  msg=@t
+      (fall (mole |.((~(dog jo:json-utils upd) /message so:dejs:format))) 'tool error')
+    (pure:m [%| msg])
+  ?:  ?=([~ %s %'mime'] result-type)
+    =/  mt=@t
+      (fall (mole |.((~(dog jo:json-utils upd) /'media_type' so:dejs:format))) 'application/octet-stream')
+    (pure:m [%& (cat 3 'Binary/media tool result: ' mt)])
+  =/  txt=@t
+    (fall (mole |.((~(dog jo:json-utils upd) /text so:dejs:format))) '')
+  (pure:m [%& txt])
 ::  +serve-request: one HTTP request at /grubbery/tools, from the
 ::  shell's request grub. GET serves the page and its data routes;
 ::  POST is JSON-RPC: tools/call runs through the /tools child, the
@@ -560,86 +689,21 @@
       (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'Missing tool name')])
     ?.  ?=([%s *] u.tool-name)
       (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'Invalid tool name')])
-    =/  split  (split-name p.u.tool-name)
-    ::  a name with a nexus in it is looked up afresh: nexus names are
-    ::  not kept, so the one a client holds is checked against today's
-    ;<  at=(unit path)  bind:m
-      =/  n  (fiber:fiber:nexus ,(unit path))
-      ?~  nexus.split  (pure:n ~)
-      ;<  others=(list path)  bind:n  (find-tools-nexuses own)
-      (pure:n (~(get by (nexus-names others)) u.nexus.split))
-    ?:  &(?=(^ nexus.split) ?=(~ at))
-      %+  send-json  eyre-id
-      %^  rpc-error:mcp-rpc  rpc-invalid-params:mcp-rpc
-        (cat 3 'Unknown tool: ' p.u.tool-name)
-      id
-    ::  Delegate the run to the tools nexus the name points at, our
-    ::  own /tools child or another: subscribe to the run grub, poke
-    ::  the nexus's main.sig to spawn it, await %done, then poke the
-    ::  nexus to cull it. The run executes under that nexus's weir.
-    =/  tid=@ta  eyre-id
-    =/  run-road=road:tarball
-      ?~  at  (nex-road:io rail [%& /tools/runs tid])
-      [%& %& (snoc u.at %runs) tid]
-    =/  call-road=road:tarball
-      ?~  at  (nex-road:io rail [%& /tools %'main.sig'])
-      [%& %& u.at %'main.sig']
-    =/  call-body=json
-      %-  pairs:enjs:format
-      :~  ['cmd' s+'call']
-          ['id' s+tid]
-          ['name' s+tool.split]
-          ['arguments' (fall arguments [%o ~])]
-      ==
-    ::  Subscribe before starting it: a tool that rejects its arguments
-    ::  finishes INSIDE the poke that spawns it, so a watcher armed after
-    ::  the poke misses the only notice there is.
-    ::  Another nexus's weir may refuse us. That is an answer, not a
-    ::  crash: a request grub that crashes restarts and asks again.
-    ;<  kept=?  bind:m  (keep-or-veto /watch run-road)
-    ?.  kept
-      %+  send-json  eyre-id
-      %^  rpc-error:mcp-rpc  rpc-internal-error:mcp-rpc
-        (cat 3 'Not allowed to reach the tools nexus of ' p.u.tool-name)
-      id
-    ::  whether this run was already started is read from the run itself.
-    ::  Asking the subscription instead — "do I already hold a keep" —
-    ::  says nothing about whether anything was ever spawned: a keep that
-    ::  outlives its run leaves the caller waiting on work nobody began.
-    ;<  exists=?  bind:m  (peek-exists:io run-road)
-    ;<  err=(unit tang)  bind:m
-      ?:  exists  (pure:(fiber:fiber:nexus ,(unit tang)) ~)
-      (poke-soft:io call-road [[/ %json] call-body])
-    ?^  err
-      ;<  ~  bind:m  (drop:io /watch run-road)
-      %+  send-json  eyre-id
-      %^  rpc-error:mcp-rpc  rpc-internal-error:mcp-rpc
-        (cat 3 'The tools nexus refused the call to ' p.u.tool-name)
-      id
-    ::  Wait for the run to finish — reading it, not waiting to be told.
-    ;<  upd=json  bind:m  (await-done:mcp-await run-road /watch)
-    ::  Done — build JSON-RPC response from update
-    =/  result-type=(unit json)
-      (~(get jo:json-utils upd) /type)
+    ;<  out=(each @t @t)  bind:m
+      (invoke-tool rail own eyre-id p.u.tool-name (fall arguments [%o ~]))
     =/  rpc-result=json
-      ?:  ?=([~ %s %'error'] result-type)
-        =/  msg=@t
-          (~(dog jo:json-utils upd) /message so:dejs:format)
-        (rpc-error:mcp-rpc rpc-internal-error:mcp-rpc msg id)
-      =/  txt=@t
-        (~(dog jo:json-utils upd) /text so:dejs:format)
-      (mcp-text-result:mcp-rpc txt id)
+      ?:  ?=(%| -.out)
+        =/  is-unknown=?
+          =((scag 14 (trip p.out)) "Unknown tool: ")
+        %^  rpc-error:mcp-rpc
+          ?:(is-unknown rpc-invalid-params:mcp-rpc rpc-internal-error:mcp-rpc)
+          p.out
+          id
+      (mcp-text-result:mcp-rpc p.out id)
     =/  json-bytes=octs
       (as-octs:mimes:html (en:json:html rpc-result))
-    ;<  ~  bind:m
-      %-  send-simple:http-res:io
-      [eyre-id [[200 ~[['content-type' 'application/json']]] `json-bytes]]
-    ::  requester-owned GC: tell the child to cull the finished run.
-    ;<  ~  bind:m  (drop:io /watch run-road)
-    ;<  ~  bind:m
-      %+  poke:io  call-road
-      [[/ %json] (pairs:enjs:format ~[['cmd' s+'cull'] ['id' s+tid]])]
-    (pure:m ~)
+    %-  send-simple:http-res:io
+    [eyre-id [[200 ~[['content-type' 'application/json']]] `json-bytes]]
   ::  Protocol methods (initialize, tools/list, etc.): handle inline.
   ::  Only tools/list reads the dynamic tools; building them is one code
   ::  fetch per tool, so initialize and its notification skip it.

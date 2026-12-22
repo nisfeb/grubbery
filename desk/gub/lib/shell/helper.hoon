@@ -53,6 +53,26 @@
       update-window=@t
       arm=armillary-state
   ==
+::
++$  tool-spec
+  $:  name=@t
+      description=@t
+      schema=json
+  ==
+::
++$  tool-call
+  $:  id=@t
+      name=@t
+      args=(map @t json)
+      raw-args=@t
+  ==
+::
++$  chat-reply
+  $%  [%answer answer=@t model=@t truncated=? usage=(unit chat-usage)]
+      [%tools text=@t calls=(list tool-call) model=@t usage=(unit chat-usage)]
+  ==
+::
++$  confirm-category  ?(%none %financial %messaging %app %destructive)
 ::  JSON field helpers (defensive: never crash on missing or wrong types)
 ::
 ++  gj
@@ -873,4 +893,633 @@
   =/  head=(list @c)  (scag cut cs)
   =/  tail=(list @c)  (slag cut cs)
   $(chars tail, rem (sub rem cut), out [(crip (tufa head)) out])
+::  ── AI Tool Security Policy, Secret Scrubbing & OpenAI Tool Codecs ──
+::
+++  has-substr-ci
+  |=  [needle=@t hay=@t]
+  ^-  ?
+  ?:  =('' needle)  &
+  ?~((find (ascii-lower (trip needle)) (ascii-lower (trip hay))) | &)
+::  +normalize-tool-key: lowercase and map '-' to '_' for uniform policy checks
+::
+++  normalize-tool-key
+  |=  name=@t
+  ^-  @t
+  %-  crip
+  %+  turn  (ascii-lower (trip name))
+  |=(c=@tD ?:(=('-' c) '_' c))
+::  +is-wallet-or-secret-tool: block any wallet, seed phrase, private key,
+::  or secret-access tool from ever being exposed to or invoked by AI.
+::
+++  is-wallet-or-secret-tool
+  |=  name=@t
+  ^-  ?
+  =/  k=@t  (normalize-tool-key name)
+  %+  lien
+    ^-  (list @t)
+    :~  'wallet'      'seed'         'mnemonic'    'privkey'
+        'private_key' 'xprv'         'tprv'        'zprv'
+        'wif'         'secret'       'key_export'  'export_key'
+        'sign_tx'     'send_btc'     'btc_rpc'     'btc_tx'
+        'bip32'       'taproot'      'gevulot'     'password'
+        'credential'  'decrypt'      'raw_key'     'nsec'
+    ==
+  |=(pat=@t (has-substr-ci pat k))
+::  +is-raw-kernel-tool: raw kernel/ball/Clay/Dojo/weir-editing tools in
+::  shell's bundle that must NOT be exposed directly to Grubbery AI.
+::
+++  is-raw-kernel-tool
+  |=  name=@t
+  ^-  ?
+  =/  k=@t  (normalize-tool-key name)
+  %-  ~(has in raw-kernel-tool-set)
+  k
+::
+++  raw-kernel-tool-set
+  ^-  (set @t)
+  %-  silt
+  ^-  (list @t)
+  :~  'read_grub'             'write_grub'             'copy_grub'
+      'delete_grub'           'poke_grub'              'peek_by_name'
+      'poke_by_name'          'make_by_name'           'poke_agent'
+      'nuke_agent'            'revive_agent'           'run_dojo'
+      'run_spawn'             'eval'                   'scry'
+      'scry_test'             'remote_peek'            'remote_poke'
+      'remote_load'           'remote_make'            'remote_over'
+      'remote_cull'           'remote_sand'            'add_weir'
+      'del_weir'              'clear_weir'             'read_weir'
+      'toggle_permissions'    'set_group_permissions'  'set_group_members'
+      'create_usergroup'      'delete_usergroup'       'add_mcp_tool'
+      'write_code'            'edit_file'              'edit_clay_file'
+      'insert_clay_file'      'delete_clay_file'       'batch_edit_clay'
+      'get_clay_file'         'list_clay_files'        'commit'
+      'mount_desk'            'new_desk'               'create_desk'
+      'mount_to_grubbery'     'unmount_from_grubbery'  'silo_audit'
+      'silo_repair'           'probe_block'            'probe_scan'
+      'install_app'           'read_terminal'          'read_logs'
+      'read_subs'             'set_gain'               'browse'
+      'grep'                  'glob'                   'create_folder'
+      'delete_folder'         'move_folder'            'copy_dir'
+      'create_symlink'        'check_bin'              'run_tests'
+      'dir_history'           'desk_version'           'get_ship'
+      'echo'                  'list_tools'             'call_tool'
+  ==
+::  +is-ai-tool-allowed: whether Grubbery AI may discover or invoke a tool.
+::  Refuses empty names, path traversal, leading '/', wallet/secret tools,
+::  and raw kernel/ball mutation tools.
+::
+++  is-ai-tool-allowed
+  |=  name=@t
+  ^-  ?
+  ?:  =('' name)  |
+  =/  t=tape  (trip name)
+  ?:  =('/' i.t)  |
+  ?:  ?=(^ (find ".." t))  |
+  ?:  (is-wallet-or-secret-tool name)  |
+  ?:  (is-raw-kernel-tool name)  |
+  &
+::  +effective-tool-target: unwrap mcp_call_tool to inspect the actual
+::  target tool name and arguments for policy and confirmation checks.
+::
+++  effective-tool-target
+  |=  [name=@t args=(map @t json)]
+  ^-  [target=@t target-args=(map @t json)]
+  ?.  =('mcp_call_tool' (normalize-tool-key name))
+    [name args]
+  =/  sub=@t  (gs [%o args] 'tool_name')
+  =/  sub-j=json  (gj [%o args] 'tool_args')
+  =/  sub-a=(map @t json)  ?.(?=([%o *] sub-j) ~ p.sub-j)
+  ?:  =('' sub)  [name args]
+  [sub sub-a]
+::  +tool-confirm-category: classify whether a tool invocation requires
+::  explicit user confirmation before execution. Always unwraps mcp_call_tool.
+::
+++  tool-confirm-category
+  |=  [name=@t args=(map @t json)]
+  ^-  confirm-category
+  =/  eff=[target=@t target-args=(map @t json)]
+    (effective-tool-target name args)
+  =/  k=@t  (normalize-tool-key target.eff)
+  ::  Explicit safe read-only tools never need confirmation
+  ?:  ?|  =('armillary_status' k)
+          =('armillary_balance' k)
+          =('inbox_read' k)
+          =('notifications/inbox_read' k)
+          =('messages_list_dms' k)
+          =('messages_list_groups' k)
+          =('calendar_list_events' k)
+          =('lattice_pages_list' k)
+          =('lattice_page_read' k)
+          =('lattice_read' k)
+          =('lattice_search' k)
+          =('lattice_recall' k)
+          =('lattice_list' k)
+          =('lattice_index' k)
+          =('lattice_explore' k)
+          =('lattice_tags' k)
+          =('apps_list' k)
+          =('apps_permissions' k)
+          =('mcp_list_tools' k)
+      ==
+    %none
+  ::  Financial / billing / balance-management actions
+  ?:  ?|  =('armillary_topup' k)
+          %+  lien
+            ^-  (list @t)
+            :~  'topup'    'checkout'   'pay'        'charge'
+                'purchase' 'transfer'   'refund'     'withdraw'
+                'deposit'  'spend'      'invoice'    'subscribe'
+                'cancel_subscription'   'mint_key'   'revoke_key'
+            ==
+          |=(pat=@t (has-substr-ci pat k))
+      ==
+    %financial
+  ::  Outbound messaging & push notifications
+  ?:  ?|  =('messages_send_dm' k)
+          =('messages_send_group' k)
+          =('push_notify' k)
+          =('notifications/push_notify' k)
+          %+  lien
+            ^-  (list @t)
+            :~  'send_dm'   'send_group'  'send_message'
+                'send_mail' 'post_message' 'broadcast'
+            ==
+          |=(pat=@t (has-substr-ci pat k))
+      ==
+    %messaging
+  ::  App installation, removal, permissions, or publishing
+  ?:  ?|  =('apps_install' k)
+          =('apps_uninstall' k)
+          %+  lien
+            ^-  (list @t)
+            :~  'install'  'uninstall'  'approve'  'revoke'  'publish'
+            ==
+          |=(pat=@t (has-substr-ci pat k))
+      ==
+    %app
+  ::  Destructive deletions or account closures
+  ?:  ?|  =('calendar_delete_event' k)
+          =('lattice_delete' k)
+          %+  lien
+            ^-  (list @t)
+            :~  'delete'  'remove'  'drop'  'purge'  'destroy'  'close_account'
+            ==
+          |=(pat=@t (has-substr-ci pat k))
+      ==
+    %destructive
+  %none
+::  +confirm-summary: concise human-readable description for a confirmation card
+::
+++  confirm-summary
+  |=  [name=@t args=(map @t json)]
+  ^-  @t
+  =/  eff=[target=@t target-args=(map @t json)]
+    (effective-tool-target name args)
+  =/  k=@t  (normalize-tool-key target.eff)
+  =/  aj=json  [%o target-args.eff]
+  ?:  =('armillary_topup' k)
+    =/  rail=@t  =/(r (gs aj 'rail') ?:(=('' r) 'stripe' r))
+    =/  plan=@t  (gs aj 'plan_id')
+    =/  amt=(unit @ud)  (parse-ud (gj aj 'amount_usd'))
+    ?:  !=('' plan)
+      (rap 3 'Initiate Armillary top-up for plan "' (clean-field plan 48) '" via ' (clean-field rail 16) ~)
+    ?^  amt
+      (rap 3 'Initiate Armillary top-up of $' (crip (a-co:co u.amt)) ' via ' (clean-field rail 16) ~)
+    (rap 3 'Initiate Armillary balance top-up via ' (clean-field rail 16) ~)
+  ?:  =('messages_send_dm' k)
+    =/  to=@t   (clean-field (gs aj 'to') 48)
+    =/  txt=@t  (clean-field (gs aj 'text') 100)
+    (rap 3 'Send direct message to ' to ': "' txt '"' ~)
+  ?:  =('messages_send_group' k)
+    =/  nest=@t  (clean-field (gs aj 'nest') 64)
+    =/  txt=@t   (clean-field (gs aj 'text') 100)
+    (rap 3 'Send group message to ' nest ': "' txt '"' ~)
+  ?:  |(=('push_notify' k) =('notifications/push_notify' k))
+    (rap 3 'Send push notification: "' (clean-field (gs aj 'title') 80) '"' ~)
+  ?:  =('apps_install' k)
+    =/  nm=@t  (clean-field (gs aj 'name') 48)
+    =/  cd=@t  (clean-field (gs aj 'code') 80)
+    ?:  =('' cd)  (rap 3 'Install recommended app "' nm '"' ~)
+    (rap 3 'Install app "' nm '" from ' cd ~)
+  ?:  =('apps_uninstall' k)
+    (rap 3 'Permanently uninstall app "' (clean-field (gs aj 'app') 64) '" and its data' ~)
+  ?:  =('calendar_delete_event' k)
+    (rap 3 'Delete calendar event ' (clean-field (gs aj 'id') 64) ~)
+  (rap 3 'Execute sensitive tool ' (clean-field target.eff 64) ~)
+::  +is-secret-json-key: whether a JSON property name holds secret material
+::
+++  is-secret-json-key
+  |=  k=@t
+  ^-  ?
+  =/  n=@t  (normalize-tool-key k)
+  ?|  =('key' n)
+      =('api_key' n)
+      =('apikey' n)
+      =('secret' n)
+      =('token' n)
+      =('password' n)
+      =('passwd' n)
+      =('seed' n)
+      =('mnemonic' n)
+      =('private_key' n)
+      =('privkey' n)
+      =('xprv' n)
+      =('tprv' n)
+      =('zprv' n)
+      =('wif' n)
+      =('provisioning_key' n)
+      =('authorization' n)
+      =('cookie' n)
+      =('nsec' n)
+  ==
+::  +redact-json-secrets: recursively redact secret JSON fields
+::
+++  redact-json-secrets
+  |=  j=json
+  ^-  json
+  ?+  j  j
+      [%a *]
+    [%a (turn p.j redact-json-secrets)]
+      [%o *]
+    :-  %o
+    %-  ~(urn by p.j)
+    |=  [k=@t v=json]
+    ?:  (is-secret-json-key k)  s+'[REDACTED]'
+    (redact-json-secrets v)
+  ==
+::  +scrub-secret-prefix: redact occurrences of a token prefix up to whitespace/quote
+::
+++  scrub-secret-prefix
+  |=  [src=tape pre=tape]
+  ^-  tape
+  ?~  pre  src
+  =/  plen=@ud  (lent pre)
+  =|  acc=tape
+  |-  ^-  tape
+  =/  idx=(unit @ud)  (find pre src)
+  ?~  idx  (weld acc src)
+  =/  before=tape  (scag u.idx src)
+  =/  after=tape   (slag (add u.idx plen) src)
+  =/  rest=tape
+    |-  ^-  tape
+    ?~  after  ~
+    ?:  |((lte i.after 32) =('"' i.after) =('\'' i.after) =(')' i.after) =(',' i.after) =('}' i.after))
+      after
+    $(after t.after)
+  $(acc (weld acc (weld before "[REDACTED]")), src rest)
+::  +scrub-tool-output: redact secrets from JSON or text tool output and
+::  cap length to 12,000 Unicode codepoints.
+::
+++  scrub-tool-output
+  |=  raw=@t
+  ^-  @t
+  =/  parsed=(unit json)  (de:json:html raw)
+  =/  step1=@t
+    ?~  parsed  raw
+    (en:json:html (redact-json-secrets u.parsed))
+  =/  t=tape  (trip step1)
+  =.  t  (scrub-secret-prefix t "sk-or-")
+  =.  t  (scrub-secret-prefix t "sk-ant-")
+  =.  t  (scrub-secret-prefix t "sk-proj-")
+  =.  t  (scrub-secret-prefix t "xprv")
+  =.  t  (scrub-secret-prefix t "tprv")
+  =.  t  (scrub-secret-prefix t "zprv")
+  =.  t  (scrub-secret-prefix t "Bearer ")
+  (trim-utf8 (crip t) 12.000)
+::  +openai-tool-json: encode one tool-spec in OpenAI function-calling format
+::
+++  openai-tool-json
+  |=  t=tool-spec
+  ^-  json
+  %-  pairs:enjs:format
+  :~  ['type' s+'function']
+      :-  'function'
+      %-  pairs:enjs:format
+      :~  ['name' s+name.t]
+          ['description' s+description.t]
+          ['parameters' schema.t]
+      ==
+  ==
+::  +build-tool-messages: initial OpenAI message list from system, history, prompt
+::
+++  build-tool-messages
+  |=  [system=@t history=(list chat-turn) prompt=@t]
+  ^-  (list json)
+  =/  capped-prompt=@t  (trim-utf8 prompt 2.000)
+  =/  msg
+    |=  [r=@t c=@t]
+    ^-  json
+    (pairs:enjs:format ~[['role' s+r] ['content' s+c]])
+  ;:  weld
+    ~[(msg 'system' system)]
+    (turn history |=(t=chat-turn (msg role.t content.t)))
+    ~[(msg 'user' capped-prompt)]
+  ==
+::  +build-chat-body-msgs: OpenAI /chat/completions body supporting tools
+::
+++  build-chat-body-msgs
+  |=  [model=@t msgs=(list json) tools=(list tool-spec) stream=?]
+  ^-  json
+  =/  fields=(list [@t json])
+    :~  ['model' s+model]
+        ['messages' a+msgs]
+        ['max_tokens' (numb:enjs:format 1.536)]
+        ['stream' b+stream]
+    ==
+  =?  fields  ?=(^ tools)
+    %+  weld  fields
+    :~  ['tools' a+(turn tools openai-tool-json)]
+        ['tool_choice' s+'auto']
+    ==
+  =?  fields  stream
+    (snoc fields ['stream_options' (pairs:enjs:format ~[['include_usage' b+&]])])
+  (pairs:enjs:format fields)
+::  +parse-tool-calls: extract up to 4 valid OpenAI tool_calls from message JSON
+::
+++  parse-tool-calls
+  |=  msg=json
+  ^-  (list tool-call)
+  =/  raw=(list json)  (ga msg 'tool_calls')
+  %-  scag  :-  4
+  %+  murn  raw
+  |=  item=json
+  ^-  (unit tool-call)
+  =/  id=@t   (gs item 'id')
+  =/  fn=json  (gj item 'function')
+  =/  nm=@t   (gs fn 'name')
+  ?:  =('' nm)  ~
+  =/  arg-j=json  (gj fn 'arguments')
+  =/  raw-a=@t
+    ?:  ?=([%s *] arg-j)  p.arg-j
+    ?:  ?=([%o *] arg-j)  (en:json:html arg-j)
+    '{}'
+  =/  parsed-args=(map @t json)
+    ?:  ?=([%o *] arg-j)  p.arg-j
+    =/  dec=(unit json)  (de:json:html raw-a)
+    ?.  ?=([~ %o *] dec)  ~
+    p.u.dec
+  `[?:(=('' id) (cat 3 'call_' nm) id) nm parsed-args raw-a]
+::  +parse-chat-turn: parse OpenAI chat completion supporting both final text
+::  answers and tool_calls turns.
+::
+++  parse-chat-turn
+  |=  raw=@t
+  ^-  (each chat-reply @t)
+  =/  parsed=(unit json)  (de:json:html raw)
+  ?~  parsed  [%| 'invalid response from inference provider']
+  =/  err-obj=json  (gj u.parsed 'error')
+  =/  err-msg=@t
+    ?:  ?=([%s *] err-obj)  p.err-obj
+    =/  m=@t  (gs err-obj 'message')
+    ?.  =('' m)  m
+    ?:  ?=(^ err-obj)  'provider error'
+    ''
+  ?.  =('' err-msg)  [%| (sanitize-upstream-error err-msg)]
+  =/  choices=(list json)  (ga u.parsed 'choices')
+  ?~  choices  [%| 'provider returned no choices']
+  =/  msg=json  (gj i.choices 'message')
+  =/  mod=@t    (gs u.parsed 'model')
+  =/  usg=(unit chat-usage)  (parse-usage u.parsed)
+  =/  calls=(list tool-call)  (parse-tool-calls msg)
+  ?^  calls
+    [%& [%tools (content-text (gj msg 'content')) calls mod usg]]
+  =/  text=@t  (content-text (gj msg 'content'))
+  ?:  =('' text)  [%| 'provider returned an empty answer']
+  =/  fin=@t  (gs i.choices 'finish_reason')
+  [%& [%answer text mod (is-truncated-finish fin) usg]]
+::  +assistant-tool-call-msg: OpenAI assistant message recording tool_calls
+::
+++  assistant-tool-call-msg
+  |=  [text=@t calls=(list tool-call)]
+  ^-  json
+  =/  tc-json=(list json)
+    %+  turn  calls
+    |=  c=tool-call
+    %-  pairs:enjs:format
+    :~  ['id' s+id.c]
+        ['type' s+'function']
+        :-  'function'
+        %-  pairs:enjs:format
+        :~  ['name' s+name.c]
+            ['arguments' s+raw-args.c]
+        ==
+    ==
+  %-  pairs:enjs:format
+  :~  ['role' s+'assistant']
+      ['content' ?:(=(text '') ~ s+text)]
+      ['tool_calls' a+tc-json]
+  ==
+::  +tool-result-msg: OpenAI tool role message returning scrubbed tool output
+::
+++  tool-result-msg
+  |=  [id=@t name=@t output=@t]
+  ^-  json
+  %-  pairs:enjs:format
+  :~  ['role' s+'tool']
+      ['tool_call_id' s+id]
+      ['name' s+name]
+      ['content' s+(scrub-tool-output output)]
+  ==
+::  +obj-schema: compact helper to construct a JSON Schema object
+::
+++  obj-schema
+  |=  [props=(list [@t @t @t]) req=(list @t)]
+  ^-  json
+  =/  pm=(map @t json)
+    %-  ~(gas by *(map @t json))
+    %+  turn  props
+    |=  [k=@t ty=@t desc=@t]
+    [k (pairs:enjs:format ~[['type' s+ty] ['description' s+desc]])]
+  %-  pairs:enjs:format
+  :~  ['type' s+'object']
+      ['properties' [%o pm]]
+      ['required' a+(turn req |=(r=@t s+r))]
+  ==
+::  +builtin-ai-tools: curated first-class tool schemas for Grubbery AI
+::  (general app MCP discovery/invocation, app management, Inbox, Messaging,
+::  Lattice memory & documents, Armillary, and Calendar).
+::
+++  builtin-ai-tools
+  ^-  (list tool-spec)
+  :~  :-  'mcp_list_tools'
+      :-  'Discover all permitted MCP tools exposed by installed apps and Grubbery services (respects app permissions; excludes wallet secrets and raw kernel tools). Filter by app, name glob, or keyword search.'
+      %+  obj-schema
+        :~  ['app' 'string' 'Optional app namespace filter (e.g. "orrery", "notifications")']
+            ['name' 'string' 'Optional glob filter on tool name (e.g. "*calendar*", "*lattice*")']
+            ['search' 'string' 'Optional keyword search across tool descriptions']
+        ==
+      ~
+      :-  'mcp_call_tool'
+      :-  'Invoke any permitted MCP tool discovered via mcp_list_tools (e.g. "orrery/orrery_state", "lattice_search", "notifications/push_notify"). Respects permissions and requires user confirmation for financial, messaging, install, or destructive actions.'
+      %+  obj-schema
+        :~  ['tool_name' 'string' 'Full tool name from mcp_list_tools']
+            ['tool_args' 'object' 'JSON arguments object for the tool']
+        ==
+      ~['tool_name']
+      :-  'apps_list'
+      :-  'List installed Grubbery apps, desks, tiles, pending permission requests, and available recommended apps.'
+      (obj-schema ~ ~)
+      :-  'apps_permissions'
+      :-  'Inspect pending permission requests and current app permission status (read-only; users approve permissions at /apps/grubbery/permits).'
+      (obj-schema ~ ~)
+      :-  'apps_install'
+      :-  'Install a recommended app by name (e.g. "calendar", "lattice", "orrery", "armillary", "auspex") or a desk from a ship/source. Requires explicit user confirmation before executing.'
+      %+  obj-schema
+        :~  ['name' 'string' 'App/desk name to install']
+            ['code' 'string' 'Optional remote ship or forge code road (omit for recommended stock apps)']
+        ==
+      ~['name']
+      :-  'apps_uninstall'
+      :-  'Uninstall an installed app/desk (permanently removes its data; built-in shell is protected). Requires explicit user confirmation.'
+      (obj-schema ~[['app' 'string' 'Installed app or desk name to uninstall (e.g. "calendar")']] ~['app'])
+      :-  'inbox_read'
+      :-  'Read recent notifications from the Grubbery Inbox (app alerts, permission asks, system notices).'
+      %+  obj-schema
+        :~  ['app' 'string' 'Optional app name filter']
+            ['unread_only' 'boolean' 'Only return unread/unacknowledged notifications']
+            ['query' 'string' 'Optional substring search in title/body']
+            ['limit' 'number' 'Maximum items (default 20, max 100)']
+        ==
+      ~
+      :-  'messages_list_dms'
+      :-  'List direct message (DM) conversations and optionally read recent DM messages.'
+      %+  obj-schema
+        :~  ['peer' 'string' 'Optional peer @p (e.g. "~sampel-palnet") to read messages with']
+            ['include_messages' 'boolean' 'Include recent messages (default true when peer is provided)']
+            ['hours' 'number' 'Lookback window in hours (default 72)']
+            ['limit' 'number' 'Maximum messages (default 30)']
+        ==
+      ~
+      :-  'messages_send_dm'
+      :-  'Compose and send a direct message (DM) to another ship @p. Requires explicit user confirmation.'
+      %+  obj-schema
+        :~  ['to' 'string' 'Recipient ship @p (e.g. "~sampel-palnet")']
+            ['text' 'string' 'Message text to send']
+        ==
+      ~['to' 'text']
+      :-  'messages_list_groups'
+      :-  'List joined groups/channels and optionally read recent messages from a group channel.'
+      %+  obj-schema
+        :~  ['nest' 'string' 'Optional channel nest (e.g. "chat/~host/general") to read messages from']
+            ['include_messages' 'boolean' 'Include recent messages']
+            ['hours' 'number' 'Lookback window in hours (default 72)']
+            ['limit' 'number' 'Maximum messages (default 30)']
+        ==
+      ~
+      :-  'messages_send_group'
+      :-  'Compose and send a message to a group channel (e.g. "chat/~host/general"). Requires explicit user confirmation.'
+      %+  obj-schema
+        :~  ['nest' 'string' 'Channel nest (e.g. "chat/~host/general")']
+            ['text' 'string' 'Message text to post']
+        ==
+      ~['nest' 'text']
+      :-  'lattice_pages_list'
+      :-  'List wiki documents/pages in Lattice.'
+      %+  obj-schema
+        :~  ['prefix' 'string' 'Optional folder prefix (e.g. "notes")']
+            ['query' 'string' 'Optional substring filter on page path']
+            ['limit' 'number' 'Maximum pages (default 50)']
+        ==
+      ~
+      :-  'lattice_page_read'
+      :-  'Read a Lattice wiki document/page by path (returns markdown/text content and revision).'
+      (obj-schema ~[['path' 'string' 'Document path in Lattice (e.g. "notes/roadmap")']] ~['path'])
+      :-  'lattice_page_create'
+      :-  'Create a new Lattice wiki document/page (markdown by default).'
+      %+  obj-schema
+        :~  ['path' 'string' 'New document path (e.g. "notes/project-plan")']
+            ['content' 'string' 'Document body text']
+            ['type' 'string' 'Optional type: "md" (default), "text", "html", "gmi"']
+        ==
+      ~['path' 'content']
+      :-  'lattice_page_edit'
+      :-  'Edit an existing Lattice wiki document/page (replace or append).'
+      %+  obj-schema
+        :~  ['path' 'string' 'Existing document path']
+            ['content' 'string' 'New body text or text to append']
+            ['mode' 'string' '"replace" (default) or "append"']
+            ['expected_rev' 'number' 'Optional revision from lattice_page_read']
+        ==
+      ~['path' 'content']
+      :-  'lattice_recall'
+      :-  'Search and recall relevant entries from Lattice persistent memory.'
+      %+  obj-schema
+        :~  ['task' 'string' 'Topic or question to recall from Lattice memory']
+            ['limit' 'number' 'Maximum results (default 8)']
+        ==
+      ~['task']
+      :-  'lattice_read'
+      :-  'Read one Lattice persistent memory entry by key.'
+      (obj-schema ~[['key' 'string' 'Memory key (e.g. "user/profile")']] ~['key'])
+      :-  'lattice_save'
+      :-  'Create or update a Lattice persistent memory entry.'
+      %+  obj-schema
+        :~  ['key' 'string' 'Memory key']
+            ['body' 'string' 'Markdown body']
+            ['source' 'string' '"user" or "agent"']
+            ['expected_updated' 'string' 'Optional updated timestamp from lattice_read']
+        ==
+      ~['key' 'body']
+      :-  'armillary_status'
+      :-  'Retrieve Armillary account and configuration info (vendor, mode, model, plans, balance). Never exposes API keys.'
+      (obj-schema ~ ~)
+      :-  'armillary_balance'
+      :-  'View current Armillary credit balance, low-balance warning, and available top-up plans.'
+      (obj-schema ~ ~)
+      :-  'armillary_topup'
+      :-  'Initiate an Armillary balance top-up checkout (Stripe or BTCPay). Financial action: ALWAYS requires explicit user confirmation.'
+      %+  obj-schema
+        :~  ['amount_usd' 'number' 'Whole USD dollars (1-500). Omit if using plan_id.']
+            ['plan_id' 'string' 'Armillary plan id. Omit if using amount_usd.']
+            ['rail' 'string' '"stripe" (default) or "btcpay"']
+        ==
+      ~
+      :-  'calendar_list_events'
+      :-  'Retrieve calendars and events from the Calendar app (filterable by calendar, category, query, or ISO date window).'
+      %+  obj-schema
+        :~  ['calendar' 'string' 'Optional calendar id (e.g. "default")']
+            ['cat' 'string' 'Optional category: "timed", "allday", "date", or "todo"']
+            ['query' 'string' 'Optional search in name, note, or location']
+            ['from_iso' 'string' 'Optional start ISO-8601 date/time']
+            ['to_iso' 'string' 'Optional end ISO-8601 date/time']
+            ['limit' 'number' 'Maximum events (default 50)']
+        ==
+      ~
+      :-  'calendar_create_event'
+      :-  'Create a new Calendar event or task.'
+      %+  obj-schema
+        :~  ['name' 'string' 'Event title']
+            ['cat' 'string' '"timed" (default), "allday", "date", or "todo"']
+            ['start_iso' 'string' 'Start ISO-8601 datetime (e.g. "2026-12-22T14:00:00Z")']
+            ['dur_min' 'number' 'Duration in minutes (default 60)']
+            ['end_iso' 'string' 'Optional end ISO-8601 datetime']
+            ['span_days' 'number' 'Span in days for allday events']
+            ['note' 'string' 'Optional notes']
+            ['location' 'string' 'Optional location']
+            ['cal' 'string' 'Target calendar id (default "default")']
+            ['zone' 'string' 'Optional IANA timezone']
+        ==
+      ~['name']
+      :-  'calendar_update_event'
+      :-  'Modify an existing Calendar event by id (unspecified fields are preserved).'
+      %+  obj-schema
+        :~  ['id' 'string' 'Event id from calendar_list_events']
+            ['home' 'string' 'Optional source calendar id']
+            ['name' 'string' 'Updated title']
+            ['start_iso' 'string' 'Updated start ISO-8601 datetime']
+            ['dur_min' 'number' 'Updated duration in minutes']
+            ['end_iso' 'string' 'Updated end ISO-8601 datetime']
+            ['note' 'string' 'Updated notes']
+            ['location' 'string' 'Updated location']
+            ['cal' 'string' 'Target calendar id']
+        ==
+      ~['id']
+      :-  'calendar_delete_event'
+      :-  'Delete a Calendar event by id. Destructive action: requires explicit user confirmation.'
+      %+  obj-schema
+        :~  ['id' 'string' 'Event id to delete']
+            ['home' 'string' 'Optional calendar id']
+        ==
+      ~['id']
+  ==
 --

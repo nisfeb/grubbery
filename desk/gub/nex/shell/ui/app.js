@@ -3370,6 +3370,19 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         return p && typeof p === 'object' && p.id && p.kind !== 'subscription' && Number(p.price) > 0;
       });
     }
+    function formatConfirmCategory(cat) {
+      var c = String(cat || '').toLowerCase();
+      if (c === 'financial') return 'Financial action';
+      if (c === 'messaging') return 'Send message';
+      if (c === 'app') return 'App management';
+      if (c === 'destructive') return 'Destructive action';
+      return 'Confirmation required';
+    }
+    function formatToolLabel(name) {
+      var s = String(name || '').trim();
+      if (!s) return 'tool';
+      return s.replace(/\//g, ' / ');
+    }
     function buildPriorHistory(turns) {
       var out = [];
       var list = Array.isArray(turns) ? turns : [];
@@ -3403,6 +3416,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       parseDollarsToMicro: parseDollarsToMicro,
       webUrl: webUrl,
       extractTopupPlans: extractTopupPlans,
+      formatConfirmCategory: formatConfirmCategory,
+      formatToolLabel: formatToolLabel,
       buildPriorHistory: buildPriorHistory
     };
   })();
@@ -4175,6 +4190,27 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         roleHdr.textContent = aName;
         col.appendChild(roleHdr);
 
+        if (Array.isArray(t.toolEvents) && t.toolEvents.length) {
+          var toolList = document.createElement('div');
+          toolList.className = 'ask-tool-list';
+          t.toolEvents.forEach(function(ev) {
+            var chip = document.createElement('span');
+            var st = String((ev && ev.status) || 'ok');
+            chip.className = 'ask-tool-chip ask-tool-' + st;
+            var label = helperUtil.formatToolLabel(ev && ev.tool);
+            if (st === 'running') chip.textContent = 'Running ' + label + '\u2026';
+            else if (st === 'awaiting_confirmation') chip.textContent = 'Needs confirmation: ' + label;
+            else if (st === 'blocked') chip.textContent = 'Blocked: ' + label;
+            else if (st === 'error') chip.textContent = 'Error: ' + label;
+            else chip.textContent = 'Used ' + label;
+            if (ev && (ev.summary || ev.preview)) {
+              chip.setAttribute('title', String(ev.summary || ev.preview));
+            }
+            toolList.appendChild(chip);
+          });
+          col.appendChild(toolList);
+        }
+
         var ans = document.createElement('div');
         ans.className = 'helper-turn-a';
         if (t.streaming) {
@@ -4194,6 +4230,63 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             (t.errorText ? '<div class="helper-error" style="margin-top:8px"><div>' + esc(t.errorText) + '</div></div>' : '');
         }
         col.appendChild(ans);
+
+        if (Array.isArray(t.confirmations) && t.confirmations.length) {
+          t.confirmations.forEach(function(cf) {
+            var card = document.createElement('div');
+            card.className = 'ask-confirm-card ask-confirm-' + String(cf.category || 'default');
+            card.setAttribute('data-confirm-id', String(cf.id || ''));
+
+            var badge = document.createElement('div');
+            badge.className = 'ask-confirm-badge';
+            badge.textContent = helperUtil.formatConfirmCategory(cf.category) + ' \u00b7 ' + helperUtil.formatToolLabel(cf.tool);
+            card.appendChild(badge);
+
+            var sumEl = document.createElement('div');
+            sumEl.className = 'ask-confirm-summary';
+            sumEl.textContent = String(cf.summary || ('Run ' + cf.tool));
+            card.appendChild(sumEl);
+
+            if (cf.args && typeof cf.args === 'object' && Object.keys(cf.args).length) {
+              var pre = document.createElement('pre');
+              pre.className = 'ask-confirm-args';
+              try { pre.textContent = JSON.stringify(cf.args, null, 2); } catch (e) { pre.textContent = ''; }
+              card.appendChild(pre);
+            }
+
+            if (cf.state === 'pending' || !cf.state) {
+              var actsEl = document.createElement('div');
+              actsEl.className = 'ask-confirm-actions';
+              var okBtn = document.createElement('button');
+              okBtn.type = 'button';
+              okBtn.className = 'hdr-btn primary ask-confirm-approve';
+              okBtn.disabled = !!cf.busy;
+              okBtn.textContent = cf.busy ? 'Working\u2026' : 'Confirm';
+              okBtn.onclick = function() { submitHelperConfirmation(cf, 'approve'); };
+              var cancelBtn = document.createElement('button');
+              cancelBtn.type = 'button';
+              cancelBtn.className = 'hdr-btn ask-confirm-deny';
+              cancelBtn.disabled = !!cf.busy;
+              cancelBtn.textContent = 'Cancel';
+              cancelBtn.onclick = function() { submitHelperConfirmation(cf, 'deny'); };
+              actsEl.appendChild(okBtn);
+              actsEl.appendChild(cancelBtn);
+              card.appendChild(actsEl);
+            } else {
+              var resEl = document.createElement('div');
+              resEl.className = 'ask-confirm-result ask-confirm-state-' + String(cf.state);
+              if (cf.state === 'denied') {
+                resEl.textContent = 'Cancelled. No action was taken.';
+              } else if (cf.state === 'executed') {
+                resEl.textContent = cf.result ? ('Confirmed and completed: ' + cf.result) : 'Confirmed and completed.';
+              } else {
+                resEl.textContent = cf.error || 'Action failed.';
+              }
+              card.appendChild(resEl);
+            }
+            col.appendChild(card);
+          });
+        }
 
         if (!t.streaming && t.content) {
           var foot = document.createElement('div');
@@ -4463,6 +4556,45 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     return '';
   }
 
+  function submitHelperConfirmation(cf, decision) {
+    if (!cf || !cf.id || cf.busy || (cf.state && cf.state !== 'pending')) return;
+    cf.busy = true;
+    renderHelperBody(false);
+    fetch('/apps/grubbery/helper/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: cf.id, decision: decision })
+    })
+      .then(function(r) {
+        return r.json().catch(function() { return {}; }).then(function(data) {
+          cf.busy = false;
+          data = data || {};
+          if (data.helper_status) applyHelperStatus(data.helper_status);
+          if (decision === 'deny' && r.ok) {
+            cf.state = 'denied';
+            announceAskStatus('Action cancelled.');
+          } else if (r.ok && data.ok !== false && !data.is_error) {
+            cf.state = 'executed';
+            cf.result = typeof data.result === 'string' ? data.result : '';
+            announceAskStatus('Action confirmed and completed.');
+            refreshArmillaryBalanceLive();
+          } else {
+            cf.state = 'error';
+            cf.error = data.error || data.result || ('Confirmation failed (' + r.status + ').');
+            announceAskStatus(cf.error);
+          }
+          renderHelperBody(false);
+        });
+      })
+      .catch(function() {
+        cf.busy = false;
+        cf.state = 'error';
+        cf.error = 'Could not reach your ship to process confirmation.';
+        announceAskStatus(cf.error);
+        renderHelperBody(false);
+      });
+  }
+
   function askHelper(question) {
     if (helperBusy) return;
     var prior = helperUtil.buildPriorHistory(helperTurns);
@@ -4472,7 +4604,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       content: '',
       streaming: true,
       model: (helperStatus && helperStatus.model) || '',
-      usage: null
+      usage: null,
+      toolEvents: [],
+      confirmations: []
     };
     helperTurns.push(userTurn);
     helperTurns.push(assistantTurn);
@@ -4540,6 +4674,24 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         if (seq !== helperReqSeq) return;
         data = data || {};
         if (data.status) applyHelperStatus(data.status);
+        if (Array.isArray(data.tool_events)) {
+          assistantTurn.toolEvents = data.tool_events.slice();
+        }
+        if (Array.isArray(data.pending_confirmations)) {
+          assistantTurn.confirmations = data.pending_confirmations.map(function(c) {
+            return {
+              id: c.id,
+              tool: c.tool,
+              category: c.category,
+              summary: c.summary,
+              args: c.args || {},
+              state: 'pending',
+              busy: false,
+              result: '',
+              error: ''
+            };
+          });
+        }
         if (r.ok && data.answer) {
           finishSuccess(data.answer, data.model || '', !!data.truncated, data.usage || null);
         } else {
@@ -4578,6 +4730,54 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           }
           updateHelperBalanceUI();
           paintStreamingTurn(assistantTurn);
+        } else if (ev.event === 'tool_start') {
+          if (d && d.tool) {
+            assistantTurn.toolEvents.push({ id: d.id || '', tool: d.tool, status: 'running' });
+            renderHelperBody(isAskNearBottom());
+          }
+        } else if (ev.event === 'tool_result') {
+          if (d && d.tool) {
+            var matched = null;
+            for (var ti = assistantTurn.toolEvents.length - 1; ti >= 0; ti--) {
+              if (assistantTurn.toolEvents[ti].id && assistantTurn.toolEvents[ti].id === d.id) {
+                matched = assistantTurn.toolEvents[ti];
+                break;
+              }
+            }
+            if (matched) {
+              matched.status = d.status || 'ok';
+              if (d.preview) matched.preview = d.preview;
+              if (d.summary) matched.summary = d.summary;
+              if (d.confirm_id) matched.confirm_id = d.confirm_id;
+            } else {
+              assistantTurn.toolEvents.push({
+                id: d.id || '',
+                tool: d.tool,
+                status: d.status || 'ok',
+                preview: d.preview || '',
+                summary: d.summary || ''
+              });
+            }
+            renderHelperBody(isAskNearBottom());
+          }
+        } else if (ev.event === 'confirm') {
+          if (d && d.id) {
+            var exists = assistantTurn.confirmations.some(function(c) { return c.id === d.id; });
+            if (!exists) {
+              assistantTurn.confirmations.push({
+                id: d.id,
+                tool: d.tool || '',
+                category: d.category || 'default',
+                summary: d.summary || '',
+                args: d.args || {},
+                state: 'pending',
+                busy: false,
+                result: '',
+                error: ''
+              });
+              renderHelperBody(isAskNearBottom());
+            }
+          }
         } else if (ev.event === 'delta') {
           var piece = typeof d.text === 'string'
             ? d.text

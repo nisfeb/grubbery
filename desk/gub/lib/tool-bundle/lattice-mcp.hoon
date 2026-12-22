@@ -196,4 +196,122 @@
       ['updated' s+(scot %da updated.e)]
       (tags-json tags.e)
   ==
+::  ── Wiki Document (/page) helpers ──
+::
+++  page-env-pre
+  "|=  [cmd=(unit @t) dat=(unit *) now=@da deps=(list [path *])]  ^-  result  ("
+::
+++  hex-dig
+  |=  n=@ud
+  ^-  @tD
+  ?:((lth n 10) (add '0' n) (add 'a' (sub n 10)))
+::
+++  de-hex
+  |=  c=@tD
+  ^-  (unit @ud)
+  ?:  &((gte c '0') (lte c '9'))  `(sub c '0')
+  ?:  &((gte c 'a') (lte c 'f'))  `(add 10 (sub c 'a'))
+  ?:  &((gte c 'A') (lte c 'F'))  `(add 10 (sub c 'A'))
+  ~
+::  +esc-page: escape a document body identically to Lattice's +wrap-content
+::
+++  esc-page
+  |=  body=@t
+  ^-  @t
+  =/  src=tape  (trip body)
+  =|  out=tape
+  |-
+  ?~  src  (crip (flop out))
+  =/  c=@tD  i.src
+  ?:  =('\\' c)  $(src t.src, out ['\\' '\\' out])
+  ?:  =('\'' c)  $(src t.src, out ['\'' '\\' out])
+  ?:  |((lth c 32) =(127 c))
+    $(src t.src, out [(hex-dig (mod c 16)) (hex-dig (div c 16)) '\\' out])
+  $(src t.src, out [c out])
+::  +wrap-page: wrap prose into Lattice's content-page Hoon shell
+::
+++  wrap-page
+  |=  [builder=@tas body=@t]
+  ^-  @t
+  (rap 3 ~[(crip page-env-pre) builder ' \'' (esc-page body) '\')'])
+::  +unesc-page: inverse of +esc-page
+::
+++  unesc-page
+  |=  ec=tape
+  ^-  (unit @t)
+  =|  acc=(list @t)
+  |-  ^-  (unit @t)
+  =/  k=(unit @ud)  (find "\\" ec)
+  ?~  k  `(rap 3 (flop [(crip ec) acc]))
+  =/  run=@t  (crip (scag u.k ec))
+  =/  es=tape  (slag +(u.k) ec)
+  ?~  es  ~
+  ?:  =('\\' i.es)  $(ec t.es, acc ['\\' run acc])
+  ?:  =('\'' i.es)  $(ec t.es, acc ['\'' run acc])
+  ?~  t.es  ~
+  =/  h1=(unit @ud)  (de-hex i.es)
+  =/  h2=(unit @ud)  (de-hex i.t.es)
+  ?~  h1  ~
+  ?~  h2  ~
+  $(ec t.t.es, acc [(add (mul 16 u.h1) u.h2) run acc])
+::  +unwrap-page: decode a Lattice content-page source into [builder body]
+::
+++  unwrap-page
+  |=  src=@t
+  ^-  (unit [builder=@tas body=@t])
+  =/  s=tape  (trip src)
+  =/  pre=tape  page-env-pre
+  =/  plen=@ud  (lent pre)
+  ?.  &((gte (lent s) plen) =(pre (scag plen s)))  ~
+  =/  aft=tape  (slag plen s)
+  =/  sp=(unit @ud)  (find " '" aft)
+  ?~  sp  ~
+  =/  builder=tape  (scag u.sp aft)
+  =/  rest=tape  (slag (add u.sp 2) aft)
+  =/  ls=@ud  (lent rest)
+  ?.  (gte ls 2)  ~
+  ?.  =("')" (slag (sub ls 2) rest))  ~
+  =/  mid=tape  (scag (sub ls 2) rest)
+  =/  dec=(unit @t)  (unesc-page mid)
+  ?~  dec  ~
+  `[`@tas`(crip builder) u.dec]
+::  +walk-pages: list every wiki page path under /page (entries with a `code` grub)
+::
+++  walk-pages
+  |=  [at=path b=ball:tarball]
+  ^-  (list [pax=path bytes=@ud])
+  =/  here=(list [pax=path bytes=@ud])
+    ?~  fil.b  ~
+    =/  got  (~(get by contents.u.fil.b) %code)
+    ?~  got  ~
+    ?:  (is-boom:tarball sang.u.got)  ~
+    =/  txt=(unit @t)  (mole |.(;;(@t (sang-noun:tarball sang.u.got))))
+    ?~  txt  ~
+    ?:  =(~ at)  ~
+    ~[[at (met 3 u.txt)]]
+  =/  kids=(list [seg=@ta kid=ball:tarball])  ~(tap by dir.b)
+  |-
+  ?~  kids  here
+  =.  here  (weld here (walk-pages (snoc at seg.i.kids) kid.i.kids))
+  $(kids t.kids)
+::  +read-page-head: read one Lattice wiki page's revision and raw source
+::
+++  read-page-head
+  |=  rel=path
+  =/  m  (fiber:fiber:nexus ,(unit [rev=@ud src=@t]))
+  ^-  form:m
+  ;<  vw=(unit view:nexus)  bind:m
+    (peek-soft:io [%& %& (weld base (weld /page rel)) %code] ~)
+  ?.  ?=([~ %file *] vw)  (pure:m ~)
+  ?:  (is-boom:tarball sang.u.vw)  (pure:m ~)
+  =/  txt=(unit @t)  (mole |.(;;(@t (sang-noun:tarball sang.u.vw))))
+  ?~  txt  (pure:m ~)
+  (pure:m `[ud.cass.u.vw u.txt])
+::  +poke-eval: send a %eval-action to Lattice's writer (main.sig) softly
+::
+++  poke-eval
+  |=  act=*
+  =/  m  (fiber:fiber:nexus ,(unit tang))
+  ^-  form:m
+  (poke-soft:io [%& %& base %'main.sig'] [[/lattice %eval-action] act])
 --

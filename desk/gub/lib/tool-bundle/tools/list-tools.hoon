@@ -82,25 +82,34 @@
     %+  weld  pairs
     ^-  (list [path path @ta])
     (turn (ball-code-files:tools ~ ball.src-view) |=([sub=path n=@ta] [~ sub n]))
-  ::  a tools nexus named by path is listed instead of this one's own
+  ::  a tools nexus named by path is listed instead of this one's own.
+  ::  When path is omitted, also discover installed desk-app tools under
+  ::  /apps/shell/desks/*.desk/desk/code/lib/tools (respecting weirs via peek-soft).
   =/  at=(unit path)
     =/  v  (~(get by args.st) 'path')
     ?.  ?=([~ %s *] v)  ~
     ?:  =('' p.u.v)  ~
     (rush p.u.v stap)
-  ::  the tools nexus named by path, else only this one's own tools
-  =/  nexes=(list path)  ?~(at ~ ~[u.at])
+  ;<  desk-nexes=(list path)  bind:m
+    =/  md  (fiber:fiber:nexus ,(list path))
+    ?^  at  (pure:md ~[u.at])
+    ;<  dv=(unit view:nexus)  bind:md  (peek-soft:io [%& %| /apps/shell/desks] ~)
+    ?.  ?=([~ %ball *] dv)  (pure:md ~)
+    %-  pure:md
+    %+  turn  (sort ~(tap in ~(key by dir.ball.u.dv)) aor)
+    |=(d=@ta `/apps/shell/desks/[d]/desk`)
+  =/  nexes=(list path)  desk-nexes
   ;<  pairs=(list [path path @ta])  bind:m
     =/  m  (fiber:fiber:nexus ,(list [path path @ta]))
     =/  acc=(list [path path @ta])  ?^(at ~ pairs)
     |-  ^-  form:m
     ?~  nexes  (pure:m acc)
     =/  app-path=path  (welp i.nexes /code/lib/tools)
-    ;<  app-src=view:nexus  bind:m  (peek:io [%& %| app-path] ~)
+    ;<  app-src=(unit view:nexus)  bind:m  (peek-soft:io [%& %| app-path] ~)
     =/  more=(list [path path @ta])
-      ?.  ?=([%ball *] app-src)  ~
+      ?.  ?=([~ %ball *] app-src)  ~
       ^-  (list [path path @ta])
-      (turn (ball-code-files:tools ~ ball.app-src) |=([sub=path n=@ta] [app-path sub n]))
+      (turn (ball-code-files:tools ~ ball.u.app-src) |=([sub=path n=@ta] [app-path sub n]))
     $(nexes t.nexes, acc (weld acc more))
   =/  app-kids=(list @ta)  ~
   |-
