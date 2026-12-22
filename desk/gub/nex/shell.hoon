@@ -6475,8 +6475,9 @@
   =/  max-rounds=@ud     12
   =/  max-calls=@ud      24
   =/  max-msg-bytes=@ud  120.000
+  =/  sot=json  sandbox-openai-tools:sfs
   =/  sandbox-list=(list json)
-    ?:(?=([%a *] sandbox-openai-tools:sfs) p.sandbox-openai-tools:sfs ~)
+    ?:(?=([%a *] sot) p.sot ~)
   =/  all-tools=json
     [%a (weld (turn builtin-ai-tools:helper openai-tool-json:helper) sandbox-list)]
   =/  msgs=(list json)  (build-initial-messages:helper sys hist prompt)
@@ -6489,7 +6490,7 @@
   =|  updated-set=(set @ta)
   =|  rev-events=(list json)
   =|  rev-confirms=(list json)
-  |-
+  |-  ^-  form:m
   ;<  now=@da  bind:m  get-time:io
   ?:  &(!final-only (gth now deadline))
     (pure:m [%ok 'Stopped because the turn reached the four-minute time limit. Ask a follow-up to continue.' used-model & total-usage (flop rev-events) (flop rev-confirms) (sort ~(tap in updated-set) aor)])
@@ -6516,20 +6517,21 @@
   ::  No tool calls (or final summary pass) -> done
   ?:  |(?=(~ calls.rep) final-only)
     (pure:m [%ok content.rep nm truncated.rep nu (flop rev-events) (flop rev-confirms) (sort ~(tap in updated-set) aor)])
+  =/  call-list=(list tool-call:helper)  calls.rep
   ::  Never execute partial/malformed JSON arguments
   =/  has-bad-args=?
-    |(truncated.rep (lien calls.rep |=(c=tool-call:helper !args-valid.c)))
-  =/  msgs1=(list json)  (snoc msgs (build-assistant-tool-msg:helper content.rep calls.rep))
+    |(truncated.rep (lien call-list |=(c=tool-call:helper !args-valid.c)))
+  =/  msgs1=(list json)  (snoc msgs (build-assistant-tool-msg:helper content.rep call-list))
   ?:  has-bad-args
     =/  err-msgs=(list json)
-      %+  turn  calls.rep
+      %+  turn  call-list
       |=  c=tool-call:helper
       %^  build-tool-result-msg:helper  id.c  name.c
       'Error: tool arguments were truncated or invalid JSON. Write smaller modular files or use sandbox_edit.'
     =/  merged=(list json)  (weld msgs1 err-msgs)
     =/  hit-lim=?  |((gte +(round) max-rounds) (gth (estimate-msgs-bytes:helper merged) max-msg-bytes))
     $(round +(round), msgs merged, used-model nm, total-usage nu, final-only hit-lim)
-  =/  todo=(list tool-call:helper)  calls.rep
+  =/  todo=(list tool-call:helper)  call-list
   =/  cur-msgs=(list json)  msgs1
   =/  cur-calls=@ud         calls-used
   =/  cur-seq=@ud           step-seq
@@ -6551,9 +6553,9 @@
       (effective-tool-target:helper name.c args.c)
     =/  shown-tool=@t  ?:(=('' target.eff-t) name.c target.eff-t)
     ::  Option A sandboxed filesystem tools (direct or via mcp_call_tool)
-    ?:  |((is-allowed-tool:sfs name.c) (is-allowed-tool:sfs target.eff-t))
-      =/  s-name=@t  ?:((is-allowed-tool:sfs name.c) name.c target.eff-t)
-      =/  s-args=(map @t json)  ?:((is-allowed-tool:sfs name.c) args.c target-args.eff-t)
+    ?:  |((is-sandbox-tool:sfs name.c) (is-sandbox-tool:sfs target.eff-t))
+      =/  s-name=@t  ?:((is-sandbox-tool:sfs name.c) name.c target.eff-t)
+      =/  s-args=(map @t json)  ?:((is-sandbox-tool:sfs name.c) args.c target-args.eff-t)
       =/  run-id=@ta
         (crip "{(trip eyre-id)}-r{(a-co:co round)}-s{(a-co:co cur-seq)}")
       ;<  ~  bind:mt
@@ -6735,7 +6737,7 @@
         ['requires_confirmation' b+!=(%none cat)]
         ['confirm_category' s+`@t`cat]
     ==
-  %+  send-helper-json  eyre-id  200
+  %^  send-helper-json  eyre-id  200
   %-  pairs:enjs:format
   :~  ['builtin_tools' a+builtins]
       ['mcp_tools' a+discovered]
@@ -6982,7 +6984,8 @@
   |=  slug=@ta
   =/  m  (fiber:fiber:nexus ,(list @t))
   ^-  form:m
-  ?.  ?=(%& -:(validate-slug:sfs slug))  (pure:m ~)
+  =/  vs=(each @ta @t)  (validate-slug:sfs slug)
+  ?.  ?=(%& -.vs)  (pure:m ~)
   ;<  got=(unit view:nexus)  bind:m
     (peek-soft:io [%& %| (snoc sandbox-root:sfs slug)] ~)
   ?.  ?=([~ %ball *] got)  (pure:m ~)
@@ -6993,7 +6996,8 @@
     ^-  (unit @t)
     ?:  (is-boom:tarball s)  ~
     ?.  (valid-rel-dir path.r)  ~
-    ?.  ?=(%& -:(validate-filename:sfs name.r |))  ~
+    =/  vf=(each @ta @t)  (validate-filename:sfs name.r |)
+    ?.  ?=(%& -.vf)  ~
     `(rel-path-cord path.r name.r)
   (pure:m (sort names aor))
 ::  +serve-ai-apps-list: GET /apps/grubbery/ai-apps/api/list
@@ -7011,14 +7015,16 @@
     %+  murn  slugs
     |=  slug=@ta
     ^-  (unit json)
-    ?.  ?=(%& -:(validate-slug:sfs slug))  ~
+    =/  vs=(each @ta @t)  (validate-slug:sfs slug)
+    ?.  ?=(%& -.vs)  ~
     =/  sub=(unit ball:tarball)  (~(get by dir.ball.u.got) slug)
     ?~  sub  ~
     =/  [title=@t desc=@t entry=@t]  (ai-app-manifest-info slug u.sub)
     =/  files=(list [rail:tarball sang:tarball])
       %+  skim  ~(tap ba:tarball u.sub)
       |=  [r=rail:tarball s=sang:tarball]
-      &(!(is-boom:tarball s) (valid-rel-dir path.r) ?=(%& -:(validate-filename:sfs name.r |)))
+      =/  vf=(each @ta @t)  (validate-filename:sfs name.r |)
+      &(!(is-boom:tarball s) (valid-rel-dir path.r) ?=(%& -.vf))
     :-  ~
     %-  pairs:enjs:format
     :~  ['slug' s+slug]
@@ -7040,7 +7046,7 @@
   |=  [eyre-id=@ta req=inbound-request:eyre]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
-  =/  qargs=quay:eyre  qargs:(parse-url:http-utils url.request.req)
+  =/  [* qargs=quay:eyre]  (parse-url:http-utils url.request.req)
   =/  raw-slug=(unit @t)  (quay-get:mcp qargs 'slug')
   ?~  raw-slug
     (send-helper-json eyre-id 400 (pairs:enjs:format ~[['error' s+'slug query parameter required']]))
@@ -7077,7 +7083,8 @@
   =/  [r=rail:tarball s=sang:tarball]  i.raw-files
   ?:  (is-boom:tarball s)  $(raw-files t.raw-files)
   ?.  (valid-rel-dir path.r)  $(raw-files t.raw-files)
-  ?.  ?=(%& -:(validate-filename:sfs name.r |))  $(raw-files t.raw-files)
+  =/  vf=(each @ta @t)  (validate-filename:sfs name.r |)
+  ?.  ?=(%& -.vf)  $(raw-files t.raw-files)
   =/  rel=@t  (rel-path-cord path.r name.r)
   ?:  (has-sensitive-token:sfs rel)  $(raw-files t.raw-files)
   ?:  (gte count max-bundle-files:sfs)

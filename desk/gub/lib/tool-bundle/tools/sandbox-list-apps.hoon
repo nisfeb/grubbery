@@ -24,7 +24,8 @@
     %+  murn  slugs
     |=  slug=@ta
     ^-  (unit json)
-    ?.  ?=(%& -:(validate-slug:sfs slug))  ~
+    =/  vs=(each @ta @t)  (validate-slug:sfs slug)
+    ?.  ?=(%& -.vs)  ~
     =/  sub=(unit ball:tarball)  (~(get by dir.ball.u.got) slug)
     ?~  sub  ~
     =/  files=(list [rail:tarball sang:tarball])  ~(tap ba:tarball u.sub)
@@ -57,7 +58,8 @@
       |=  [r=rail:tarball s=sang:tarball]
       ?&  !(is-boom:tarball s)
           (levy path.r |=(seg=@ta &((valid-segment:sfs (trip seg)) !(has-sensitive-token:sfs seg))))
-          ?=(%& -:(validate-filename:sfs name.r |))
+          =/  vf=(each @ta @t)  (validate-filename:sfs name.r |)
+          ?=(%& -.vf)
       ==
     =/  title=@t
       =/  t=@t  (clean-meta:sfs (get-mf 'title') 80)
