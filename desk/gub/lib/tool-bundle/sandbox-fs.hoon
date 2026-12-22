@@ -21,6 +21,7 @@
 ++  max-slug-len      48
 ++  max-bundle-bytes  1.048.576
 ++  max-bundle-files  64
+++  max-apps          32
 ::  Allowlisted sandboxed filesystem MCP tool names
 ::
 ++  sandbox-tool-names
@@ -205,6 +206,8 @@
     [%| 'Access denied: app slug may only contain lowercase letters, digits, and hyphens.']
   ?:  ?=(^ (find "--" full))
     [%| 'Access denied: app slug cannot contain consecutive hyphens.']
+  ?:  |(=('api' raw) =('raw' raw))
+    [%| 'Access denied: app slug is reserved.']
   [%& `@ta`raw]
 ::  +parse-sandbox-segments: core Option A boundary validator.
 ::  Enforces:
@@ -251,13 +254,16 @@
     [%| 'Access denied: operation cannot target the /apps/ai-apps root itself.']
   ?:  (gth (lent sub) max-depth)
     [%| 'Access denied: path exceeds maximum sandbox directory depth.']
-  ::  first segment under /apps/ai-apps (if present) must be a clean app slug
-  ::  or valid directory segment; all segments must pass +valid-segment
-  ?.  (levy sub valid-segment)
-    [%| 'Access denied: path contains an invalid segment name (use lowercase letters, digits, ., _, -).']
-  =/  pax=path
-    (weld sandbox-root (turn sub |=(s=tape `@ta`(crip s))))
-  [%& pax]
+  ::  first segment under /apps/ai-apps MUST always be a valid app slug
+  ::  (closes nested create_folder / move bypasses in one central place)
+  ?:  ?=(^ sub)
+    =/  slug-ok=(each @ta @t)  (validate-slug (crip i.sub))
+    ?:  ?=(%| -.slug-ok)  slug-ok
+    =/  sub-list=(list tape)  sub
+    ?.  (levy sub-list valid-segment)
+      [%| 'Access denied: path contains an invalid segment name (use lowercase letters, digits, ., _, -).']
+    [%& (weld sandbox-root (turn sub-list |=(s=tape `@ta`(crip s))))]
+  [%& sandbox-root]
 ::  +validate-dir-path: validate a directory path inside /apps/ai-apps
 ::  (root /apps/ai-apps itself IS allowed for browse/create-folder parent).
 ::
@@ -482,15 +488,13 @@
     ?:  ?=(%| -.r2)  r2
     ?~  p.r2
       [%| 'Access denied: invalid destination path.']
-    ::  if moving a file (has extension), verify destination filename is safe
+  ::  enforce destination exec-extension and filename safety for file moves
+  ?:  (gth (lent p.r2) 3)
     =/  dst-name=@ta  (rear p.r2)
-    ?:  &((gth (lent p.r2) 3) (is-disallowed-exec-ext dst-name))
+    ?:  (is-disallowed-exec-ext dst-name)
       [%| 'Access denied: executable or Hoon/sig files are not permitted inside /apps/ai-apps.']
-    ?:  ?=([%apps %'ai-apps' @ ~] p.r2)
-      =/  slug-ok=(each @ta @t)  (validate-slug i.t.t.p.r2)
-      ?:  ?=(%| -.slug-ok)  slug-ok
-      [%& `p.slug-ok]
     [%& (app-slug-of-path p.r2)]
+  [%& (app-slug-of-path p.r2)]
   ?:  =('sandbox_copy' tool)
     =/  sp=(unit @t)  (arg-str args 'src_path')
     =/  sn=(unit @t)  (arg-str args 'src_name')
@@ -506,52 +510,101 @@
     ?:  ?=(%| -.r2)  r2
     [%& (app-slug-of-path pax.p.r2)]
   [%| 'Access denied: unsupported sandbox tool.']
-::  +scrub-token-prefix: redact occurrences of a secret prefix plus its
-::  trailing token characters ([A-Za-z0-9._+-]).
+::  +validate-manifest-entry: validate an optional manifest.json entry
+::  filename (must be a safe local HTML file without traversal).
+::
+++  validate-manifest-entry
+  |=  raw=@t
+  ^-  (unit @ta)
+  ?:  =('' raw)  ~
+  =/  ok=(each @ta @t)  (validate-filename raw &)
+  ?:  ?=(%| -.ok)  ~
+  =/  ext=@t  (file-ext p.ok)
+  ?.  |(=('html' ext) =('htm' ext))  ~
+  `p.ok
+::  +clean-meta: strip control chars and cap UTF-8 length on untrusted
+::  manifest metadata (title/description).
+::
+++  clean-meta
+  |=  [raw=@t max=@ud]
+  ^-  @t
+  =/  pre=tape
+    %+  murn  (trip raw)
+    |=  c=@tD
+    ^-  (unit @tD)
+    ?:  |(=(10 c) =(13 c) =(9 c))  ``@tD`32
+    ?:  |((lth c 32) =(127 c))  ~
+    `c
+  =/  maybe=(unit (list @c))  (mole |.((tuba pre)))
+  ?~  maybe  (end [3 max] (crip pre))
+  ?:  (lte (lent u.maybe) max)  (crip pre)
+  (crip (tufa (scag max u.maybe)))
+::  +scrub-token-prefix: redact occurrences of a secret prefix ONLY when
+::  preceded by a non-identifier boundary and followed by at least
+::  `min-tail` token characters, so ordinary words like "task-item",
+::  "desk-bar", or "mask-box" are never corrupted.
 ::
 ++  scrub-token-prefix
-  |=  [src=tape pre=tape]
+  |=  [src=tape pre=tape min-tail=@ud]
   ^-  tape
   ?~  pre  src
   =/  plen=@ud  (lent pre)
+  =/  is-word
+    |=  c=@tD
+    ^-  ?
+    ?|  &((gte c 'a') (lte c 'z'))
+        &((gte c 'A') (lte c 'Z'))
+        &((gte c '0') (lte c '9'))
+        =('_' c)  =('-' c)
+    ==
   =/  is-tok
     |=  c=@tD
     ^-  ?
     ?|  &((gte c 'a') (lte c 'z'))
         &((gte c 'A') (lte c 'Z'))
         &((gte c '0') (lte c '9'))
-        =('-' c)  =('_' c)  =('.' c)  =('+' c)  =('/' c)  =('=' c)
+        =('-' c)  =('_' c)  =('.' c)
     ==
+  =|  rev-out=tape
+  =/  cur=tape  src
   |-  ^-  tape
-  =/  idx=(unit @ud)  (find pre src)
-  ?~  idx  src
-  =/  after=tape  (slag (add u.idx plen) src)
-  =/  rest=tape
-    |-  ^-  tape
-    ?~  after  ~
-    ?:  (is-tok i.after)  $(after t.after)
-    after
-  ;:  weld
-    (scag u.idx src)
-    "[REDACTED]"
-    $(src rest)
-  ==
-::  +scrub-secrets: defense-in-depth scrubbing of accidental extended key,
-::  API key, or bearer token patterns from tool output before returning it
-::  to the LLM or browser.
+  =/  idx=(unit @ud)  (find pre cur)
+  ?~  idx  (weld (flop rev-out) cur)
+  =/  before=tape  (scag u.idx cur)
+  =/  prev-ok=?
+    ?~  before
+      ?~  rev-out  &
+      !(is-word i.rev-out)
+    !(is-word (rear `tape`before))
+  =/  after=tape  (slag (add u.idx plen) cur)
+  =/  tok-len=@ud
+    =/  a=tape  after
+    =|  n=@ud
+    |-  ^-  @ud
+    ?~  a  n
+    ?.  (is-tok i.a)  n
+    $(a t.a, n +(n))
+  ?.  &(prev-ok (gte tok-len min-tail))
+    =/  adv=@ud  (add u.idx plen)
+    $(cur (slag adv cur), rev-out (weld (flop (scag adv cur)) rev-out))
+  =/  rest=tape  (slag tok-len after)
+  $(cur rest, rev-out (weld (flop "[REDACTED]") (weld (flop before) rev-out)))
+::  +scrub-secrets: defense-in-depth scrubbing of extended private keys,
+::  API keys, and bearer tokens without corrupting ordinary words such as
+::  "task-item" or "desk-bar".
 ::
 ++  scrub-secrets
   |=  raw=@t
   ^-  @t
   =/  t=tape  (trip raw)
-  =.  t  (scrub-token-prefix t "xprv")
-  =.  t  (scrub-token-prefix t "zprv")
-  =.  t  (scrub-token-prefix t "tprv")
-  =.  t  (scrub-token-prefix t "yprv")
-  =.  t  (scrub-token-prefix t "sk-or-")
-  =.  t  (scrub-token-prefix t "sk-ant-")
-  =.  t  (scrub-token-prefix t "sk-")
-  =.  t  (scrub-token-prefix t "Bearer ")
+  =.  t  (scrub-token-prefix t "xprv" 40)
+  =.  t  (scrub-token-prefix t "zprv" 40)
+  =.  t  (scrub-token-prefix t "tprv" 40)
+  =.  t  (scrub-token-prefix t "yprv" 40)
+  =.  t  (scrub-token-prefix t "sk-or-" 12)
+  =.  t  (scrub-token-prefix t "sk-ant-" 12)
+  =.  t  (scrub-token-prefix t "sk-proj-" 12)
+  =.  t  (scrub-token-prefix t "Bearer " 12)
   (crip t)
 ::  +fn-tool: helper to build one OpenAI function tool definition JSON
 ::
@@ -596,8 +649,8 @@
       %:  fn-tool
         'sandbox_browse'
         'List subdirectories and files inside a directory within /apps/ai-apps (strictly sandboxed; paths outside /apps/ai-apps are denied).'
-        ~[['path' 'string' 'Directory path inside /apps/ai-apps (default: "/apps/ai-apps").']]
-        ~['path']
+        ~[['path' 'string' 'Directory path inside /apps/ai-apps (optional; default: "/apps/ai-apps").']]
+        ~
       ==
       %:  fn-tool
         'sandbox_read'

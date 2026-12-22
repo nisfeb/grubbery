@@ -591,7 +591,10 @@
       (send-simple:http-res:io eyre-id [[404 ~] `(as-octs:mimes:html 'Not found')])
     =/  =mime  !<(mime (need-vase:tarball sang.fv))
     (send-simple:http-res:io eyre-id (mime-response:http-utils mime))
-  ::  Parse JSON body
+  ::  Parse JSON body (reject unknown POST suffixes so /sandbox/foo never
+  ::  falls through to the unrestricted endpoint)
+  ?.  |(?=(~ suffix) ?=([%all ~] suffix) ?=([%sandbox ~] suffix))
+    (send-simple:http-res:io eyre-id [[404 ~] `(as-octs:mimes:html 'Not found')])
   =/  bod=(unit octs)  body.request.req
   ?~  bod
     (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'Missing body')])
@@ -601,6 +604,24 @@
   ::  tools/call: create tool grub, watch for result, respond
   =/  sandbox=?  ?=([%sandbox ~] suffix)
   =/  method=(unit json)  (~(get jo:json-utils u.parsed) /method)
+  ::  On /grubbery/tools/sandbox, strictly allow only the documented MCP
+  ::  methods so batch arrays or extra methods cannot bypass the allowlist.
+  ?:  ?&  sandbox
+          ?!  ?|  ?=([~ %s %'initialize'] method)
+                  ?=([~ %s %'notifications/initialized'] method)
+                  ?=([~ %s %'ping'] method)
+                  ?=([~ %s %'tools/list'] method)
+                  ?=([~ %s %'tools/call'] method)
+              ==
+      ==
+    =/  id=(unit json)  (~(get jo:json-utils u.parsed) /id)
+    %+  send-json  eyre-id
+    (rpc-error:mcp-rpc rpc-method-not-found:mcp-rpc 'Method not permitted on sandbox MCP endpoint' id)
+  ?:  &(?=(~ u.parsed) sandbox)
+    (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'Invalid request')])
+  ?:  &(sandbox ?=([~ %s %'ping'] method))
+    =/  id=(unit json)  (~(get jo:json-utils u.parsed) /id)
+    (send-json eyre-id (rpc-result:mcp-rpc [%o ~] id))
   ?:  ?=([~ %s %'tools/call'] method)
     =/  id=(unit json)  (~(get jo:json-utils u.parsed) /id)
     =/  params=(unit json)  (~(get jo:json-utils u.parsed) /params)
@@ -626,8 +647,16 @@
       ;<  sres=(each [text=@t slug=(unit @ta)] @t)  bind:m
         (run-sandbox-tool rail eyre-id p.u.tool-name arg-map)
       ?:  ?=(%| -.sres)
+        ::  MCP execution failures return isError:true tool result so models
+        ::  can read the message and recover, while validation failures stay -32602.
         %+  send-json  eyre-id
-        (rpc-error:mcp-rpc rpc-internal-error:mcp-rpc p.sres id)
+        %-  rpc-result:mcp-rpc
+        :_  id
+        %-  pairs:enjs:format
+        :~  ['isError' b+&]
+            :-  'content'
+            [%a ~[(pairs:enjs:format ~[['type' s+'text'] ['text' s+p.sres]])]]
+        ==
       (send-json eyre-id (mcp-text-result:mcp-rpc text.p.sres id))
     =/  split  (split-name p.u.tool-name)
     ::  a name with a nexus in it is looked up afresh: nexus names are

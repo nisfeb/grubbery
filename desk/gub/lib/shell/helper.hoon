@@ -30,6 +30,7 @@
       name=@t
       args-raw=@t
       args=(map @t json)
+      args-valid=?
   ==
 ::
 +$  tool-turn-reply
@@ -405,6 +406,17 @@
       (flop rev)
     $(t t.t, rev [i.t rev])
   =(auth first)
+::  +check-sec-fetch-site: if Sec-Fetch-Site is present, require
+::  'same-origin' or 'none' (blocks cross-site and opaque-origin CSRF
+::  even when browsers send cookies without SameSite).
+::
+++  check-sec-fetch-site
+  |=  heads=(list [@t @t])
+  ^-  ?
+  =/  sfs=(unit @t)  (get-header-ci 'sec-fetch-site' heads)
+  ?~  sfs  &
+  =/  low=tape  (ascii-lower (trip u.sfs))
+  |(=("same-origin" low) =("none" low))
 ::  +sanitize-upstream-error: cap upstream error strings and strip control
 ::  characters before forwarding to the browser.
 ::
@@ -665,7 +677,7 @@
 ++  build-chat-body-mode
   |=  [model=@t system=@t history=(list chat-turn) prompt=@t stream=?]
   ^-  json
-  =/  capped-prompt=@t  (trim-utf8 prompt 2.000)
+  =/  capped-prompt=@t  (trim-utf8 prompt 4.000)
   =/  msg
     |=  [r=@t c=@t]
     ^-  json
@@ -962,7 +974,8 @@
       ['content' ?:(=(content '') ~ s+content)]
       ['tool_calls' a+tc-json]
   ==
-::  +build-tool-result-msg: OpenAI tool-role result message (capped at 16 KB)
+::  +build-tool-result-msg: OpenAI tool-role result message (capped at 16 KB,
+::  omits non-standard `name` field for strict provider compatibility).
 ::
 ++  build-tool-result-msg
   |=  [call-id=@t tool-name=@t output=@t]
@@ -970,11 +983,10 @@
   %-  pairs:enjs:format
   :~  ['role' s+'tool']
       ['tool_call_id' s+call-id]
-      ['name' s+tool-name]
       ['content' s+(trim-utf8 output 16.000)]
   ==
 ::  +build-messages-body: OpenAI /chat/completions body from message list
-::  with optional tool definitions (uses 4096 max_tokens for app code gen).
+::  with optional tool definitions (defaults to 8192 max_tokens for app gen).
 ::
 ++  build-messages-body
   |=  [model=@t msgs=(list json) tools=(unit json) max-tok=@ud]
@@ -982,7 +994,7 @@
   =/  fields=(list [@t json])
     :~  ['model' s+model]
         ['messages' a+msgs]
-        ['max_tokens' (numb:enjs:format ?:(=(0 max-tok) 4.096 max-tok))]
+        ['max_tokens' (numb:enjs:format ?:(=(0 max-tok) 8.192 max-tok))]
         ['stream' b+|]
     ==
   =?  fields  ?=(^ tools)
@@ -991,30 +1003,112 @@
       ~[['tools' u.tools] ['tool_choice' s+'auto']]
     ==
   (pairs:enjs:format fields)
+::  +safe-tool-call-args: keep only compact path/name metadata for browser
+::  SSE tool_call events (never streams bulky file bodies or raw edits).
+::
+++  safe-tool-call-args
+  |=  args=(map @t json)
+  ^-  json
+  =/  keys=(list @t)
+    ~['path' 'name' 'from' 'to' 'src_path' 'src_name' 'dst_path' 'dst_name']
+  :-  %o
+  %-  ~(gas by *(map @t json))
+  %+  murn  keys
+  |=  k=@t
+  ^-  (unit [@t json])
+  =/  v=(unit json)  (~(get by args) k)
+  ?~  v  ~
+  ?.  ?=([%s *] u.v)  ~
+  `[k s+(trim-utf8 p.u.v 160)]
+::  +is-tool-reject-error: true only when upstream rejected tool schemas
+::  (501 or 400/422 mentioning tool/function), avoiding double-billing on
+::  unrelated 400 errors (bad model, context overflow).
+::
+++  is-tool-reject-error
+  |=  [status=@ud body=@t]
+  ^-  ?
+  ?:  =(501 status)  &
+  ?.  |(=(400 status) =(422 status))  |
+  =/  low=tape  (ascii-lower (trip body))
+  |(?=(^ (find "tool" low)) ?=(^ (find "function" low)))
+::  +wants-sandbox-tools: decide whether to enable sandboxed app-builder
+::  MCP tools for a turn, keeping plain ship-help Q&A on live upstream SSE.
+::
+++  wants-sandbox-tools
+  |=  [active-app=@t enable-tools=? prompt=@t]
+  ^-  ?
+  ?:  |(enable-tools !=('' active-app))  &
+  =/  low=tape  (ascii-lower (trip prompt))
+  =/  cues=(list tape)
+    :~  "sandbox_"
+        "/apps/ai-apps"
+        "ai-apps"
+        "ai app"
+        "build "
+        "create "
+        "make a "
+        "make an "
+        "make me "
+        "generate "
+        "edit "
+        "modify "
+        "update "
+        "fix "
+        "delete "
+        "rename "
+        "pomodoro"
+        "kanban"
+        "calculator"
+        "tracker"
+        "timer"
+        "dashboard"
+        "widget"
+        "artifact"
+        "web app"
+        "mini app"
+        "html"
+    ==
+  %+  lien  cues
+  |=(cue=tape ?=(^ (find cue low)))
+::  +estimate-msgs-bytes: total serialized byte size of message list
+::
+++  estimate-msgs-bytes
+  |=  msgs=(list json)
+  ^-  @ud
+  (met 3 (en:json:html [%a msgs]))
 ::  +parse-tool-calls: extract OpenAI message.tool_calls into (list tool-call)
+::  with unique fallback IDs and explicit JSON argument validity flag.
 ::
 ++  parse-tool-calls
   |=  msg=json
   ^-  (list tool-call)
   =/  raw=(list json)  (ga msg 'tool_calls')
-  %+  murn  raw
-  |=  item=json
-  ^-  (unit tool-call)
+  =|  idx=@ud
+  =|  out=(list tool-call)
+  |-  ^-  (list tool-call)
+  ?~  raw  (flop out)
+  =/  item=json  i.raw
   =/  cid=@t  (gs item 'id')
   =/  fn=json  (gj item 'function')
   =/  nm=@t   (gs fn 'name')
-  ?:  =('' nm)  ~
+  ?:  =('' nm)  $(raw t.raw, idx +(idx))
   =/  raw-val=json  (gj fn 'arguments')
   =/  args-raw=@t
     ?:  ?=([%s *] raw-val)  p.raw-val
     ?:  ?=([%o *] raw-val)  (en:json:html raw-val)
-    '{}'
-  =/  parsed-args=(map @t json)
-    ?:  ?=([%o *] raw-val)  p.raw-val
+    ''
+  =/  parsed=[m=(map @t json) ok=?]
+    ?:  ?=([%o *] raw-val)  [p.raw-val &]
+    ?:  =('' args-raw)      [~ &]
     =/  dec=(unit json)  (de:json:html args-raw)
-    ?:  ?=([~ %o *] dec)  p.u.dec
-    ~
-  `[?:(=('' cid) nm cid) nm args-raw parsed-args]
+    ?:  ?=([~ %o *] dec)  [p.u.dec &]
+    [~ |]
+  =/  final-id=@t
+    ?:  !=('' cid)  cid
+    (crip "call-{(a-co:co idx)}")
+  =/  tc=tool-call
+    [final-id nm ?:(=(args-raw '') '{}' args-raw) m.parsed ok.parsed]
+  $(raw t.raw, idx +(idx), out [tc out])
 ::  +parse-chat-turn: parse an OpenAI /chat/completions response that may
 ::  contain final assistant text, tool_calls, or both.
 ::

@@ -45,6 +45,8 @@
   ?:  (is-boom:tarball sang.u.got)
     (pure:m [%error 'Cannot edit a broken/boom file'])
   ;<  cur-mime=mime  bind:m  (sage-to-mime:io (need-sage:tarball sang.u.got))
+  ?:  (gth p.q.cur-mime max-file-bytes:sfs)
+    (pure:m [%error 'Existing file exceeds maximum sandbox editable size (256 KB).'])
   =/  res=(each tape @tas)
     (tape-replace:tools (trip q.q.cur-mime) (trip u.old-raw) (trip u.new-raw) replace-all)
   ?.  ?=(%& -.res)

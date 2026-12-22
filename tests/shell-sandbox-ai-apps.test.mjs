@@ -47,10 +47,13 @@ function makeStudioEnv(opts = {}) {
       this.value = '';
       this.disabled = false;
       this.checked = false;
-      this.srcdoc = '';
+      this._srcdoc = '';
+      this.srcdocSets = 0;
       this.contentWindow = {};
       this.parentNode = null;
     }
+    set srcdoc(v) { this._srcdoc = String(v == null ? '' : v); this.srcdocSets++; }
+    get srcdoc() { return this._srcdoc; }
     set className(v) { this.classList.set = new Set(String(v || '').split(/\s+/).filter(Boolean)); }
     get className() { return [...this.classList.set].join(' '); }
     set textContent(v) { this._text = String(v == null ? '' : v); this._html = ''; this.children = []; }
@@ -72,6 +75,7 @@ function makeStudioEnv(opts = {}) {
     getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
     removeAttribute(k) { delete this.attrs[k]; }
     addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+    dispatch(ev, payload) { for (const fn of this.listeners[ev] || []) fn(payload || {}); }
     focus() { doc.activeElement = this; }
     blur() { if (doc.activeElement === this) doc.activeElement = null; }
     querySelectorAll(sel) {
@@ -248,9 +252,12 @@ test('Option A security boundary: validateSandboxPath and isValidAppSlug reject 
   assert.equal(aiApps.isValidAppSlug('wallet'), false);
   assert.equal(aiApps.isValidAppSlug('gevulot'), false);
   assert.equal(aiApps.isValidAppSlug('BadUpper'), false);
+  assert.equal(aiApps.isValidAppSlug('api'), false);
+  assert.equal(aiApps.isValidAppSlug('raw'), false);
+  assert.equal(aiApps.parseAiAppRoute('/apps/grubbery/ai-apps/api').isAiApps, false);
 });
 
-test('Browser sandbox runtime: buildSandboxedSrcdoc enforces strict CSP, inlines local assets, blocks external/traversal refs, and escapes closing tags', () => {
+test('Browser sandbox runtime: buildSandboxedSrcdoc blocks comment-<head>/pre-<head> CSP bypasses, preserves defer scripts via data: base64, strips dns-prefetch, and blocks external/traversal refs', () => {
   const bundle = {
     slug: 'pomodoro',
     title: 'Pomodoro Timer',
@@ -260,14 +267,16 @@ test('Browser sandbox runtime: buildSandboxedSrcdoc enforces strict CSP, inlines
         path: 'index.html',
         content_type: 'text/html',
         content: [
+          '<!-- <head> --><script>window.__early=1</script>',
           '<!doctype html><html><head>',
           '<meta http-equiv="Content-Security-Policy" content="default-src *">',
           '<base href="https://evil.example/">',
+          '<link rel="dns-prefetch" href="https://leak.example/">',
           '<link rel="stylesheet" href="style.css">',
           '<link rel="stylesheet" href="https://evil.example/track.css">',
           '</head><body>',
-          '<h1>Timer</h1><img src="assets/logo.svg">',
-          '<script src="app.js"></script>',
+          '<h1>Timer</h1><img data-src="ignored.svg" src="assets/logo.svg">',
+          '<script src="app.js" defer>ignored fallback</script>',
           '<script src="../../wallet/steal.js"></script>',
           '<script src="https://evil.example/exfil.js"></script>',
           '</body></html>'
@@ -299,34 +308,45 @@ test('Browser sandbox runtime: buildSandboxedSrcdoc enforces strict CSP, inlines
   const doc = aiApps.buildSandboxedSrcdoc(bundle, { bridgeNonce: 'nonce-123' });
   const docWithoutBridge = doc.replace(/<script>\(function\(\)\{var D=[\s\S]*?<\/script>/, '');
 
-  // Strict CSP injected, author CSP and <base> stripped from document markup
-  assert.match(doc, /Content-Security-Policy" content="default-src &#39;none&#39;;[^"]*connect-src &#39;none&#39;;[^"]*form-action &#39;none&#39;;[^"]*base-uri &#39;none&#39;;"/);
+  // C1: CSP meta MUST be emitted at byte 0 right after <!doctype html>, BEFORE any author comment or script
+  assert.ok(doc.startsWith('<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;;'), 'CSP meta is the very first tag before author markup');
+  assert.ok(doc.indexOf('Content-Security-Policy') < doc.indexOf('<!-- <head> -->'), 'CSP precedes comment-<head> bypass attempt');
+  assert.ok(doc.indexOf('Content-Security-Policy') < doc.indexOf('window.__early=1'), 'CSP precedes pre-<head> script attempt');
   assert.doesNotMatch(docWithoutBridge, /default-src \*/);
   assert.doesNotMatch(docWithoutBridge, /<base\b/i);
+  assert.doesNotMatch(docWithoutBridge, /dns-prefetch/i);
 
-  // Local CSS, JS, and SVG inlined safely
-  assert.match(doc, /<style data-sandbox-src="style\.css">/);
-  assert.match(doc, /<script data-sandbox-src="app\.js">/);
-  assert.match(doc, /src="data:image\/svg\+xml;base64,/);
-
-  // Closing tags inside JS/CSS escaped so they cannot break out
+  // Local CSS inlined with </style> escaped; local JS preserves defer via base64 data: URL (M3)
+  assert.match(docWithoutBridge, /<style data-sandbox-src="style\.css">/);
   assert.doesNotMatch(docWithoutBridge, /\/\* <\/style><script>/i);
-  assert.doesNotMatch(docWithoutBridge, /console\.log\("<\/script>/i);
+  assert.match(docWithoutBridge, /<script defer data-sandbox-src="app\.js" src="data:text\/javascript;base64,/);
+  assert.doesNotMatch(docWithoutBridge, /ignored fallback/);
+
+  // data-src is NOT mistaken for src; local SVG inlined cleanly
+  assert.match(docWithoutBridge, /data-src="ignored\.svg"/);
+  assert.match(docWithoutBridge, /\ssrc="data:image\/svg\+xml;base64,/);
 
   // External and traversal references blocked
-  assert.match(doc, /blocked external\/missing stylesheet: https:\/\/evil\.example\/track\.css/);
-  assert.match(doc, /blocked external\/missing script: \.\.\/\.\.\/wallet\/steal\.js/);
-  assert.match(doc, /blocked external\/missing script: https:\/\/evil\.example\/exfil\.js/);
+  assert.match(docWithoutBridge, /blocked external\/missing stylesheet: https:\/\/evil\.example\/track\.css/);
+  assert.match(docWithoutBridge, /blocked external\/missing script: \.\.\/\.\.\/wallet\/steal\.js/);
+  assert.match(docWithoutBridge, /blocked external\/missing script: https:\/\/evil\.example\/exfil\.js/);
 
   // Bridge exposes read-only grubberyApp and includes bridgeNonce
   assert.match(doc, /"nonce":"nonce-123"/);
   assert.match(doc, /window,"grubberyApp"/);
   assert.match(doc, /"data\.json":"\{\\"minutes\\":25\}"/);
 
-  // Iframe sandbox policy NEVER allows same-origin or top navigation
-  assert.doesNotMatch(aiApps.SANDBOX_IFRAME_ATTRS, /allow-same-origin/);
-  assert.doesNotMatch(aiApps.SANDBOX_IFRAME_ATTRS, /allow-top-navigation/);
+  // M2: Iframe sandbox allows ONLY allow-scripts allow-forms (no same-origin, modals, downloads, or top-nav)
+  assert.equal(aiApps.SANDBOX_IFRAME_ATTRS, 'allow-scripts allow-forms');
   assert.doesNotMatch(homeHtml, /id="artifact-frame"[^>]*allow-same-origin/);
+  assert.doesNotMatch(homeHtml, /id="artifact-frame"[^>]*allow-modals/);
+  assert.doesNotMatch(homeHtml, /id="artifact-frame"[^>]*allow-downloads/);
+
+  // M8: formatToolActivity parses stringified JSON arguments cleanly
+  assert.equal(
+    aiApps.formatToolActivity({ name: 'sandbox_write', arguments: '{"path":"/apps/ai-apps/todo","name":"app.js"}' }),
+    'Saved /apps/ai-apps/todo/app.js'
+  );
 });
 
 test('Conversational app-building flow: generates app via SSE tool events, launches sandboxed preview, iterates conversationally, and handles runtime errors', async () => {
@@ -345,6 +365,9 @@ test('Conversational app-building flow: generates app via SSE tool events, launc
             'event: meta\ndata: {"model":"anthropic/claude-sonnet","assistant_name":"Assistant","sandbox_tools":true}\n\n' +
             'event: tool_call\ndata: {"id":"c1","name":"sandbox_write","arguments":{"path":"/apps/ai-apps/pomodoro","name":"index.html"}}\n\n' +
             'event: tool_result\ndata: {"id":"c1","name":"sandbox_write","ok":true,"changed":true,"slug":"pomodoro","summary":"Created /apps/ai-apps/pomodoro/index.html"}\n\n' +
+            'event: app_updated\ndata: {"slug":"pomodoro","path":"/apps/ai-apps/pomodoro","url":"/apps/grubbery/ai-apps/pomodoro"}\n\n' +
+            'event: tool_call\ndata: {"id":"c1b","name":"sandbox_write","arguments":"{\\"path\\":\\"/apps/ai-apps/pomodoro\\",\\"name\\":\\"manifest.json\\"}"}\n\n' +
+            'event: tool_result\ndata: {"id":"c1b","name":"sandbox_write","ok":true,"changed":true,"slug":"pomodoro","summary":"Created /apps/ai-apps/pomodoro/manifest.json"}\n\n' +
             'event: app_updated\ndata: {"slug":"pomodoro","path":"/apps/ai-apps/pomodoro","url":"/apps/grubbery/ai-apps/pomodoro"}\n\n' +
             'event: delta\ndata: {"text":"Built your Pomodoro timer in /apps/ai-apps/pomodoro."}\n\n' +
             'event: done\ndata: {"model":"anthropic/claude-sonnet","truncated":false,"updated_apps":["pomodoro"]}\n\n'
@@ -411,10 +434,11 @@ test('Conversational app-building flow: generates app via SSE tool events, launc
   vm.runInContext('askHelper("Build a Pomodoro timer")', env.sb);
   await flushAsync(12);
 
-  // Workspace opened Artifact Studio automatically and rendered strict sandboxed iframe
+  // Workspace opened Artifact Studio automatically and rendered strict sandboxed iframe ONCE (M4 & M5)
   assert.equal(env.byId.get('ask-workspace').classList.contains('has-artifact'), true);
   const frame = env.byId.get('artifact-frame');
   assert.equal(frame.getAttribute('sandbox'), aiApps.SANDBOX_IFRAME_ATTRS);
+  assert.equal(frame.srcdocSets, 1, 'multiple app_updated events + done trigger exactly one srcdoc render');
   assert.doesNotMatch(frame.getAttribute('sandbox'), /allow-same-origin/);
   assert.match(frame.srcdoc, /<h1>25:00<\/h1>/);
   assert.match(frame.srcdoc, /connect-src &#39;none&#39;/);
@@ -422,6 +446,7 @@ test('Conversational app-building flow: generates app via SSE tool events, launc
   // Inline tool activity + artifact card rendered in chat thread
   const bodyHtml = env.byId.get('helper-body').innerHTML;
   assert.match(bodyHtml, /Saved \/apps\/ai-apps\/pomodoro\/index\.html/);
+  assert.match(bodyHtml, /Saved \/apps\/ai-apps\/pomodoro\/manifest\.json/);
   assert.match(bodyHtml, /ask-artifact-card/);
 
   // Code and Files tabs populated
@@ -430,27 +455,61 @@ test('Conversational app-building flow: generates app via SSE tool events, launc
   assert.equal(env.byId.get('artifact-active-bar').style.display, '');
   assert.match(env.byId.get('artifact-active-label').textContent, /\/apps\/ai-apps\/pomodoro/);
 
-  // Turn 2: Iterative conversational change passes active_app and hot-reloads preview
+  // Turn 2: Iterative conversational change passes active_app and hot-reloads preview once
   vm.runInContext('askHelper("Change the default timer to 50 minutes")', env.sb);
   await flushAsync(12);
   assert.equal(postedBodies.length, 2);
   assert.equal(postedBodies[1].active_app, 'pomodoro');
+  assert.equal(postedBodies[1].enable_tools, true);
+  assert.equal(frame.srcdocSets, 2, 'second turn reloads srcdoc exactly once');
   assert.match(frame.srcdoc, /<h1>50:00<\/h1>/);
 
-  // Runtime error bridge rejects forged nonces and accepts valid nonce
+  // Runtime error bridge rejects forged origin, foreign source, null source, wrong nonce, and wrong slug
   const activeNonce = vm.runInContext('artifactState.bridgeNonce', env.sb);
   env.sb.window.dispatch('message', {
+    origin: 'https://evil.example',
+    source: frame.contentWindow,
+    data: { grubberyAiApp: true, nonce: activeNonce, slug: 'pomodoro', kind: 'error', payload: { message: 'Bad origin' } }
+  });
+  env.sb.window.dispatch('message', {
+    origin: 'null',
+    source: null,
+    data: { grubberyAiApp: true, nonce: activeNonce, slug: 'pomodoro', kind: 'error', payload: { message: 'Null source' } }
+  });
+  env.sb.window.dispatch('message', {
+    origin: 'null',
+    source: {},
+    data: { grubberyAiApp: true, nonce: activeNonce, slug: 'pomodoro', kind: 'error', payload: { message: 'Foreign source' } }
+  });
+  env.sb.window.dispatch('message', {
+    origin: 'null',
     source: frame.contentWindow,
     data: { grubberyAiApp: true, nonce: 'wrong-nonce', slug: 'pomodoro', kind: 'error', payload: { message: 'Forged' } }
   });
   assert.equal(env.byId.get('artifact-runtime-error').style.display, 'none');
 
+  // Valid opaque-origin message from the active iframe is accepted
   env.sb.window.dispatch('message', {
+    origin: 'null',
     source: frame.contentWindow,
     data: { grubberyAiApp: true, nonce: activeNonce, slug: 'pomodoro', kind: 'error', payload: { message: 'ReferenceError: foo is not defined (line 12)' } }
   });
   assert.equal(env.byId.get('artifact-runtime-error').style.display, '');
   assert.match(env.byId.get('artifact-runtime-error-text').textContent, /ReferenceError: foo is not defined/);
+
+  // H1: Unexpected second iframe load (self-navigation attempt) tears down frame and surfaces warning
+  frame.dispatch('load', {});
+  assert.doesNotMatch(frame.srcdoc, /Navigation blocked/);
+  frame.dispatch('load', {});
+  assert.match(frame.srcdoc, /Navigation blocked/);
+
+  // M7: Closing the Artifact Studio pane stops sending active_app on unrelated questions
+  vm.runInContext('toggleArtifactPane(false)', env.sb);
+  assert.equal(env.byId.get('artifact-active-bar').style.display, 'none');
+  vm.runInContext('askHelper("How do I add friends?")', env.sb);
+  await flushAsync(10);
+  assert.equal(postedBodies[2].active_app, undefined);
+  assert.equal(postedBodies[2].enable_tools, undefined);
 });
 
 test('Deep link /apps/grubbery/ai-apps/<slug> opens Artifact Studio directly on that app', async () => {
@@ -511,21 +570,25 @@ test('Backend MCP tools, sandbox endpoint, shell routes, and prompt contracts ar
   assert.match(sandboxFsHoon, /"mnemonic"/);
   assert.match(sandboxFsHoon, /"xprv"/);
 
-  // mcp.hoon exposes /grubbery/tools/sandbox and run-sandbox-tool gated by validate-tool-args:sfs
+  // mcp.hoon exposes /grubbery/tools/sandbox with strict suffix, method allowlist, and run-sandbox-tool
   assert.match(mcpHoon, /\+\+\s+run-sandbox-tool/);
   assert.match(mcpHoon, /validate-tool-args:sfs/);
   assert.match(mcpHoon, /\?=\(\[%sandbox ~\] suffix\)/);
+  assert.match(mcpHoon, /Method not permitted on sandbox MCP endpoint/);
   assert.match(mcpHoon, /is-sandbox-tool:sfs/);
 
-  // shell.hoon wires ai-apps.js, AI Apps API, raw CSP headers, and bounded tool-calling loop
+  // shell.hoon wires ai-apps.js, AI Apps API (without raw HTML route), CSRF Sec-Fetch-Site, and bounded tool-calling loop
   assert.match(shellHoon, /\/<\s+ai-apps-js\s+shell\/ui\/ai-apps\.js/);
   assert.match(shellHoon, /\/<\s+sfs\s+\/lib\/tool-bundle\/sandbox-fs\.hoon/);
   assert.match(shellHoon, /\?=\(\[%'ai-apps' %api %list ~\] suffix\)/);
   assert.match(shellHoon, /\?=\(\[%'ai-apps' %api %bundle ~\] suffix\)/);
   assert.match(shellHoon, /\?=\(\[%'ai-apps' %api %delete ~\] suffix\)/);
+  assert.doesNotMatch(shellHoon, /serve-ai-app-raw/, 'raw direct-HTML route removed in favor of opaque-origin srcdoc bundling');
+  assert.match(shellHoon, /check-sec-fetch-site:helper/);
+  assert.match(shellHoon, /wants-sandbox-tools:helper/);
+  assert.match(shellHoon, /is-tool-reject-error:helper/);
   assert.match(shellHoon, /\+\+\s+run-helper-agent-loop/);
   assert.match(shellHoon, /run-sandbox-tool:mcp/);
-  assert.match(shellHoon, /sandbox allow-scripts allow-forms; default-src \\'none\\'/);
 
   // UI assets and prompt
   assert.match(homeHtml, /<script src="\/apps\/grubbery\/ai-apps\.js"><\/script>/);

@@ -468,27 +468,63 @@
 ++  test-tool-calling-codecs
   |.  ^-  tang
   =/  tc-raw=@t
-    '{"model":"anthropic/claude-sonnet","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"sandbox_write","arguments":"{\\"path\\":\\"/apps/ai-apps/todo\\",\\"name\\":\\"index.html\\",\\"content\\":\\"<h1>Todo</h1>\\"}"}}]}}],"usage":{"prompt_tokens":100,"completion_tokens":40,"total_tokens":140}}'
+    '{"model":"anthropic/claude-sonnet","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"Working on it.","tool_calls":[{"id":"call_1","type":"function","function":{"name":"sandbox_write","arguments":"{\\"path\\":\\"/apps/ai-apps/todo\\",\\"name\\":\\"index.html\\",\\"content\\":\\"<h1>Todo</h1>\\"}"}},{"type":"function","function":{"name":"sandbox_browse","arguments":"{}"}}]}}],"usage":{"prompt_tokens":100,"completion_tokens":40,"total_tokens":140}}'
+  =/  bad-args-raw=@t
+    '{"model":"m1","choices":[{"finish_reason":"length","message":{"role":"assistant","content":"","tool_calls":[{"id":"c_bad","type":"function","function":{"name":"sandbox_write","arguments":"{\\"path\\":\\"/apps/ai-apps/todo\\",\\"content\\":\\"cut off"}}]}}]}'
+  =/  err-200-raw=@t
+    '{"error":{"message":"rate limit exceeded"}}'
   =/  rep=(each tool-turn-reply:helper @t)  (parse-chat-turn:helper tc-raw)
+  =/  bad-rep=(each tool-turn-reply:helper @t)  (parse-chat-turn:helper bad-args-raw)
+  =/  err-rep=(each tool-turn-reply:helper @t)  (parse-chat-turn:helper err-200-raw)
   =/  msgs=(list json)
     (build-initial-messages:helper 'sys' ~[['user' 'hi'] ['assistant' 'yo']] 'build a todo app')
   =/  body=json
-    (build-messages-body:helper 'm1' msgs `[%a ~] 4.096)
+    (build-messages-body:helper 'm1' msgs `[%a ~] 8.192)
   =/  tmsg=json
     (build-tool-result-msg:helper 'call_1' 'sandbox_write' 'Created /apps/ai-apps/todo/index.html')
+  =/  safe-args=json
+    (safe-tool-call-args:helper (malt ~[['path' s+'/apps/ai-apps/todo'] ['name' s+'index.html'] ['content' s+'HUGE_BODY']]))
   =/  ctx-sys=tape
     (trip (append-active-app-context:helper 'Base.' 'pomodoro' ~['index.html' 'app.js']))
   =/  sum=(unit chat-usage:helper)
     (add-usage:helper `[100 40 140] `[200 60 260])
   ;:  weld
     (expect:test !>(?=(%& -.rep)))
-    (expect-eq:test !>(1) !>(?:(?=(%& -.rep) (lent calls.p.rep) 0)))
+    (expect-eq:test !>(2) !>(?:(?=(%& -.rep) (lent calls.p.rep) 0)))
+    (expect-eq:test !>('Working on it.') !>(?:(?=(%& -.rep) content.p.rep '')))
     (expect-eq:test !>('sandbox_write') !>(?:(?=(%& -.rep) ?~(calls.p.rep '' name.i.calls.p.rep) '')))
+    (expect-eq:test !>(%.y) !>(?:(?=(%& -.rep) ?~(calls.p.rep | args-valid.i.calls.p.rep) |)))
+    (expect-eq:test !>('call-1') !>(?:(?=(%& -.rep) ?~(calls.p.rep '' ?~(t.calls.p.rep '' id.i.t.calls.p.rep)) '')))
     (expect-eq:test !>(`json`s+'/apps/ai-apps/todo') !>(?:(?=(%& -.rep) ?~(calls.p.rep ~ (fall (~(get by args.i.calls.p.rep) 'path') ~)) ~)))
+    ::  truncated/malformed JSON arguments flagged args-valid=%.n and truncated=%.y
+    (expect:test !>(?=(%& -.bad-rep)))
+    (expect-eq:test !>(%.y) !>(?:(?=(%& -.bad-rep) truncated.p.bad-rep |)))
+    (expect-eq:test !>(%.n) !>(?:(?=(%& -.bad-rep) ?~(calls.p.bad-rep & args-valid.i.calls.p.bad-rep) &)))
+    ::  HTTP 200 with JSON error object returns error
+    (expect-eq:test !>(`(each tool-turn-reply:helper @t)`[%| 'rate limit exceeded']) !>(err-rep))
     (expect-eq:test !>(4) !>((lent msgs)))
     (expect-eq:test !>(`json`s+'auto') !>((gj:helper body 'tool_choice')))
     (expect-eq:test !>(`json`s+'tool') !>((gj:helper tmsg 'role')))
     (expect-eq:test !>(`json`s+'call_1') !>((gj:helper tmsg 'tool_call_id')))
+    (expect-eq:test !>(`json`~) !>((gj:helper tmsg 'name')))
+    ::  safe-tool-call-args omits bulky content field
+    (expect-eq:test !>(`json`~) !>((gj:helper safe-args 'content')))
+    (expect-eq:test !>(`json`s+'index.html') !>((gj:helper safe-args 'name')))
+    ::  CSRF Sec-Fetch-Site guard
+    (expect-eq:test !>(%.y) !>((check-sec-fetch-site:helper ~[['sec-fetch-site' 'same-origin']])))
+    (expect-eq:test !>(%.y) !>((check-sec-fetch-site:helper ~[['sec-fetch-site' 'none']])))
+    (expect-eq:test !>(%.y) !>((check-sec-fetch-site:helper ~)))
+    (expect-eq:test !>(%.n) !>((check-sec-fetch-site:helper ~[['sec-fetch-site' 'cross-site']])))
+    (expect-eq:test !>(%.n) !>((check-sec-fetch-site:helper ~[['sec-fetch-site' 'same-site']])))
+    ::  fallback detector only triggers on tool/function errors or 501
+    (expect-eq:test !>(%.y) !>((is-tool-reject-error:helper 400 '{"error":"tools not supported"}')))
+    (expect-eq:test !>(%.y) !>((is-tool-reject-error:helper 501 '')))
+    (expect-eq:test !>(%.n) !>((is-tool-reject-error:helper 400 '{"error":"invalid model"}')))
+    ::  wants-sandbox-tools preserves live streaming for plain ship help
+    (expect-eq:test !>(%.n) !>((wants-sandbox-tools:helper '' | 'How do I add friends on my ship?')))
+    (expect-eq:test !>(%.y) !>((wants-sandbox-tools:helper 'pomodoro' | 'make the buttons bigger')))
+    (expect-eq:test !>(%.y) !>((wants-sandbox-tools:helper '' & 'hello')))
+    (expect-eq:test !>(%.y) !>((wants-sandbox-tools:helper '' | 'Build me a Pomodoro timer app')))
     (expect-eq:test !>(`(unit chat-usage:helper)`[~ [300 100 400]]) !>(sum))
     (expect:test !>(?=(^ (find "Active app slug: pomodoro" ctx-sys))))
     (expect:test !>(?=(^ (find "/apps/ai-apps/pomodoro" ctx-sys))))

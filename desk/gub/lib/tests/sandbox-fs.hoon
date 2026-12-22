@@ -182,18 +182,35 @@
     (expect:test !>((is-denied (validate-tool-args:sfs 'sandbox_delete_folder' m-root))))
     (expect:test !>((is-denied (validate-tool-args:sfs 'sandbox_copy' m-copy-bad))))
     (expect:test !>((is-denied (validate-tool-args:sfs 'sandbox_write' m-big))))
+    ::  nested create_folder and move cannot create a non-slug top-level folder (M1)
+    (expect:test !>((is-denied (validate-tool-args:sfs 'sandbox_create_folder' (malt ~[['path' s+'/apps/ai-apps/bad_slug'] ['name' s+'sub']])))))
+    (expect:test !>((is-denied (validate-tool-args:sfs 'sandbox_create_folder' (malt ~[['path' s+'/apps/ai-apps/foo.bar_app'] ['name' s+'sub']])))))
+    (expect:test !>((is-denied (validate-tool-args:sfs 'sandbox_move' (malt ~[['from' s+'/apps/ai-apps/todo'] ['to' s+'/apps/ai-apps/bad_slug/sub']])))))
+    (expect:test !>((is-denied (validate-tool-args:sfs 'sandbox_move' (malt ~[['from' s+'/apps/wallet/keys'] ['to' s+'/apps/ai-apps/todo/keys.json']])))))
+    ::  reserved slugs api and raw are rejected
+    (expect:test !>((is-denied (validate-slug:sfs 'api'))))
+    (expect:test !>((is-denied (validate-slug:sfs 'raw'))))
+    ::  manifest entry validation rejects traversal and non-HTML files
+    (expect-eq:test !>(`(unit @ta)`[~ %'index.html']) !>((validate-manifest-entry:sfs 'index.html')))
+    (expect-eq:test !>(`(unit @ta)`~) !>((validate-manifest-entry:sfs '../../grubbery/permits')))
+    (expect-eq:test !>(`(unit @ta)`~) !>((validate-manifest-entry:sfs 'javascript:alert(1)')))
+    (expect-eq:test !>(`(unit @ta)`~) !>((validate-manifest-entry:sfs 'evil.hoon')))
   ==
-::  +test-scrub-secrets: redacts xprv, zprv, sk-, Bearer tokens
+::  +test-scrub-secrets: redacts real xprv/sk-or/Bearer tokens without
+::  corrupting ordinary words like .task-item, desk-bar, mask-box, ask-btn
 ::
 ++  test-scrub-secrets
   |.  ^-  tang
-  =/  raw=@t  'key=xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi and sk-or-v1-abc123 and Bearer tok_999 ok'
+  =/  raw=@t  'key=xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi and sk-or-v1-abc123def456789 and Bearer tok_1234567890abcdef ok'
   =/  cleaned=tape  (trip (scrub-secrets:sfs raw))
+  =/  benign=@t  '.task-item { color: red; } .desk-bar {} .mask-box {} .ask-btn {} const h = "Bearer " + tok;'
   ;:  weld
     (expect:test !>(?=(~ (find "xprv9s21" cleaned))))
     (expect:test !>(?=(~ (find "sk-or-v1-abc123" cleaned))))
-    (expect:test !>(?=(~ (find "tok_999" cleaned))))
+    (expect:test !>(?=(~ (find "tok_1234567890abcdef" cleaned))))
     (expect:test !>(?=(^ (find "[REDACTED]" cleaned))))
     (expect:test !>(?=(^ (find " ok" cleaned))))
+    ::  benign identifiers MUST survive untouched (H4)
+    (expect-eq:test !>(benign) !>((scrub-secrets:sfs benign)))
   ==
 --

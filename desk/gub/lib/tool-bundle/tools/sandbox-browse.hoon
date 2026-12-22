@@ -9,8 +9,8 @@
 ++  description  'List subdirectories and files strictly inside /apps/ai-apps (sandboxed AI app workspace; all paths outside /apps/ai-apps are denied).'
 ++  parameters
   ^-  (map @t parameter-def:tools)
-  (malt ~[['path' [%string 'Directory path inside /apps/ai-apps (default: "/apps/ai-apps")']]])
-++  required  ~['path']
+  (malt ~[['path' [%string 'Directory path inside /apps/ai-apps (optional; default: "/apps/ai-apps")']]])
+++  required  ~
 ++  handler
   ^-  tool-handler:tools
   =/  m  (fiber:fiber:nexus ,tool-result:tools)

@@ -681,8 +681,6 @@
           (serve-ai-app-bundle eyre-id req)
         ?:  &(=('POST' method.request.req) ?=([%'ai-apps' %api %delete ~] suffix))
           (serve-ai-app-delete eyre-id req)
-        ?:  &(=('GET' method.request.req) ?=([%'ai-apps' %raw @ @ *] suffix))
-          (serve-ai-app-raw eyre-id (slag 2 suffix))
         ::  GET /apps/grubbery/update-window: the ship's update window
         ?:  &(=('GET' method.request.req) ?=([%update-window ~] suffix))
           ;<  cfg=(unit json)  bind:m
@@ -5518,7 +5516,8 @@
       ['x-accel-buffering' 'no']
   ==
 ::  +validate-helper-post: enforce JSON content-type, same-origin check,
-::  and a 64 KB body cap on POST /helper/{ask,stream}.
+::  Sec-Fetch-Site guard (blocks opaque-origin/cross-site CSRF), and a
+::  64 KB body cap on POST /helper/{ask,stream} and /ai-apps/api/delete.
 ::
 ++  validate-helper-post
   |=  req=inbound-request:eyre
@@ -5527,6 +5526,8 @@
     `[415 'Content-Type: application/json required']
   ?.  (check-same-origin:helper header-list.request.req)
     `[403 'Cross-origin request forbidden']
+  ?.  (check-sec-fetch-site:helper header-list.request.req)
+    `[403 'Cross-site request forbidden']
   ?:  &(?=(^ body.request.req) (gth p.u.body.request.req 65.536))
     `[413 'Request body too large']
   ~
@@ -5876,12 +5877,12 @@
     ^-  @t
     ?~  manifest  ''
     (gs:helper u.manifest k)
-  =/  raw-title=@t  (get-mf 'title')
+  =/  raw-title=@t  (clean-meta:sfs (get-mf 'title') 80)
   =/  title=@t  ?:(=('' raw-title) slug raw-title)
-  =/  desc=@t   (get-mf 'description')
-  =/  raw-entry=@t  (get-mf 'entry')
+  =/  desc=@t   (clean-meta:sfs (get-mf 'description') 240)
+  =/  valid-entry=(unit @ta)  (validate-manifest-entry:sfs (get-mf 'entry'))
   =/  entry=@t
-    ?:  !=('' raw-entry)  raw-entry
+    ?^  valid-entry  u.valid-entry
     ?:(has-index 'index.html' '')
   [title desc entry]
 ::  +rel-path-cord: format a relative [dir name] inside an app ball
@@ -5891,6 +5892,14 @@
   ^-  @t
   ?~  dir  name
   (rap 3 (crip (slag 1 (trip (spat dir)))) '/' name ~)
+::  +valid-rel-dir: verify every directory segment inside an app ball is safe
+::
+++  valid-rel-dir
+  |=  dir=path
+  ^-  ?
+  %+  levy  dir
+  |=  seg=@ta
+  &((valid-segment:sfs (trip seg)) !(has-sensitive-token:sfs seg))
 ::  +list-ai-app-files: sorted relative file paths under /apps/ai-apps/<slug>
 ::
 ++  list-ai-app-files
@@ -5907,6 +5916,7 @@
     |=  [r=rail:tarball s=sang:tarball]
     ^-  (unit @t)
     ?:  (is-boom:tarball s)  ~
+    ?.  (valid-rel-dir path.r)  ~
     ?.  ?=(%& -:(validate-filename:sfs name.r |))  ~
     `(rel-path-cord path.r name.r)
   (pure:m (sort names aor))
@@ -5929,7 +5939,10 @@
     =/  sub=(unit ball:tarball)  (~(get by dir.ball.u.got) slug)
     ?~  sub  ~
     =/  [title=@t desc=@t entry=@t]  (ai-app-manifest-info slug u.sub)
-    =/  files=(list [rail:tarball sang:tarball])  ~(tap ba:tarball u.sub)
+    =/  files=(list [rail:tarball sang:tarball])
+      %+  skim  ~(tap ba:tarball u.sub)
+      |=  [r=rail:tarball s=sang:tarball]
+      &(!(is-boom:tarball s) (valid-rel-dir path.r) ?=(%& -:(validate-filename:sfs name.r |)))
     :-  ~
     %-  pairs:enjs:format
     :~  ['slug' s+slug]
@@ -5940,10 +5953,10 @@
         ['url' s+(rap 3 '/apps/grubbery/ai-apps/' slug ~)]
         ['file_count' (numb:enjs:format (lent files))]
     ==
-  %+  send-helper-json  eyre-id  200
+  %^  send-helper-json  eyre-id  200
   (pairs:enjs:format ~[['root' s+sandbox-root-txt:sfs] ['apps' a+items]])
 ::  +serve-ai-app-bundle: GET /apps/grubbery/ai-apps/api/bundle?slug=<slug>
-::  Reads all safe files strictly inside /apps/ai-apps/<slug> up to the
+::  Reads all safe text files strictly inside /apps/ai-apps/<slug> up to the
 ::  bundle size and file count limits so the UI can render a strict
 ::  opaque-origin srcdoc sandbox.
 ::
@@ -5968,11 +5981,12 @@
     %+  sort  ~(tap ba:tarball ball.u.got)
     |=([[a=rail:tarball *] [b=rail:tarball *]] (aor (rel-path-cord path.a name.a) (rel-path-cord path.b name.b)))
   =|  out=(list json)
+  =|  skipped=(list @t)
   =|  total-bytes=@ud
   =|  count=@ud
   |-  ^-  form:m
   ?~  raw-files
-    %+  send-helper-json  eyre-id  200
+    %^  send-helper-json  eyre-id  200
     %-  pairs:enjs:format
     :~  ['slug' s+slug]
         ['title' s+title]
@@ -5980,22 +5994,27 @@
         ['entry' s+entry]
         ['path' s+(rap 3 '/apps/ai-apps/' slug ~)]
         ['url' s+(rap 3 '/apps/grubbery/ai-apps/' slug ~)]
+        ['truncated' b+?=(^ skipped)]
+        ['skipped' a+(turn (flop skipped) |=(x=@t s+x))]
         ['files' a+(flop out)]
     ==
-  ?:  (gte count max-bundle-files:sfs)
-    $(raw-files ~)
   =/  [r=rail:tarball s=sang:tarball]  i.raw-files
   ?:  (is-boom:tarball s)  $(raw-files t.raw-files)
+  ?.  (valid-rel-dir path.r)  $(raw-files t.raw-files)
   ?.  ?=(%& -:(validate-filename:sfs name.r |))  $(raw-files t.raw-files)
   =/  rel=@t  (rel-path-cord path.r name.r)
   ?:  (has-sensitive-token:sfs rel)  $(raw-files t.raw-files)
+  ?:  (gte count max-bundle-files:sfs)
+    $(raw-files t.raw-files, skipped [rel skipped])
   =/  =sage:tarball  (need-sage:tarball s)
   =/  txt-ct=(unit [ct=@t txt=@t])
     ?:  =(%mime name.p.sage)
       =/  mm=(unit mime)  (mole |.(!<(mime q.sage)))
       ?~  mm  ~
-      =/  ct=@t  (fall (allowed-write-mime:sfs name.r) (mite-to-cord:nex-tools (norm-mite:nex-tools p.u.mm)))
-      `[ct q.q.u.mm]
+      =/  mt=mite  (norm-mite:nex-tools p.u.mm)
+      =/  ext-ct=(unit @t)  (allowed-write-mime:sfs name.r)
+      ?.  |(?=(^ ext-ct) (is-text-mime:nex-tools mt))  ~
+      `[(fall ext-ct (mite-to-cord:nex-tools mt)) q.q.u.mm]
     ?:  =(%json name.p.sage)
       =/  jj=(unit json)  (mole |.(!<(json q.sage)))
       ?~  jj  ~
@@ -6005,10 +6024,11 @@
       ?~  tt  ~
       `[(fall (allowed-write-mime:sfs name.r) 'text/plain') u.tt]
     ~
-  ?~  txt-ct  $(raw-files t.raw-files)
-  =/  sz=@ud  (met 3 txt.u.txt-ct)
+  ?~  txt-ct  $(raw-files t.raw-files, skipped [rel skipped])
+  =/  clean-txt=@t  (scrub-secrets:sfs txt.u.txt-ct)
+  =/  sz=@ud  (met 3 clean-txt)
   ?:  (gth (add total-bytes sz) max-bundle-bytes:sfs)
-    $(raw-files t.raw-files)
+    $(raw-files t.raw-files, skipped [rel skipped])
   =/  dir-full=@t  (spat (weld app-dir path.r))
   =/  fjson=json
     %-  pairs:enjs:format
@@ -6016,7 +6036,7 @@
         ['dir' s+dir-full]
         ['name' s+name.r]
         ['content_type' s+ct.u.txt-ct]
-        ['content' s+(scrub-secrets:sfs txt.u.txt-ct)]
+        ['content' s+clean-txt]
         ['size' (numb:enjs:format sz)]
     ==
   $(raw-files t.raw-files, out [fjson out], total-bytes (add total-bytes sz), count +(count))
@@ -6030,7 +6050,7 @@
   ^-  form:m
   =/  bad=(unit [@ud @t])  (validate-helper-post req)
   ?^  bad
-    (send-helper-json eyre-id -.u.bad (pairs:enjs:format ~[['error' s++.u.bad]]))
+    (send-helper-json eyre-id -.u.bad (pairs:enjs:format ~[['error' [%s +.u.bad]]]))
   =/  jon=json
     %+  fall  (de:json:html ?~(body.request.req '' q.u.body.request.req))
     *json
@@ -6052,44 +6072,10 @@
   ?^  err
     (send-helper-json eyre-id 500 (pairs:enjs:format ~[['error' s+'Failed to delete app']]))
   (send-helper-json eyre-id 200 (pairs:enjs:format ~[['ok' b+&] ['slug' s+p.sl]]))
-::  +serve-ai-app-raw: GET /apps/grubbery/ai-apps/raw/<slug>/<file...>
-::  Serves one validated file strictly inside /apps/ai-apps/<slug> with
-::  strict sandbox + no-network CSP headers.
-::
-++  serve-ai-app-raw
-  |=  [eyre-id=@ta rel=path]
-  =/  m  (fiber:fiber:nexus ,~)
-  ^-  form:m
-  ?.  ?=([@ @ *] rel)
-    (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'Invalid path')])
-  =/  full-dir=path  (weld sandbox-root:sfs (snip `path`rel))
-  =/  fname=@ta      (rear `path`rel)
-  =/  ok=(each [pax=path name=@ta] @t)
-    (validate-file-rail:sfs (spat full-dir) fname |)
-  ?:  ?=(%| -.ok)
-    (send-simple:http-res:io eyre-id [[403 ~] `(as-octs:mimes:html p.ok)])
-  ;<  got=(unit view:nexus)  bind:m
-    (peek-soft:io [%& %& pax.p.ok name.p.ok] `[/ %mime])
-  ?.  ?=([~ %file *] got)
-    (send-simple:http-res:io eyre-id [[404 ~] `(as-octs:mimes:html 'Not found')])
-  ?:  (is-boom:tarball sang.u.got)
-    (send-simple:http-res:io eyre-id [[500 ~] `(as-octs:mimes:html 'File error')])
-  =/  =mime  !<(mime (need-vase:tarball sang.u.got))
-  =/  ct=@t  (fall (allowed-write-mime:sfs name.p.ok) 'text/plain')
-  =/  csp=@t
-    'sandbox allow-scripts allow-forms; default-src \'none\'; script-src \'unsafe-inline\' blob: data:; style-src \'unsafe-inline\' blob: data:; img-src data: blob:; font-src data:; connect-src \'none\'; form-action \'none\'; base-uri \'none\';'
-  %+  send-simple:http-res:io  eyre-id
-  :-  :-  200
-      :~  ['content-type' ct]
-          ['content-security-policy' csp]
-          ['x-content-type-options' 'nosniff']
-          ['referrer-policy' 'no-referrer']
-      ==
-  `q.mime
 ::  +run-helper-agent-loop: bounded multi-turn OpenAI tool-calling loop
 ::  wired to Grubbery's /tools nexus strictly under Option A (sandbox_*
-::  tools scoped to /apps/ai-apps). Emits live SSE tool_call, tool_result,
-::  and app_updated events when eyre-sse is set.
+::  tools scoped to /apps/ai-apps). Enforces turn deadline, message byte
+::  cap, truncated-argument guards, and complete tool_call result pairing.
 ::
 ++  run-helper-agent-loop
   |=  $:  rail=rail:tarball
@@ -6111,17 +6097,26 @@
         tool-events=(list json)
     ==
   ^-  form:m
+  ;<  turn-start=@da  bind:m  get-time:io
+  =/  deadline=@da    (add turn-start ~m4)
   =/  max-rounds=@ud  12
   =/  max-calls=@ud   24
+  =/  max-msg-bytes=@ud  120.000
   =/  round=@ud       0
   =/  calls-used=@ud  0
+  =/  final-only=?    |
   =/  used-model=@t   model.arm
   =/  tot-usage=(unit chat-usage:helper)  ~
   =|  updated-set=(set @ta)
   =|  rev-events=(list json)
   |-  ^-  form:m
+  ;<  now=@da  bind:m  get-time:io
+  ?:  &(!final-only (gth now deadline))
+    (pure:m [%ok 'Stopped because the turn reached the four-minute time limit. Ask a follow-up to continue.' used-model & tot-usage 200 '' (sort ~(tap in updated-set) aor) (flop rev-events)])
+  =/  tools-opt=(unit json)
+    ?:(final-only ~ `sandbox-openai-tools:sfs)
   =/  body=json
-    (build-messages-body:helper model.arm msgs `sandbox-openai-tools:sfs 4.096)
+    (build-messages-body:helper model.arm msgs tools-opt 8.192)
   ;<  res=[kind=?(%ok %cancel %timeout) status=@ud body=@t]  bind:m
     (helper-fetch-post (chat-url:helper base-url.arm) key.arm body ~m2 eyre-sse)
   ?:  ?=(%timeout kind.res)
@@ -6129,8 +6124,8 @@
   ?:  ?=(%cancel kind.res)
     (pure:m [%err '' used-model | tot-usage 502 'Could not reach the inference provider. Check Armillary\'s connection and public URL.' (sort ~(tap in updated-set) aor) (flop rev-events)])
   ?.  &((gte status.res 200) (lth status.res 300))
-    ::  If upstream rejects tool schemas on round 0, fall back to plain chat
-    ?:  &(=(0 round) |(=(400 status.res) =(422 status.res) =(501 status.res)))
+    ::  Fall back to plain chat ONLY if round 0 rejected tool schemas
+    ?:  &(=(0 round) (is-tool-reject-error:helper status.res body.res))
       (pure:m [%fallback '' used-model | tot-usage status.res '' ~ ~])
     =/  [code=@ud msg=@t]  (helper-upstream-error-msg status.res body.res)
     (pure:m [%err '' used-model | tot-usage code msg (sort ~(tap in updated-set) aor) (flop rev-events)])
@@ -6140,26 +6135,41 @@
   =/  rep=tool-turn-reply:helper  p.parsed
   =/  next-model=@t  ?:(=('' model.rep) used-model model.rep)
   =/  next-usage=(unit chat-usage:helper)  (add-usage:helper tot-usage usage.rep)
-  ::  No tool calls -> final answer!
-  ?~  calls.rep
+  ::  No tool calls (or final summary pass) -> done!
+  ?:  |(?=(~ calls.rep) final-only)
     (pure:m [%ok content.rep next-model truncated.rep next-usage 200 '' (sort ~(tap in updated-set) aor) (flop rev-events)])
-  ::  Guard against runaway loops
-  ?:  |((gte round max-rounds) (gte calls-used max-calls))
-    =/  fin-txt=@t
-      ?:  !=('' content.rep)  content.rep
-      'Reached the maximum number of sandbox tool steps for one turn. Ask a follow-up to continue.'
-    (pure:m [%ok fin-txt next-model & next-usage 200 '' (sort ~(tap in updated-set) aor) (flop rev-events)])
+  ::  Check if response was truncated or any tool_call had malformed JSON args:
+  ::  never execute partial/empty arguments; reply with error tool results.
+  =/  has-bad-args=?
+    |((is-truncated-finish:helper ?:(truncated.rep 'length' 'stop')) (lien calls.rep |=(c=tool-call:helper !args-valid.c)))
   =/  next-msgs=(list json)
     (snoc msgs (build-assistant-tool-msg:helper content.rep calls.rep))
-  ::  Execute each requested tool call sequentially through /tools under Option A
+  ?:  has-bad-args
+    =/  err-msgs=(list json)
+      %+  turn  calls.rep
+      |=  c=tool-call:helper
+      %^  build-tool-result-msg:helper  id.c  name.c
+      'Error: tool arguments were truncated or invalid JSON. Write smaller modular files or use sandbox_edit.'
+    =/  merged=(list json)  (weld next-msgs err-msgs)
+    =/  hit-lim=?  |((gte +(round) max-rounds) (gth (estimate-msgs-bytes:helper merged) max-msg-bytes))
+    $(round +(round), msgs merged, used-model next-model, tot-usage next-usage, final-only hit-lim)
+  ::  Execute each requested tool call sequentially through /tools under Option A.
+  ::  If max-calls is reached mid-round, emit stub tool results for all remaining
+  ::  calls so every tool_call_id has a matching tool message, then summarize.
   =/  pending=(list tool-call:helper)  calls.rep
   =/  c-idx=@ud  0
+  =/  hit-cap=?  |
   |-  ^-  form:m
   ?~  pending
-    ^$(round +(round), msgs next-msgs, used-model next-model, tot-usage next-usage)
-  ?:  (gte calls-used max-calls)
-    ^$(round max-rounds, msgs next-msgs, used-model next-model, tot-usage next-usage)
+    =/  over-lim=?
+      |(hit-cap (gte +(round) max-rounds) (gth (estimate-msgs-bytes:helper next-msgs) max-msg-bytes))
+    ^$(round +(round), msgs next-msgs, used-model next-model, tot-usage next-usage, final-only over-lim)
   =/  tc=tool-call:helper  i.pending
+  ?:  (gte calls-used max-calls)
+    =/  stub=json
+      %^  build-tool-result-msg:helper  id.tc  name.tc
+      'Skipped: maximum sandbox tool calls reached for this turn. Summarize progress for the user.'
+    $(pending t.pending, c-idx +(c-idx), next-msgs (snoc next-msgs stub), hit-cap &)
   =/  run-id=@ta
     (crip "{(trip eyre-id)}-r{(a-co:co round)}-c{(a-co:co c-idx)}")
   ;<  ~  bind:m
@@ -6168,7 +6178,7 @@
     %-  pairs:enjs:format
     :~  ['id' s+id.tc]
         ['name' s+name.tc]
-        ['arguments' [%o args.tc]]
+        ['arguments' (safe-tool-call-args:helper args.tc)]
     ==
   ;<  t-res=(each [text=@t slug=(unit @ta)] @t)  bind:m
     (run-sandbox-tool:mcp rail run-id name.tc args.tc)
@@ -6256,6 +6266,8 @@
     ==
   =/  hist=(list chat-turn:helper)  (parse-history:helper jon)
   =/  active-raw=@t  (gs:helper jon 'active_app')
+  =/  use-tools=?
+    (wants-sandbox-tools:helper active-raw (gb:helper jon 'enable_tools') prompt)
   ;<  sys=@t  bind:m  (build-helper-system rail arm aname active-raw)
   =/  msgs=(list json)  (build-initial-messages:helper sys hist prompt)
   =/  nonstream-body=json  (build-chat-body:helper model.arm sys hist prompt)
@@ -6266,9 +6278,14 @@
     :~  ['model' s+model.arm]
         ['assistant_name' s+aname]
         ['mode' s+mode.arm]
-        ['streaming' b+(supports-upstream-stream:helper arm)]
-        ['sandbox_tools' b+&]
+        ['streaming' b+&(!use-tools (supports-upstream-stream:helper arm))]
+        ['sandbox_tools' b+use-tools]
     ==
+  ?.  use-tools
+    ?:  (supports-upstream-stream:helper arm)
+      =/  stream-body=json  (build-stream-chat-body:helper model.arm sys hist prompt)
+      (stream-via-upstream-sse eyre-id arm aname stream-body nonstream-body)
+    (stream-via-nonstreaming eyre-id arm aname nonstream-body)
   ;<  loop-res=[kind=?(%ok %fallback %err) answer=@t model=@t truncated=? usage=(unit chat-usage:helper) code=@ud err-msg=@t updated=(list @ta) tool-events=(list json)]
     bind:m
     (run-helper-agent-loop rail eyre-id `eyre-id arm msgs)

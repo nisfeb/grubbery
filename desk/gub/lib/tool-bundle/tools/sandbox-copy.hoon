@@ -44,11 +44,15 @@
   ;<  cur-mime=mime  bind:m  (sage-to-mime:io (need-sage:tarball sang.u.fv))
   =/  sz=(each ~ @t)  (validate-content-size:sfs q.q.cur-mime)
   ?:  ?=(%| -.sz)  (pure:m [%error p.sz])
+  =/  dst-slug=(unit @ta)  (app-slug-of-path:sfs pax.p.ok2)
+  ?~  dst-slug  (pure:m [%error 'Access denied: destination must reside inside /apps/ai-apps/<slug>/.'])
+  =/  dst-road=road:tarball  [%& %& pax.p.ok2 name.p.ok2]
+  ;<  exists=?  bind:m  (peek-exists:io dst-road)
+  ;<  qok=(each ~ @t)  bind:m  (check-app-quota:sio u.dst-slug !exists p.q.cur-mime)
+  ?:  ?=(%| -.qok)  (pure:m [%error p.qok])
   ;<  ens=(each ~ @t)  bind:m  (ensure-sandbox-dir:sio pax.p.ok2)
   ?:  ?=(%| -.ens)  (pure:m [%error p.ens])
   =/  new-mime=mime  [(ct-to-mite:sfs u.ct) q.cur-mime]
-  =/  dst-road=road:tarball  [%& %& pax.p.ok2 name.p.ok2]
-  ;<  exists=?  bind:m  (peek-exists:io dst-road)
   ?:  exists
     ;<  err=(unit tang)  bind:m  (over-as-soft:io dst-road [[/ %mime] new-mime] [/ %mime])
     ?^  err  (pure:m [%error 'Failed to overwrite destination file'])

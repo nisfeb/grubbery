@@ -359,9 +359,9 @@
                 <option value="">No AI apps yet</option>
               </select>
               <div class="artifact-tabs" role="tablist" aria-label="App view">
-                <button id="artifact-tab-preview" type="button" class="artifact-tab active" role="tab" aria-selected="true" onclick="setArtifactTab('preview')">Preview</button>
-                <button id="artifact-tab-code" type="button" class="artifact-tab" role="tab" aria-selected="false" onclick="setArtifactTab('code')">Code</button>
-                <button id="artifact-tab-files" type="button" class="artifact-tab" role="tab" aria-selected="false" onclick="setArtifactTab('files')">Files</button>
+                <button id="artifact-tab-preview" type="button" class="artifact-tab active" role="tab" aria-selected="true" aria-controls="artifact-preview-panel" onclick="setArtifactTab('preview')">Preview</button>
+                <button id="artifact-tab-code" type="button" class="artifact-tab" role="tab" aria-selected="false" aria-controls="artifact-code-panel" onclick="setArtifactTab('code')">Code</button>
+                <button id="artifact-tab-files" type="button" class="artifact-tab" role="tab" aria-selected="false" aria-controls="artifact-files-panel" onclick="setArtifactTab('files')">Files</button>
               </div>
             </div>
             <div class="artifact-head-right">
@@ -373,7 +373,7 @@
           </div>
           <div class="artifact-meta-bar">
             <span id="artifact-path-badge" class="artifact-path-badge">/apps/ai-apps</span>
-            <span class="artifact-sec-pill" title="Isolated opaque-origin iframe with connect-src none; zero access to wallets, keys, cookies, or ship APIs">Sandboxed</span>
+            <span class="artifact-sec-pill" title="Sandboxed opaque-origin iframe with offline CSP (no cookies, parent DOM, or ship API access)">Sandboxed</span>
           </div>
           <div id="artifact-runtime-error" class="artifact-runtime-error" role="alert" style="display:none">
             <span id="artifact-runtime-error-text" class="artifact-runtime-error-text"></span>
@@ -382,7 +382,7 @@
               <button type="button" class="hdr-btn" onclick="dismissArtifactRuntimeError()">Dismiss</button>
             </div>
           </div>
-          <div id="artifact-preview-panel" class="artifact-panel">
+          <div id="artifact-preview-panel" class="artifact-panel" role="tabpanel" aria-labelledby="artifact-tab-preview">
             <div id="artifact-empty" class="artifact-empty">
               <div class="artifact-empty-title">Sandboxed AI App Studio</div>
               <div class="artifact-empty-sub">Describe any interactive app in the chat. Files are saved safely inside <code>/apps/ai-apps/</code> and run in an isolated browser sandbox with no access to wallets, keys, or ship data.</div>
@@ -391,9 +391,9 @@
                 <button type="button" class="hdr-btn" onclick="askHelper('Build an interactive Kanban task board app saved in /apps/ai-apps/kanban-board with To Do, Doing, and Done columns, add/move/delete cards, and priority tags.')">Build Kanban board</button>
               </div>
             </div>
-            <iframe id="artifact-frame" class="artifact-frame" sandbox="allow-scripts allow-forms allow-modals allow-downloads" referrerpolicy="no-referrer" title="Sandboxed AI App Preview" style="display:none"></iframe>
+            <iframe id="artifact-frame" class="artifact-frame" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" title="Sandboxed AI App Preview" style="display:none"></iframe>
           </div>
-          <div id="artifact-code-panel" class="artifact-panel" style="display:none">
+          <div id="artifact-code-panel" class="artifact-panel" role="tabpanel" aria-labelledby="artifact-tab-code" style="display:none">
             <div class="artifact-code-bar">
               <select id="artifact-code-file" class="artifact-select" aria-label="Select file to inspect" onchange="selectArtifactCodeFile(this.value)"></select>
               <span id="artifact-code-meta" class="artifact-code-meta"></span>
@@ -401,7 +401,7 @@
             </div>
             <pre id="artifact-code-pre" class="artifact-code-pre"><code id="artifact-code-view"></code></pre>
           </div>
-          <div id="artifact-files-panel" class="artifact-panel" style="display:none">
+          <div id="artifact-files-panel" class="artifact-panel" role="tabpanel" aria-labelledby="artifact-tab-files" style="display:none">
             <div id="artifact-files-list" class="artifact-files-list"></div>
           </div>
         </aside>

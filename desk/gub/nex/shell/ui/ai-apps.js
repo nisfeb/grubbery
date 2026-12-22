@@ -2,7 +2,7 @@
   'use strict';
 
   var SANDBOX_ROOT = '/apps/ai-apps';
-  var SANDBOX_IFRAME_ATTRS = 'allow-scripts allow-forms allow-modals allow-downloads';
+  var SANDBOX_IFRAME_ATTRS = 'allow-scripts allow-forms';
   var SANDBOX_CSP =
     "default-src 'none'; " +
     "script-src 'unsafe-inline' blob: data:; " +
@@ -32,6 +32,7 @@
   function isValidAppSlug(raw) {
     var s = String(raw || '');
     if (!s || s.length > 48) return false;
+    if (s === 'api' || s === 'raw') return false;
     if (hasSensitiveToken(s)) return false;
     if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(s)) return false;
     if (s.indexOf('--') >= 0) return false;
@@ -63,6 +64,9 @@
     if (sub.length > 6) {
       return { ok: false, error: 'Access denied: path exceeds maximum sandbox depth.' };
     }
+    if (!isValidAppSlug(sub[0])) {
+      return { ok: false, error: 'Access denied: invalid app slug.' };
+    }
     for (var i = 0; i < sub.length; i++) {
       var seg = sub[i];
       if (!seg || seg.length > 80 || seg.charAt(0) === '.' || seg.charAt(seg.length - 1) === '.' || !/^[a-z0-9._-]+$/.test(seg)) {
@@ -75,9 +79,7 @@
   function normalizeBundleRelPath(baseFile, ref) {
     var raw = String(ref || '').trim();
     if (!raw) return null;
-    // Reject external URLs, protocol-relative, data/javascript/blob schemes, or hash-only refs
     if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(raw)) return null;
-    // Strip query/hash suffix on local relative asset paths
     raw = raw.split('#')[0].split('?')[0];
     if (!raw || raw.indexOf('\\') >= 0 || raw.indexOf('%') >= 0) return null;
     var baseParts = [];
@@ -92,7 +94,7 @@
       var seg = segs[i];
       if (!seg || seg === '.') continue;
       if (seg === '..') {
-        if (!out.length) return null; // Never escape bundle root
+        if (!out.length) return null;
         out.pop();
         continue;
       }
@@ -136,9 +138,14 @@
   }
 
   function parseAttr(tagStr, attrName) {
-    var re = new RegExp('\\b' + attrName + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s>]+))', 'i');
+    var re = new RegExp('(?:^|\\s)' + attrName + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s>]+))', 'i');
     var m = re.exec(tagStr);
     return m ? (m[1] !== undefined ? m[1] : (m[2] !== undefined ? m[2] : (m[3] || ''))) : '';
+  }
+
+  function hasBoolAttr(tagStr, attrName) {
+    var re = new RegExp('(?:^|\\s)' + attrName + '(?:\\s*=\\s*(?:"[^"]*"|\'[^\']*\'|[^\\s>]+))?(?=\\s|$|>)', 'i');
+    return re.test(tagStr);
   }
 
   function buildBridgeScript(slug, filesMap, bridgeNonce) {
@@ -158,6 +165,7 @@
       'listFiles:function(){return Object.keys(F);},' +
       'readFile:function(p){var k=String(p||"").replace(/^\\.\\//,"").replace(/^\\//,"").toLowerCase();return Object.prototype.hasOwnProperty.call(F,k)?F[k]:null;}' +
       '}),writable:false,configurable:false});}catch(e){}' +
+      'document.addEventListener("click",function(ev){var el=ev.target&&ev.target.closest?ev.target.closest("a[href]"):null;if(el){var h=el.getAttribute("href")||"";if(h&&h.charAt(0)!=="#"){ev.preventDefault();}}},true);' +
       'window.addEventListener("error",function(ev){' +
       'var msg=(ev&&ev.message)?String(ev.message):"Runtime error";' +
       'var loc=(ev&&ev.lineno)?(" (line "+ev.lineno+")"):"";' +
@@ -167,7 +175,6 @@
       'var r=ev&&ev.reason;var msg=(r&&r.message)?String(r.message):String(r||"Unhandled promise rejection");' +
       'post("error",{message:msg});' +
       '});' +
-      'window.addEventListener("DOMContentLoaded",function(){post("ready",{title:document.title||D.slug});});' +
       '})();<\/script>'
     );
   }
@@ -187,17 +194,19 @@
       var f = files[i];
       if (!f || !f.path) continue;
       var rel = String(f.path).replace(/^\/+/, '').toLowerCase();
-      if (rel.indexOf('..') >= 0 || hasSensitiveToken(rel)) continue;
+      if (rel.indexOf('..') >= 0 || rel.indexOf('\\') >= 0) continue;
       byPath[rel] = f;
       readableFiles[rel] = typeof f.content === 'string' ? f.content : '';
       if (rel === entryPref) htmlEntry = f;
     }
     if (!htmlEntry) {
-      if (byPath['index.html']) htmlEntry = byPath['index.html'];
-      else {
-        for (var j = 0; j < files.length; j++) {
-          if (files[j] && /\.html?$/i.test(String(files[j].path || ''))) {
-            htmlEntry = files[j];
+      if (byPath['index.html']) {
+        htmlEntry = byPath['index.html'];
+      } else {
+        var keys = Object.keys(byPath);
+        for (var j = 0; j < keys.length; j++) {
+          if (/\.html?$/i.test(keys[j])) {
+            htmlEntry = byPath[keys[j]];
             break;
           }
         }
@@ -206,16 +215,20 @@
 
     var cspMeta = '<meta http-equiv="Content-Security-Policy" content="' + escapeHtml(SANDBOX_CSP) + '">';
     var bridge = buildBridgeScript(slug, readableFiles, opts.bridgeNonce || '');
+    // Prepending doctype + CSP meta + bridge as the VERY FIRST bytes guarantees
+    // the HTML5 parser activates CSP before any author comment, <script>, or
+    // markup can ever run (defeating comment-<head> and pre-<head> bypasses).
+    var prologue = '<!doctype html>' + cspMeta + '\n' + bridge + '\n';
 
     if (!htmlEntry) {
-      var listItems = files.map(function(x) {
-        return '<li><code>' + escapeHtml(x.path) + '</code></li>';
+      var listItems = Object.keys(byPath).map(function(k) {
+        return '<li><code>' + escapeHtml(k) + '</code></li>';
       }).join('');
       return (
-        '<!doctype html><html><head><meta charset="utf-8">' + cspMeta +
+        prologue +
+        '<html><head><meta charset="utf-8">' +
         '<title>' + escapeHtml(title) + '</title>' +
         '<style>body{font-family:system-ui,-apple-system,sans-serif;padding:24px;color:#e5e7eb;background:#111827;margin:0}h1{font-size:18px;margin:0 0 8px}p{color:#9ca3af;font-size:14px}ul{padding-left:20px;color:#d1d5db;font-size:13px}</style>' +
-        bridge +
         '</head><body><h1>' + escapeHtml(title) + '</h1>' +
         '<p>No HTML entry file (<code>index.html</code>) found yet in <code>/apps/ai-apps/' + escapeHtml(slug) + '</code>.</p>' +
         (listItems ? '<ul>' + listItems + '</ul>' : '') +
@@ -226,14 +239,17 @@
     var entryRel = String(htmlEntry.path || 'index.html').replace(/^\/+/, '').toLowerCase();
     var html = String(htmlEntry.content || '');
 
-    // Strip any author-supplied CSP meta or <base> tag so sandbox CSP and relative paths cannot be overridden
+    // Strip any leading <!doctype ...>, author CSP meta, and <base> tags
+    html = html.replace(/^\s*<!doctype\b[^>]*>\s*/i, '');
     html = html.replace(/<meta\b[^>]*http-equiv\s*=\s*(?:"content-security-policy"|'content-security-policy'|content-security-policy)[^>]*>/gi, '');
     html = html.replace(/<base\b[^>]*>/gi, '');
 
-    // Inline relative <link rel="stylesheet" href="..."> tags from bundle files
+    // Handle <link> tags: inline local stylesheets, strip dns-prefetch/preconnect/external links
     html = html.replace(/<link\b[^>]*>/gi, function(tag) {
       var relAttr = parseAttr(tag, 'rel').toLowerCase();
-      if (relAttr.indexOf('stylesheet') < 0) return tag;
+      if (relAttr.indexOf('stylesheet') < 0) {
+        return '<!-- stripped non-stylesheet link -->';
+      }
       var href = parseAttr(tag, 'href');
       var target = normalizeBundleRelPath(entryRel, href);
       if (!target || !byPath[target]) {
@@ -242,17 +258,23 @@
       return '<style data-sandbox-src="' + escapeHtml(target) + '">\n' + escapeInlineStyle(byPath[target].content) + '\n</style>';
     });
 
-    // Inline relative <script src="..."></script> tags from bundle files
-    html = html.replace(/<script\b([^>]*)>\s*<\/script>/gi, function(full, attrs) {
+    // Inline relative <script src="..."> tags as base64 data: URLs so defer,
+    // async, and type="module" semantics are preserved and closing-tag escaping
+    // edge cases inside JS source cannot occur.
+    html = html.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, function(full, attrs) {
       var src = parseAttr(attrs, 'src');
       if (!src) return full;
       var target = normalizeBundleRelPath(entryRel, src);
       if (!target || !byPath[target]) {
         return '<!-- blocked external/missing script: ' + escapeHtml(src) + ' -->';
       }
+      var b64 = utf8ToBase64(byPath[target].content);
       var typeAttr = parseAttr(attrs, 'type');
-      var typePart = (typeAttr && typeAttr.toLowerCase() === 'module') ? ' type="module"' : '';
-      return '<script' + typePart + ' data-sandbox-src="' + escapeHtml(target) + '">\n' + escapeInlineScript(byPath[target].content) + '\n<\/script>';
+      var kept = '';
+      if (typeAttr && typeAttr.toLowerCase() === 'module') kept += ' type="module"';
+      if (hasBoolAttr(attrs, 'defer')) kept += ' defer';
+      if (hasBoolAttr(attrs, 'async')) kept += ' async';
+      return '<script' + kept + ' data-sandbox-src="' + escapeHtml(target) + '" src="data:text/javascript;base64,' + b64 + '"><\/script>';
     });
 
     // Inline relative SVG image <img src="..."> tags from bundle files
@@ -264,22 +286,16 @@
       if (ct.indexOf('svg') >= 0 || /\.svg$/i.test(target)) {
         var b64 = utf8ToBase64(byPath[target].content);
         if (b64) {
-          return tag.replace(/\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, 'src="data:image/svg+xml;base64,' + b64 + '"');
+          return tag.replace(/(^|\s)src\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, '$1src="data:image/svg+xml;base64,' + b64 + '"');
         }
       }
       return tag;
     });
 
-    // Inject strict CSP meta + sandbox bridge right after <head> (or wrap if fragment)
-    var inject = cspMeta + '\n' + bridge + '\n';
-    if (/<head\b[^>]*>/i.test(html)) {
-      html = html.replace(/<head\b[^>]*>/i, function(m) { return m + '\n' + inject; });
-    } else if (/<html\b[^>]*>/i.test(html)) {
-      html = html.replace(/<html\b[^>]*>/i, function(m) { return m + '\n<head><meta charset="utf-8">\n' + inject + '</head>'; });
-    } else {
-      html = '<!doctype html><html><head><meta charset="utf-8">\n' + inject + '<title>' + escapeHtml(title) + '</title></head><body>\n' + html + '\n</body></html>';
+    if (/<html\b/i.test(html)) {
+      return prologue + html;
     }
-    return html;
+    return prologue + '<html><head><meta charset="utf-8"><title>' + escapeHtml(title) + '</title></head><body>\n' + html + '\n</body></html>';
   }
 
   function formatBytes(n) {
@@ -289,10 +305,21 @@
     return (num / (1024 * 1024)).toFixed(2) + ' MB';
   }
 
+  function parseArgsObject(raw) {
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        var dec = JSON.parse(raw);
+        if (dec && typeof dec === 'object' && !Array.isArray(dec)) return dec;
+      } catch (e) {}
+    }
+    return {};
+  }
+
   function formatToolActivity(ev) {
     ev = ev || {};
     var name = String(ev.name || '');
-    var args = (ev.arguments && typeof ev.arguments === 'object') ? ev.arguments : {};
+    var args = parseArgsObject(ev.arguments);
     var target = '';
     if (args.path && args.name) target = String(args.path).replace(/\/$/, '') + '/' + String(args.name);
     else if (args.path) target = String(args.path);

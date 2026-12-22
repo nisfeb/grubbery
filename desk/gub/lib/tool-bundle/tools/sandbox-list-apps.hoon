@@ -52,13 +52,17 @@
       ?~  v  ''
       ?.  ?=([%s *] u.v)  ''
       p.u.v
+    =/  valid-files=(list [rail:tarball sang:tarball])
+      %+  skim  files
+      |=  [r=rail:tarball s=sang:tarball]
+      &(!(is-boom:tarball s) ?=(%& -:(validate-filename:sfs name.r |)))
     =/  title=@t
-      =/  t=@t  (get-mf 'title')
+      =/  t=@t  (clean-meta:sfs (get-mf 'title') 80)
       ?:(=('' t) slug t)
-    =/  desc=@t  (get-mf 'description')
+    =/  desc=@t  (clean-meta:sfs (get-mf 'description') 240)
     =/  entry=@t
-      =/  e=@t  (get-mf 'entry')
-      ?:  !=('' e)  e
+      =/  ve=(unit @ta)  (validate-manifest-entry:sfs (get-mf 'entry'))
+      ?^  ve  u.ve
       ?:(has-index 'index.html' '')
     :-  ~
     %-  pairs:enjs:format
@@ -68,7 +72,7 @@
         ['path' s+(rap 3 '/apps/ai-apps/' slug ~)]
         ['url' s+(rap 3 '/apps/grubbery/ai-apps/' slug ~)]
         ['entry' s+entry]
-        ['file_count' (numb:enjs:format (lent files))]
+        ['file_count' (numb:enjs:format (lent valid-files))]
     ==
   (pure:m [%text (en:json:html [%a items])])
 --
