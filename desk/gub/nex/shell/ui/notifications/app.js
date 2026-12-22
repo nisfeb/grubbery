@@ -165,14 +165,19 @@ function render(focusHint) {
     card.dataset.noteId = String(n.id || '');
     card.dataset.kind = kind;
 
+    var targetUrl = IU.resolveTargetUrl
+      ? IU.resolveTargetUrl(n, kind, appInfo)
+      : (IU.safeNoteUrl ? IU.safeNoteUrl(n, kind) : (md.url && IU.safeUrl(md.url) ? md.url : ''));
+
+    var openNote = function () {
+      if (!acked) ack(n.id);
+      if (targetUrl) window.open(targetUrl, '_blank', 'noopener');
+    };
+
     var mainBtn = document.createElement('button');
     mainBtn.type = 'button';
     mainBtn.className = 'note-main-btn';
-    mainBtn.onclick = function () {
-      if (!acked) ack(n.id);
-      var targetUrl = IU.safeNoteUrl ? IU.safeNoteUrl(n, kind) : (md.url && IU.safeUrl(md.url) ? md.url : '');
-      if (targetUrl) window.open(targetUrl, '_blank', 'noopener');
-    };
+    mainBtn.onclick = openNote;
     mainBtn.appendChild(IU.createIconEl(document, appInfo, kind, null, 'note-icon'));
 
     var main = document.createElement('span');
@@ -214,19 +219,34 @@ function render(focusHint) {
 
     var acts = document.createElement('div');
     acts.className = 'note-actions';
+    if (targetUrl) {
+      var go = document.createElement('button');
+      go.type = 'button';
+      go.className = 'hdr-btn act-icon act-goto';
+      go.dataset.action = 'goto';
+      go.title = 'Go to';
+      go.innerHTML = IU.SVGS.goto;
+      go.setAttribute('aria-label', 'Go to: ' + copy.title);
+      go.onclick = function (e) { e.stopPropagation(); openNote(); };
+      acts.appendChild(go);
+    }
     if (!acked) {
       var b = document.createElement('button');
       b.type = 'button';
-      b.className = 'hdr-btn act-read';
-      b.textContent = 'Mark as read';
+      b.className = 'hdr-btn act-icon act-read';
+      b.dataset.action = 'read';
+      b.title = 'Mark as read';
+      b.innerHTML = IU.SVGS.check;
       b.setAttribute('aria-label', 'Mark as read: ' + copy.title);
       b.onclick = function (e) { e.stopPropagation(); ack(n.id); };
       acts.appendChild(b);
     }
     var t = document.createElement('button');
     t.type = 'button';
-    t.className = 'hdr-btn act-clear';
-    t.textContent = 'Clear';
+    t.className = 'hdr-btn act-icon act-clear';
+    t.dataset.action = 'clear';
+    t.title = 'Clear';
+    t.innerHTML = IU.SVGS.clear;
     t.setAttribute('aria-label', 'Clear: ' + copy.title);
     t.onclick = function (e) { e.stopPropagation(); clearNote(n.id); };
     acts.appendChild(t);

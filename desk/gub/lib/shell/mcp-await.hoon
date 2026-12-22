@@ -45,4 +45,39 @@
   :~  ['type' s+'error']
       ['message' s+(cat 3 'the tool crashed:\0a' (render-tang:build u.bang))]
   ==
+::  +await-done-timed: like +await-done, but bounded by a deadline timer so a
+::  hung third-party tool cannot pin an AI fiber indefinitely. Returns ~ on timeout.
+::
+++  await-done-timed
+  |=  [=road:tarball watch=path span=@dr]
+  =/  m  (fiber:fiber:nexus ,(unit json))
+  ^-  form:m
+  ;<  now=@da  bind:m  get-time:io
+  ;<  dead-wir=wire  bind:m  (nonce:io /mcp-deadline)
+  ;<  ~  bind:m  (set-timer:io dead-wir (add now span))
+  |-
+  ;<  =view:nexus  bind:m  (peek:io road ~)
+  =/  st=tool-state:tools
+    ?.  ?=([%file *] view)  *tool-state:tools
+    =/  got  (mole |.(!<(tool-state:tools (need-vase:tarball sang.view))))
+    ?~(got *tool-state:tools u.got)
+  ?:  =(%done step.st)
+    ?^  update.st
+      ;<  ~  bind:m  (cancel-timer:io dead-wir)
+      (pure:m `u.update.st)
+    ;<  nw=news-or-wake:io  bind:m  (take-news-or-wake-on:io watch dead-wir)
+    ?:  ?=(%wake -.nw)  (pure:m ~)
+    $
+  =/  bang=(unit tang)  ?.(?=([%file *] view) ~ bang.view)
+  ?~  bang
+    ;<  nw=news-or-wake:io  bind:m  (take-news-or-wake-on:io watch dead-wir)
+    ?:  ?=(%wake -.nw)  (pure:m ~)
+    $
+  ;<  ~  bind:m  (cancel-timer:io dead-wir)
+  %-  pure:m
+  :-  ~
+  %-  pairs:enjs:format
+  :~  ['type' s+'error']
+      ['message' s+(cat 3 'the tool crashed:\0a' (render-tang:build u.bang))]
+  ==
 --

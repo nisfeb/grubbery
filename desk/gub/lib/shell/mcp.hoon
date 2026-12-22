@@ -35,6 +35,7 @@
 /<  mcp-rpc    /lib/mcp-rpc.hoon
 /<  tools      /lib/tools.hoon
 /<  mcp-await  /lib/shell/mcp-await.hoon
+/<  sfs        /lib/shell/sandbox-fs.hoon
 |%
 ::  +tools-bole: the /tools mount. The live tools/code subtree is read
 ::  from the shell's ball and the bundle merged onto it, bundle winning
@@ -313,55 +314,167 @@
   |=  pj=json
   ^-  parameter-def:tools
   [(str-to-ptype (get-str 'type' pj)) (get-str 'description' pj)]
+::  +code-tree-soft: single %code dart for an entire directory subtree;
+::  returns ~ on veto or non-directory answer (never crashes or hangs).
+::
+++  code-tree-soft
+  |=  =road:tarball
+  =/  m  (fiber:fiber:nexus ,(unit (axal (map @ta built:nexus))))
+  ^-  form:m
+  ;<  =wire  bind:m  (nonce:io /code-tree)
+  ;<  ~  bind:m  (send-dart:io %node wire road %code ~)
+  |=  =input:fiber:nexus
+  :+  ~  q.state.input
+  ?+  in.input  [%skip ~]
+      ~  [%wait ~]
+      [~ %veto *]
+    ?.  ?=([%node *] dart.u.in.input)  [%skip ~]
+    ?.  =(wire wire.dart.u.in.input)  [%skip ~]
+    [%done ~]
+      [~ %code * *]
+    ?.  =(wire wire.u.in.input)  [%skip ~]
+    ?.  ?=(%& -.res.u.in.input)  [%done ~]
+    [%done `p.res.u.in.input]
+  ==
 ::  +scan-namespace: every compiled tool under a /code/lib/tools dir
-::  named by absolute path (another nexus's tools, read directly). A
-::  dir a weir hides from us holds no tools.
+::  named by absolute path (another nexus's tools, read in one %code
+::  dart). A dir a weir hides from us holds no tools.
 ::
 ++  scan-namespace
   |=  root=path
   =/  m  (fiber:fiber:nexus ,(map @t tool:tools))
   ^-  form:m
-  ;<  src-view=(unit view:nexus)  bind:m
-    (peek-soft:io [%& %| root] ~)
-  ?.  ?=([~ %ball *] src-view)
-    (pure:m ~)
-  =/  pairs=(list [sub=path file=@ta])
-    (ball-code-files ~ ball.u.src-view)
-  =/  result=(map @t tool:tools)  ~
-  |-
-  ?~  pairs  (pure:m result)
-  =/  [sub=path file=@ta]  i.pairs
-  ;<  res=built:nexus  bind:m
-    (get-code-full:io [%& %& (weld root sub) (strip-hoon:tools file)])
-  ?.  ?=(%vase -.res)  $(pairs t.pairs)
+  ;<  tree=(unit (axal (map @ta built:nexus)))  bind:m
+    (code-tree-soft [%& %| root])
+  ?~  tree  (pure:m ~)
+  %-  pure:m
+  %+  roll  ~(tap of u.tree)
+  |=  [[sub=path node=(map @ta built:nexus)] acc=(map @t tool:tools)]
+  %+  roll  ~(tap by node)
+  |=  [[file=@ta res=built:nexus] inner=_acc]
+  ?.  ?=(%vase -.res)  inner
   =/  got=(each tool:tools tang)
     (mule |.(!<(tool:tools vase.res)))
-  ?.  ?=(%& -.got)  $(pairs t.pairs)
-  $(pairs t.pairs, result (~(put by result) (derive-name:tools sub file) p.got))
-::  +find-tools-nexuses: the path of every tools nexus we can see but
-::  .own, read off one deep peek of the root. A subtree a weir hides is
-::  left out, and so is any tools nexus inside another.
+  ?.  ?=(%& -.got)  inner
+  (~(put by inner) (derive-name:tools sub file) p.got)
+::  +peek-shallow-soft: shallow peek of one directory (no recursion, veto -> ~)
+::
+++  peek-shallow-soft
+  |=  =road:tarball
+  =/  m  (fiber:fiber:nexus ,(unit view:nexus))
+  ^-  form:m
+  ;<  w=wire  bind:m  (nonce:io /peek-sh)
+  ;<  ~  bind:m  (send-dart:io %node w road %peek ~ ~ %.n)
+  |=  =input:fiber:nexus
+  :+  ~  q.state.input
+  ?+  in.input  [%skip ~]
+      ~  [%wait ~]
+      [~ %veto *]
+    ?.  ?=([%node *] dart.u.in.input)  [%skip ~]
+    ?.  =(w wire.dart.u.in.input)  [%skip ~]
+    [%done ~]
+      [~ %peek * *]
+    ?.(=(w wire.u.in.input) [%skip ~] [%done `view.u.in.input])
+  ==
+::  +skip-scan-dir: large data/code directories that never hold child tools nexuses
+::
+++  skip-scan-dir
+  |=  seg=@ta
+  ^-  ?
+  ?|  =('code' seg)      =('runs' seg)     =('repos' seg)
+      =('data' seg)      =('cache' seg)    =('desks' seg)
+      =('ui' seg)        =('tiles' seg)    =('sync' seg)
+      =('permit' seg)    =('ai-apps' seg)  =('requests' seg)
+      =('blobs' seg)     =('files' seg)    =('mail' seg)
+      =('messages' seg)  =('events' seg)   =('pages' seg)
+      =('memories' seg)
+  ==
+::  +find-desk-tools-nexuses: shallow-walk desk-installed app nexuses at
+::  /apps/shell/desks/<desk>/desk/data/<nexus> (plus /desk/tools) so
+::  desk-installed apps' [/ %tools] nexuses are discovered without ever
+::  deep-peeking large data directories.
+::
+++  find-desk-tools-nexuses
+  |=  own=path
+  =/  m  (fiber:fiber:nexus ,(list path))
+  ^-  form:m
+  ;<  dv=(unit view:nexus)  bind:m  (peek-shallow-soft [%& %| /apps/shell/desks])
+  ?.  ?=([~ %ball *] dv)  (pure:m ~)
+  =/  desks=(list @ta)  (sort ~(tap in ~(key by dir.ball.u.dv)) aor)
+  =|  found=(list path)
+  |-  ^-  form:m
+  ?~  desks  (pure:m (flop found))
+  =/  d=@ta  i.desks
+  ::  Check direct /desk/tools if a desk exposes tools at root
+  =/  dtools=path  /apps/shell/desks/[d]/desk/tools
+  ;<  dtv=(unit view:nexus)  bind:m  (peek-shallow-soft [%& %| dtools])
+  =?  found
+      ?&  ?=([~ %ball *] dtv)
+          ?=(^ fil.ball.u.dtv)
+          =(`[/ %tools] neck.u.fil.ball.u.dtv)
+          !=(dtools own)
+      ==
+    [dtools found]
+  ::  Shallow-list /apps/shell/desks/<desk>/desk/data/<nexus>
+  ;<  sv=(unit view:nexus)  bind:m
+    (peek-shallow-soft [%& %| /apps/shell/desks/[d]/desk/data])
+  ?.  ?=([~ %ball *] sv)  $(desks t.desks)
+  =/  subs=(list @ta)  (sort ~(tap in ~(key by dir.ball.u.sv)) aor)
+  |-  ^-  form:m
+  ?~  subs  ^$(desks t.desks)
+  =/  root=path  /apps/shell/desks/[d]/desk/data/[i.subs]
+  ;<  rv=(unit view:nexus)  bind:m  (peek-shallow-soft [%& %| root])
+  ?:  ?&  ?=([~ %ball *] rv)
+          ?=(^ fil.ball.u.rv)
+          =(`[/ %tools] neck.u.fil.ball.u.rv)
+          !=(root own)
+      ==
+    $(subs t.subs, found [root found])
+  =/  tpath=path  (snoc root %tools)
+  ;<  tv=(unit view:nexus)  bind:m  (peek-shallow-soft [%& %| tpath])
+  =?  found
+      ?&  ?=([~ %ball *] tv)
+          ?=(^ fil.ball.u.tv)
+          =(`[/ %tools] neck.u.fil.ball.u.tv)
+          !=(tpath own)
+      ==
+    [tpath found]
+  $(subs t.subs)
+::  +find-tools-nexuses: the path of every tools nexus we can see under /apps
+::  (excluding .own), combining a depth-3 shallow walk of /apps with a
+::  shallow walk of desk-installed apps under /apps/shell/desks/*/desk/data/*.
 ::
 ++  find-tools-nexuses
   |=  own=path
   =/  m  (fiber:fiber:nexus ,(list path))
   ^-  form:m
-  ;<  got=(unit view:nexus)  bind:m  (peek-soft:io [%& %| /] ~)
-  ?.  ?=([~ %ball *] got)  (pure:m ~)
-  %-  pure:m
-  %+  skip  (tools-folds / ball.u.got)
-  |=(at=path =(at own))
-::  +tools-folds: the paths of the tools nexuses in .bal, which sits at .at
-::
-++  tools-folds
-  |=  [at=path bal=ball:tarball]
-  ^-  (list path)
-  ?:  ?&(?=(^ fil.bal) =(`[/ %tools] neck.u.fil.bal))  ~[at]
-  %-  zing
-  %+  turn  ~(tap by dir.bal)
-  |=([nam=@ta kid=ball:tarball] (tools-folds (snoc at nam) kid))
-::  +gather-all-tools: what /grubbery/tools/all lists. Our own tools by
-::  their names, and every other tools nexus's as <nexus>/<name>.
+  =/  queue=(list [at=path depth=@ud])  ~[[/apps 0]]
+  =|  found=(list path)
+  |-  ^-  form:m
+  ?~  queue
+    ;<  desk-found=(list path)  bind:m  (find-desk-tools-nexuses own)
+    =/  seen=(set path)  (silt found)
+    =/  merged=(list path)
+      %+  weld  (flop found)
+      (skip desk-found |=(p=path (~(has in seen) p)))
+    (pure:m merged)
+  =/  [at=path depth=@ud]  i.queue
+  ;<  got=(unit view:nexus)  bind:m  (peek-shallow-soft [%& %| at])
+  ?.  ?=([~ %ball *] got)  $(queue t.queue)
+  =/  bal=ball:tarball  ball.u.got
+  ?:  ?&(?=(^ fil.bal) =(`[/ %tools] neck.u.fil.bal))
+    ?:  =(at own)  $(queue t.queue)
+    $(queue t.queue, found [at found])
+  ?:  (gte depth 3)  $(queue t.queue)
+  =/  kids=(list @ta)
+    %+  skip  (sort ~(tap in ~(key by dir.bal)) aor)
+    skip-scan-dir
+  =/  next=(list [path @ud])
+    (turn kids |=(k=@ta [(snoc at k) +(depth)]))
+  $(queue (weld next t.queue))
+::  +gather-all-tools: what /grubbery/tools/all and Grubbery AI list.
+::  Our own tools by their names, and every other visible [/ %tools]
+::  nexus's as <nexus>/<name> (each runs under its own nexus's weir).
 ::
 ++  gather-all-tools
   |=  [=rail:tarball own=path]
@@ -382,10 +495,7 @@
 ::  +nexus-names: a short name for each tools nexus, unique among them.
 ::  A nexus is named for the dir it serves, its path less a last /tools,
 ::  each segment cut at its first dot (wallet.wallet_app is wallet), by
-::  the fewest trailing segments no other dir shares at the same length:
-::  /apps/nostr/tools is nostr, unless another nostr makes it apps/nostr.
-::  A dir no suffix sets apart goes by its whole path, dots kept. A name
-::  can change when another nexus appears.
+::  the fewest trailing segments no other dir shares at the same length.
 ::
 ++  nexus-names
   |=  ats=(list path)
@@ -460,10 +570,130 @@
   %+  roll  ~(tap by dir.bal)
   |=  [[nam=@ta kid=ball:tarball] acc=_here]
   (weld acc (ball-code-files (snoc sub nam) kid))
+::  +invoke-tool: execute any MCP tool by name (shell's own or another
+::  visible [/ %tools] nexus as <nexus>/<tool>). Every external tool runs
+::  strictly inside its own [/ %tools] nexus under its own weir.
+::  Returns [%ok text], [%unknown msg], or [%error msg].
+::
+++  invoke-tool
+  |=  [=rail:tarball own=path tid=@ta tool-name=@t arguments=json span=(unit @dr)]
+  =/  m  (fiber:fiber:nexus ,$%([%ok text=@t] [%unknown msg=@t] [%error msg=@t]))
+  ^-  form:m
+  =/  split  (split-name tool-name)
+  ;<  at=(unit path)  bind:m
+    =/  n  (fiber:fiber:nexus ,(unit path))
+    ?~  nexus.split  (pure:n ~)
+    ::  Pin shell's own notifications tools nexus strictly (fail closed if missing)
+    ?:  &(=('notifications' u.nexus.split) ?=(^ own))
+      =/  notif-path=path  (welp (snip `path`own) /notifications/tools)
+      ;<  ok=?  bind:n  (peek-exists:io [%& %| notif-path])
+      ?:(ok (pure:n `notif-path) (pure:n ~))
+    ;<  others=(list path)  bind:n  (find-tools-nexuses own)
+    (pure:n (~(get by (nexus-names others)) u.nexus.split))
+  ?:  &(?=(^ nexus.split) ?=(~ at))
+    (pure:m [%unknown (cat 3 'Unknown tool: ' tool-name)])
+  =/  run-road=road:tarball
+    ?~  at  (nex-road:io rail [%& /tools/runs tid])
+    [%& %& (snoc u.at %runs) tid]
+  =/  call-road=road:tarball
+    ?~  at  (nex-road:io rail [%& /tools %'main.sig'])
+    [%& %& u.at %'main.sig']
+  =/  call-body=json
+    %-  pairs:enjs:format
+    :~  ['cmd' s+'call']
+        ['id' s+tid]
+        ['name' s+tool.split]
+        ['arguments' arguments]
+    ==
+  ;<  kept=?  bind:m  (keep-or-veto /watch run-road)
+  ?.  kept
+    (pure:m [%error (cat 3 'Not allowed to reach the tools nexus of ' tool-name)])
+  ;<  exists=?  bind:m  (peek-exists:io run-road)
+  ;<  err=(unit tang)  bind:m
+    ?:  exists  (pure:(fiber:fiber:nexus ,(unit tang)) ~)
+    (poke-soft:io call-road [[/ %json] call-body])
+  ?^  err
+    ;<  ~  bind:m  (drop:io /watch run-road)
+    (pure:m [%error (cat 3 'The tools nexus refused the call to ' tool-name)])
+  ;<  mupd=(unit json)  bind:m
+    ?~  span
+      ;<  u=json  bind:(fiber:fiber:nexus ,(unit json))
+        (await-done:mcp-await run-road /watch)
+      (pure:(fiber:fiber:nexus ,(unit json)) `u)
+    (await-done-timed:mcp-await run-road /watch u.span)
+  ;<  ~  bind:m  (drop:io /watch run-road)
+  ;<  *  bind:m
+    %+  poke-soft:io  call-road
+    [[/ %json] (pairs:enjs:format ~[['cmd' s+'cull'] ['id' s+tid]])]
+  ?~  mupd
+    (pure:m [%error (cat 3 'Tool execution timed out: ' tool-name)])
+  =/  upd=json  u.mupd
+  =/  result-type=(unit json)  (~(get jo:json-utils upd) /type)
+  ?:  ?=([~ %s %'error'] result-type)
+    =/  msg=@t
+      (fall (mole |.((~(dog jo:json-utils upd) /message so:dejs:format))) 'tool error')
+    (pure:m [%error msg])
+  ?:  ?=([~ %s %'mime'] result-type)
+    =/  mt=@t
+      (fall (mole |.((~(dog jo:json-utils upd) /'media_type' so:dejs:format))) 'application/octet-stream')
+    (pure:m [%ok (cat 3 'Binary/media tool result: ' mt)])
+  =/  txt=@t
+    (fall (mole |.((~(dog jo:json-utils upd) /text so:dejs:format))) '')
+  (pure:m [%ok txt])
+::  +run-sandbox-tool: execute one allowlisted sandbox_* tool through
+::  this shell's own /tools nexus under the Option A security boundary.
+::  Validates tool name and every path/file argument BEFORE spawning a
+::  run grub, enforces a 30s timeout, scrubs secrets from output, and
+::  always culls the finished run grub.
+::
+++  run-sandbox-tool
+  |=  [=rail:tarball run-id=@ta tool-name=@t args=(map @t json)]
+  =/  m  (fiber:fiber:nexus ,(each [text=@t slug=(unit @ta)] @t))
+  ^-  form:m
+  =/  checked=(each (unit @ta) @t)  (validate-tool-args:sfs tool-name args)
+  ?:  ?=(%| -.checked)
+    (pure:m [%| p.checked])
+  =/  run-road=road:tarball   (nex-road:io rail [%& /tools/runs run-id])
+  =/  call-road=road:tarball  (nex-road:io rail [%& /tools %'main.sig'])
+  =/  call-body=json
+    %-  pairs:enjs:format
+    :~  ['cmd' s+'call']
+        ['id' s+run-id]
+        ['name' s+tool-name]
+        ['arguments' [%o args]]
+    ==
+  ;<  watch-wir=wire  bind:m  (nonce:io /sfs-watch)
+  ;<  kept=?  bind:m  (keep-or-veto watch-wir run-road)
+  ?.  kept
+    (pure:m [%| 'Could not watch sandbox tool execution'])
+  ;<  err=(unit tang)  bind:m
+    (poke-soft:io call-road [[/ %json] call-body])
+  ?^  err
+    ;<  ~  bind:m  (drop:io watch-wir run-road)
+    (pure:m [%| (cat 3 'Failed to start sandbox tool ' tool-name)])
+  ;<  done=(unit json)  bind:m
+    ((with-timeout:io ,json) /sfs-timeout ~s30 (await-done:mcp-await run-road watch-wir))
+  ;<  ~  bind:m  (drop:io watch-wir run-road)
+  ;<  *  bind:m
+    %+  poke-soft:io  call-road
+    [[/ %json] (pairs:enjs:format ~[['cmd' s+'cull'] ['id' s+run-id]])]
+  ?~  done
+    (pure:m [%| (cat 3 'Sandbox tool timed out: ' tool-name)])
+  =/  rtype=(unit json)  (~(get jo:json-utils u.done) /type)
+  ?:  ?=([~ %s %'error'] rtype)
+    =/  msg=@t
+      (fall (~(deg jo:json-utils u.done) /message so:dejs:format) 'Sandbox tool failed')
+    (pure:m [%| (scrub-secrets:sfs msg)])
+  =/  txt=@t
+    (fall (~(deg jo:json-utils u.done) /text so:dejs:format) '')
+  (pure:m [%& (scrub-secrets:sfs txt) p.checked])
 ::  +serve-request: one HTTP request at /grubbery/tools, from the
 ::  shell's request grub. GET serves the page and its data routes;
 ::  POST is JSON-RPC: tools/call runs through the /tools child, the
 ::  protocol methods are answered inline.
+::  POST /grubbery/tools/sandbox (and /grubbery/mcp/sandbox) restricts
+::  discovery and execution strictly to the allowlisted sandbox_* tools
+::  under /apps/ai-apps (Option A interim security boundary).
 ::
 ++  serve-request
   |=  =rail:tarball
@@ -540,7 +770,10 @@
       (send-simple:http-res:io eyre-id [[404 ~] `(as-octs:mimes:html 'Not found')])
     =/  =mime  !<(mime (need-vase:tarball sang.fv))
     (send-simple:http-res:io eyre-id (mime-response:http-utils mime))
-  ::  Parse JSON body
+  ::  Parse JSON body (reject unknown POST suffixes so /sandbox/foo never
+  ::  falls through to the unrestricted endpoint)
+  ?.  |(?=(~ suffix) ?=([%all ~] suffix) ?=([%sandbox ~] suffix))
+    (send-simple:http-res:io eyre-id [[404 ~] `(as-octs:mimes:html 'Not found')])
   =/  bod=(unit octs)  body.request.req
   ?~  bod
     (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'Missing body')])
@@ -548,7 +781,24 @@
   ?~  parsed
     (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'Invalid JSON')])
   ::  tools/call: create tool grub, watch for result, respond
+  =/  sandbox=?  ?=([%sandbox ~] suffix)
   =/  method=(unit json)  (~(get jo:json-utils u.parsed) /method)
+  ::  On /grubbery/tools/sandbox, strictly allow only the documented MCP
+  ::  methods so batch arrays or extra methods cannot bypass the allowlist.
+  ?:  ?&  sandbox
+          ?!  ?|  ?=([~ %s %'initialize'] method)
+                  ?=([~ %s %'notifications/initialized'] method)
+                  ?=([~ %s %'ping'] method)
+                  ?=([~ %s %'tools/list'] method)
+                  ?=([~ %s %'tools/call'] method)
+              ==
+      ==
+    =/  id=(unit json)  (~(get jo:json-utils u.parsed) /id)
+    %+  send-json  eyre-id
+    (rpc-error:mcp-rpc rpc-method-not-found:mcp-rpc 'Method not permitted on sandbox MCP endpoint' id)
+  ?:  &(sandbox ?=([~ %s %'ping'] method))
+    =/  id=(unit json)  (~(get jo:json-utils u.parsed) /id)
+    (send-json eyre-id (rpc-result:mcp-rpc [%o ~] id))
   ?:  ?=([~ %s %'tools/call'] method)
     =/  id=(unit json)  (~(get jo:json-utils u.parsed) /id)
     =/  params=(unit json)  (~(get jo:json-utils u.parsed) /params)
@@ -560,98 +810,88 @@
       (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'Missing tool name')])
     ?.  ?=([%s *] u.tool-name)
       (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'Invalid tool name')])
-    =/  split  (split-name p.u.tool-name)
-    ::  a name with a nexus in it is looked up afresh: nexus names are
-    ::  not kept, so the one a client holds is checked against today's
-    ;<  at=(unit path)  bind:m
-      =/  n  (fiber:fiber:nexus ,(unit path))
-      ?~  nexus.split  (pure:n ~)
-      ;<  others=(list path)  bind:n  (find-tools-nexuses own)
-      (pure:n (~(get by (nexus-names others)) u.nexus.split))
-    ?:  &(?=(^ nexus.split) ?=(~ at))
-      %+  send-json  eyre-id
-      %^  rpc-error:mcp-rpc  rpc-invalid-params:mcp-rpc
-        (cat 3 'Unknown tool: ' p.u.tool-name)
-      id
-    ::  Delegate the run to the tools nexus the name points at, our
-    ::  own /tools child or another: subscribe to the run grub, poke
-    ::  the nexus's main.sig to spawn it, await %done, then poke the
-    ::  nexus to cull it. The run executes under that nexus's weir.
-    =/  tid=@ta  eyre-id
-    =/  run-road=road:tarball
-      ?~  at  (nex-road:io rail [%& /tools/runs tid])
-      [%& %& (snoc u.at %runs) tid]
-    =/  call-road=road:tarball
-      ?~  at  (nex-road:io rail [%& /tools %'main.sig'])
-      [%& %& u.at %'main.sig']
-    =/  call-body=json
-      %-  pairs:enjs:format
-      :~  ['cmd' s+'call']
-          ['id' s+tid]
-          ['name' s+tool.split]
-          ['arguments' (fall arguments [%o ~])]
-      ==
-    ::  Subscribe before starting it: a tool that rejects its arguments
-    ::  finishes INSIDE the poke that spawns it, so a watcher armed after
-    ::  the poke misses the only notice there is.
-    ::  Another nexus's weir may refuse us. That is an answer, not a
-    ::  crash: a request grub that crashes restarts and asks again.
-    ;<  kept=?  bind:m  (keep-or-veto /watch run-road)
-    ?.  kept
-      %+  send-json  eyre-id
-      %^  rpc-error:mcp-rpc  rpc-internal-error:mcp-rpc
-        (cat 3 'Not allowed to reach the tools nexus of ' p.u.tool-name)
-      id
-    ::  whether this run was already started is read from the run itself.
-    ::  Asking the subscription instead — "do I already hold a keep" —
-    ::  says nothing about whether anything was ever spawned: a keep that
-    ::  outlives its run leaves the caller waiting on work nobody began.
-    ;<  exists=?  bind:m  (peek-exists:io run-road)
-    ;<  err=(unit tang)  bind:m
-      ?:  exists  (pure:(fiber:fiber:nexus ,(unit tang)) ~)
-      (poke-soft:io call-road [[/ %json] call-body])
-    ?^  err
-      ;<  ~  bind:m  (drop:io /watch run-road)
-      %+  send-json  eyre-id
-      %^  rpc-error:mcp-rpc  rpc-internal-error:mcp-rpc
-        (cat 3 'The tools nexus refused the call to ' p.u.tool-name)
-      id
-    ::  Wait for the run to finish — reading it, not waiting to be told.
-    ;<  upd=json  bind:m  (await-done:mcp-await run-road /watch)
-    ::  Done — build JSON-RPC response from update
-    =/  result-type=(unit json)
-      (~(get jo:json-utils upd) /type)
+    ::  Option A sandbox endpoint: enforce strict tool allowlist + path boundary
+    ::  before dispatching to /tools (defense-in-depth with each tool handler).
+    ?:  sandbox
+      =/  arg-map=(map @t json)
+        ?:  ?=([~ %o *] arguments)  p.u.arguments
+        ~
+      =/  checked=(each (unit @ta) @t)
+        (validate-tool-args:sfs p.u.tool-name arg-map)
+      ?:  ?=(%| -.checked)
+        %+  send-json  eyre-id
+        (rpc-error:mcp-rpc rpc-invalid-params:mcp-rpc p.checked id)
+      ;<  sres=(each [text=@t slug=(unit @ta)] @t)  bind:m
+        (run-sandbox-tool rail eyre-id p.u.tool-name arg-map)
+      ?:  ?=(%| -.sres)
+        ::  MCP execution failures return isError:true tool result so models
+        ::  can read the message and recover, while validation failures stay -32602.
+        %+  send-json  eyre-id
+        %-  rpc-result:mcp-rpc
+        :_  id
+        %-  pairs:enjs:format
+        :~  ['isError' b+&]
+            :-  'content'
+            [%a ~[(pairs:enjs:format ~[['type' s+'text'] ['text' s+p.sres]])]]
+        ==
+      (send-json eyre-id (mcp-text-result:mcp-rpc text.p.sres id))
+    ;<  out=$%([%ok text=@t] [%unknown msg=@t] [%error msg=@t])  bind:m
+      (invoke-tool rail own eyre-id p.u.tool-name (fall arguments [%o ~]) ~)
     =/  rpc-result=json
-      ?:  ?=([~ %s %'error'] result-type)
-        =/  msg=@t
-          (~(dog jo:json-utils upd) /message so:dejs:format)
-        (rpc-error:mcp-rpc rpc-internal-error:mcp-rpc msg id)
-      =/  txt=@t
-        (~(dog jo:json-utils upd) /text so:dejs:format)
-      (mcp-text-result:mcp-rpc txt id)
+      ?-  -.out
+        %ok       (mcp-text-result:mcp-rpc text.out id)
+        %unknown  (rpc-error:mcp-rpc rpc-invalid-params:mcp-rpc msg.out id)
+        %error    (rpc-error:mcp-rpc rpc-internal-error:mcp-rpc msg.out id)
+      ==
     =/  json-bytes=octs
       (as-octs:mimes:html (en:json:html rpc-result))
-    ;<  ~  bind:m
-      %-  send-simple:http-res:io
-      [eyre-id [[200 ~[['content-type' 'application/json']]] `json-bytes]]
-    ::  requester-owned GC: tell the child to cull the finished run.
-    ;<  ~  bind:m  (drop:io /watch run-road)
-    ;<  ~  bind:m
-      %+  poke:io  call-road
-      [[/ %json] (pairs:enjs:format ~[['cmd' s+'cull'] ['id' s+tid]])]
-    (pure:m ~)
+    %-  send-simple:http-res:io
+    [eyre-id [[200 ~[['content-type' 'application/json']]] `json-bytes]]
   ::  Protocol methods (initialize, tools/list, etc.): handle inline.
   ::  Only tools/list reads the dynamic tools; building them is one code
   ::  fetch per tool, so initialize and its notification skip it.
   ::  A POST to /grubbery/tools/all lists every tool, not the three.
+  ::  A POST to /grubbery/tools/sandbox lists ONLY the allowlisted sandbox_*
+  ::  filesystem tools scoped to /apps/ai-apps.
   =/  all=?  ?=([%all ~] suffix)
   ;<  dynamic=(map @t tool:tools)  bind:m
     ?.  ?=([~ %s %'tools/list'] method)
       (pure:(fiber:fiber:nexus ,(map @t tool:tools)) ~)
+    ?:  sandbox
+      =/  sot=json  sandbox-openai-tools:sfs
+      =/  items=(list json)  ?:(?=([%a *] sot) p.sot ~)
+      =/  smap=(map @t tool:tools)
+        %-  ~(gas by *(map @t tool:tools))
+        %+  murn  items
+        |=  item=json
+        ^-  (unit [@t tool:tools])
+        ?.  ?=([%o *] item)  ~
+        =/  fn=(unit json)  (~(get by p.item) 'function')
+        ?.  ?=([~ %o *] fn)  ~
+        =/  nm=@t  (get-str 'name' u.fn)
+        ?.  (is-sandbox-tool:sfs nm)  ~
+        =/  params-obj=(unit json)  (~(get by p.u.fn) 'parameters')
+        =/  props=(unit json)
+          ?.  ?=([~ %o *] params-obj)  ~
+          (~(get by p.u.params-obj) 'properties')
+        =/  reqd=(unit json)
+          ?.  ?=([~ %o *] params-obj)  ~
+          (~(get by p.u.params-obj) 'required')
+        =/  desc=@t  (get-str 'description' u.fn)
+        =/  t=tool:tools
+          |%
+          ++  name         nm
+          ++  description  desc
+          ++  parameters   (parse-params props)
+          ++  required     (parse-reqd reqd)
+          ++  handler      *tool-handler:tools
+          --
+        `[nm t]
+      (pure:(fiber:fiber:nexus ,(map @t tool:tools)) smap)
     ?:  all  (gather-all-tools rail own)
     (get-dynamic-tools rail)
   ;<  response=(unit json)  bind:m
-    (handle-request:mcp-rpc u.parsed dynamic all)
+    (handle-request:mcp-rpc u.parsed dynamic |(all sandbox))
   ?~  response
     (send-simple:http-res:io eyre-id [[202 ~] ~])
   =/  json-bytes=octs  (as-octs:mimes:html (en:json:html u.response))

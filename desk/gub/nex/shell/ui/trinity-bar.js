@@ -1493,6 +1493,7 @@
           pendingAsks: {},
           pendingCount: 0,
           unreadInbox: 0,
+          callActive: false,
           helperStatus: {
             ready: false, configured: false, funded: false, free: false,
             balance_micro: 0, balance_text: '', mode: 'none', vendor: '', model: ''
@@ -1977,6 +1978,7 @@
         }
         if (typeof patch.pendingCount === 'number') this._state.pendingCount = patch.pendingCount;
         if (typeof patch.unreadInbox === 'number') this._state.unreadInbox = patch.unreadInbox;
+        if (typeof patch.callActive === 'boolean') this._state.callActive = patch.callActive;
         if (patch.helperStatus && typeof patch.helperStatus === 'object') {
           this._state.helperStatus = Object.assign({}, this._state.helperStatus, patch.helperStatus);
         }
@@ -2170,6 +2172,48 @@
         var darkBtn = this.$('gtb-theme-dark');
         if (lightBtn) lightBtn.addEventListener('click', function() { self.setTheme('light', true); });
         if (darkBtn) darkBtn.addEventListener('click', function() { self.setTheme('dark', true); });
+
+        var isSamePageHashHref = function(href) {
+          if (!href) return false;
+          if (href.charAt(0) === '#') return true;
+          if (typeof global.URL !== 'function' || !global.location || !global.location.href) return false;
+          try {
+            var parsed = new global.URL(href, global.location.href);
+            var curUrl = new global.URL(global.location.href);
+            return parsed.origin === curUrl.origin && parsed.pathname === curUrl.pathname &&
+              parsed.search === curUrl.search && !!parsed.hash;
+          } catch (err) { return false; }
+        };
+        this._isSamePageHashHref = isSamePageHashHref;
+
+        if (this.shadowRoot && this.shadowRoot.addEventListener) {
+          this.shadowRoot.addEventListener('click', function(e) {
+            if (!self._state.callActive || !e || e.defaultPrevented) return;
+            if (e.button && e.button !== 0) return;
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            var t = e.target;
+            var a = t && typeof t.closest === 'function' ? t.closest('a[href]') : null;
+            if (!a && t) {
+              var cur = t;
+              while (cur && cur !== self.shadowRoot) {
+                if (cur.tagName && String(cur.tagName).toLowerCase() === 'a' && cur.getAttribute && cur.getAttribute('href')) {
+                  a = cur;
+                  break;
+                }
+                cur = cur.parentNode;
+              }
+            }
+            if (!a) return;
+            if (a.hasAttribute && a.hasAttribute('download')) return;
+            var tgt = String(a.target || (a.getAttribute && a.getAttribute('target')) || '').toLowerCase();
+            if (tgt === '_blank') return;
+            var href = (a.getAttribute && a.getAttribute('href')) || a.href || '';
+            if (!href || !safeUrl(href) || isSamePageHashHref(href)) return;
+            if (e.preventDefault) e.preventDefault();
+            if (typeof global.open === 'function') global.open(href, '_blank', 'noopener');
+            self.closePanels(false);
+          });
+        }
 
         /* Standalone AI modal bindings */
         var aiBack = this.$('gtb-ai-back');
@@ -2640,6 +2684,7 @@
           this._matrixShowHidden ? 'H' : 'V',
           allowManage ? 'M' : '0',
           canPin ? 'P' : '0',
+          this._state.callActive ? 'C' : '0',
           String(allHiddenCount)
         ];
         var sigTiles = this._matrixShowHidden
@@ -2749,7 +2794,8 @@
             cell.title = t.info ? ((t.title || t.name) + ': ' + t.info) : (t.title || t.name || '');
             if (hasHref) {
               cell.href = t.href;
-              if (/^https?:/i.test(t.href)) {
+              var sameHash = this._isSamePageHashHref ? this._isSamePageHashHref(t.href) : false;
+              if (/^https?:/i.test(t.href) || (this._state.callActive && !sameHash)) {
                 cell.target = '_blank';
                 cell.rel = 'noopener';
               }
@@ -2964,7 +3010,7 @@
         this._aiReader = null;
         this._renderAiModal();
 
-        var payload = JSON.stringify({ prompt: question, history: prior });
+        var payload = JSON.stringify({ prompt: question, history: prior, readonly_tools: true });
         var focusInput = () => {
           if (this._openPanel === 'ai') {
             var inpAfter = this.$('gtb-ai-input');

@@ -83,9 +83,14 @@ html[data-theme="dark"] .note-badge.is-dm { color: #0f1116; }
 .note-title { display: block; font-size: 14px; font-weight: 650; color: var(--text); }
 .note-body { display: block; font-size: 13px; color: var(--text-secondary); margin-top: 2px; white-space: pre-wrap; line-height: 1.4; }
 
-.note-actions { display: flex; gap: 6px; flex-shrink: 0; }
-.hdr-btn { font: inherit; font-size: 12px; font-weight: 550; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-secondary); cursor: pointer; text-decoration: none; white-space: nowrap; }
+.note-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.hdr-btn { font: inherit; font-size: 12px; font-weight: 550; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-secondary); cursor: pointer; text-decoration: none; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; }
+.hdr-btn.act-icon { width: 28px; height: 28px; padding: 0; border-color: var(--border); }
+@media (pointer: coarse) {
+  .hdr-btn.act-icon { width: 32px; height: 32px; }
+}
 .hdr-btn:hover { color: var(--text); background: var(--surface-muted); }
+.hdr-btn.act-goto:hover { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
 .hdr-btn.act-read:hover { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
 .hdr-btn.act-clear:hover { color: var(--red); border-color: var(--red-border); background: var(--red-soft); }
 .empty { padding: 28px; color: var(--text-muted); font-size: 13px; text-align: center; }
