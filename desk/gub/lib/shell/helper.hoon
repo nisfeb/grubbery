@@ -27,6 +27,7 @@
 ::
 +$  sse-delta
   $%  [%text text=@t]
+      [%thinking text=@t]
       [%model model=@t]
       [%finish reason=@t]
       [%usage usage=chat-usage]
@@ -425,6 +426,87 @@
     ?:  &(?=(^ b) =('/' (rear `tape`b)))  (snip `tape`b)
     b
   (crip (weld trimmed "/chat/completions"))
+::  +models-url: join Armillary's base_url with /models cleanly
+::
+++  models-url
+  |=  base=@t
+  ^-  @t
+  =/  b=tape  (trip base)
+  =/  trimmed=tape
+    ?:  &(?=(^ b) =('/' (rear `tape`b)))  (snip `tape`b)
+    b
+  (crip (weld trimmed "/models"))
+::  +is-openrouter-url: whether a base URL targets OpenRouter
+::
+++  is-openrouter-url
+  |=  base=@t
+  ^-  ?
+  =/  low=tape  (ascii-lower (trip base))
+  ?=(^ (find "openrouter.ai" low))
+::  +sanitize-model-id: validate an explicit model id requested by the UI
+::
+++  sanitize-model-id
+  |=  raw=@t
+  ^-  (unit @t)
+  ?:  |(=('' raw) (gth (met 3 raw) 200))  ~
+  =/  t=tape  (trip raw)
+  ?:  %+  lien  t
+      |=  c=@tD
+      ?|  (lte c 32)
+          =(127 c)
+          =(34 c)
+          =(39 c)
+          =(60 c)
+          =(62 c)
+          =(92 c)
+      ==
+    ~
+  `raw
+::  +effort-rank: ordinal rank for canonical API reasoning effort values
+::
+++  effort-rank
+  |=  eff=@t
+  ^-  @ud
+  ?+  eff  0
+    %'low'     1
+    %'medium'  2
+    %'high'    3
+    %'xhigh'   4
+    %'max'     5
+  ==
+::  +resolve-reasoning-effort: normalize requested effort against a model's
+::  maximum supported API effort. Maps 'ultra' strictly to max-supported
+::  (never emits an invented 'ultra' API parameter).
+::
+++  resolve-reasoning-effort
+  |=  [requested=@t max-supported=@t]
+  ^-  (unit @t)
+  =/  req=@t  (crip (ascii-lower (trip requested)))
+  ?:  |(=('' req) =('default' req))  ~
+  =/  cap-raw=@t  (crip (ascii-lower (trip max-supported)))
+  =/  cap-rank=@ud  (effort-rank cap-raw)
+  =/  cap=@t  ?:(=(0 cap-rank) '' cap-raw)
+  ?:  =('ultra' req)
+    ?:  =('' cap)  `'high'
+    `cap
+  =/  req-rank=@ud  (effort-rank req)
+  ?:  =(0 req-rank)  ~
+  ?:  &(!=('' cap) (gth req-rank cap-rank))  `cap
+  `req
+::  +effort-max-tokens: scale max_tokens when reasoning effort is requested
+::  so thinking models do not exhaust their budget before answering.
+::
+++  effort-max-tokens
+  |=  effort=(unit @t)
+  ^-  @ud
+  ?~  effort  1.536
+  ?+  u.effort  4.096
+    %'low'     4.096
+    %'medium'  6.144
+    %'high'    8.192
+    %'xhigh'   12.288
+    %'max'     16.384
+  ==
 ::  +ship-class: human-readable Urbit ship class from @p
 ::
 ++  ship-class
@@ -644,11 +726,21 @@
   =/  len=@ud  (lent clean)
   ?:  (lte len 8)  clean
   (slag (sub len 8) clean)
-::  +build-chat-body-mode: OpenAI-compatible /chat/completions request body
-::  with explicit stream flag. Omits temperature so reasoning models work.
+::  +build-chat-body-opts: OpenAI/OpenRouter /chat/completions request body
+::  with explicit stream flag, optional validated reasoning effort, and
+::  provider reasoning wire format (OpenRouter unified `reasoning.effort` vs
+::  standard OpenAI `reasoning_effort`). Omits temperature so reasoning
+::  models work across providers.
 ::
-++  build-chat-body-mode
-  |=  [model=@t system=@t history=(list chat-turn) prompt=@t stream=?]
+++  build-chat-body-opts
+  |=  $:  model=@t
+          system=@t
+          history=(list chat-turn)
+          prompt=@t
+          stream=?
+          effort=(unit @t)
+          openrouter-style=?
+      ==
   ^-  json
   =/  capped-prompt=@t  (trim-utf8 prompt 2.000)
   =/  msg
@@ -664,12 +756,25 @@
   =/  fields=(list [@t json])
     :~  ['model' s+model]
         ['messages' a+msgs]
-        ['max_tokens' (numb:enjs:format 1.536)]
+        ['max_tokens' (numb:enjs:format (effort-max-tokens effort))]
         ['stream' b+stream]
     ==
   =?  fields  stream
     (snoc fields ['stream_options' (pairs:enjs:format ~[['include_usage' b+&]])])
+  =?  fields  ?=(^ effort)
+    =/  eff=@t  u.effort
+    ?:  openrouter-style
+      (snoc fields ['reasoning' (pairs:enjs:format ~[['effort' s+eff]])])
+    =/  oai-eff=@t  ?:(=('max' eff) 'high' eff)
+    (snoc fields ['reasoning_effort' s+oai-eff])
   (pairs:enjs:format fields)
+::  +build-chat-body-mode: OpenAI-compatible /chat/completions request body
+::  with explicit stream flag. Omits temperature so reasoning models work.
+::
+++  build-chat-body-mode
+  |=  [model=@t system=@t history=(list chat-turn) prompt=@t stream=?]
+  ^-  json
+  (build-chat-body-opts model system history prompt stream ~ |)
 ::  +build-chat-body: non-streaming request body (for Armillary proxy mode).
 ::
 ++  build-chat-body
@@ -785,6 +890,9 @@
   =/  choices=(list json)  (ga u.parsed 'choices')
   =?  out  ?=(^ choices)
     =/  d=json  (gj i.choices 'delta')
+    =/  rsn=@t
+      (first-non-empty ~[(content-text (gj d 'reasoning')) (content-text (gj d 'reasoning_content'))])
+    =?  out  !=('' rsn)  [[%thinking rsn] out]
     =/  txt=@t  (content-text (gj d 'content'))
     =?  out  !=('' txt)  [[%text txt] out]
     =/  fin=@t  (gs i.choices 'finish_reason')
@@ -873,4 +981,368 @@
   =/  head=(list @c)  (scag cut cs)
   =/  tail=(list @c)  (slag cut cs)
   $(chars tail, rem (sub rem cut), out [(crip (tufa head)) out])
+::  +add-model-role: append role label to a model's role map without dupes
+::
+++  add-model-role
+  |=  [roles=(map @t (list @t)) id=@t role=@t]
+  ^-  (map @t (list @t))
+  ?:  |(=('' id) =('' role))  roles
+  =/  cur=(list @t)  (fall (~(get by roles) id) ~)
+  ?:  (lien cur |=(r=@t =(r role)))  roles
+  (~(put by roles) id (snoc cur role))
+::  +build-armillary-models-json: assemble browser-safe Armillary model
+::  catalog metadata from local Armillary state files (zero secrets,
+::  zero hardcoded fallback models).
+::
+++  build-armillary-models-json
+  |=  $:  arm=armillary-state
+          inf=json
+          lease=(unit json)
+          cat=(unit json)
+          prov-kinds=(map @t @t)
+      ==
+  ^-  json
+  =/  sug=json    (gj inf 'suggested')
+  =/  smods=json  (gj sug 'models')
+  =/  stiers=json  (gj sug 'tiers')
+  ::  Map model id -> Armillary role badges (default, assistant, frontier, etc.)
+  =/  roles=(map @t (list @t))  *(map @t (list @t))
+  =.  roles  (add-model-role roles model.arm 'default')
+  =.  roles  (add-model-role roles (gs smods 'assistant') 'assistant')
+  =.  roles  (add-model-role roles (gs smods 'default') 'default')
+  =.  roles  (add-model-role roles (gs stiers 'frontier') 'frontier')
+  =.  roles  (add-model-role roles (gs stiers 'zdr') 'zdr')
+  =.  roles  (add-model-role roles (gs stiers 'private') 'private')
+  ::  Index enabled non-transcription catalog rows by id for price/provider lookup
+  =/  cat-rows=(list json)
+    ?~  cat  ~
+    ?.  ?=([%a *] u.cat)  ~
+    %+  skim  p.u.cat
+    |=  j=json
+    ^-  ?
+    =/  id=@t  (gs j 'id')
+    =/  has-en=?  &(?=([%o *] j) (~(has by p.j) 'enabled'))
+    =/  en=?  ?:(has-en (gb j 'enabled') &)
+    &(en !=('' id) !(is-transcription-row j))
+  =/  cat-map=(map @t json)
+    %-  malt
+    %+  turn  cat-rows
+    |=(j=json [(gs j 'id') j])
+  ::  Collect ordered unique primary model ids: Armillary default first,
+  ::  then suggested models/tiers, then lease models, then enabled catalog rows.
+  =/  lease-ids=(list @t)
+    ?~  lease  ~
+    %+  murn  (ga u.lease 'models')
+    |=(x=json ?:(?=([%s *] x) ?:(=(p.x '') ~ `p.x) ~))
+  =/  cat-ids=(list @t)
+    (turn cat-rows |=(j=json (gs j 'id')))
+  =/  raw-ids=(list @t)
+    ;:  weld
+      :~  model.arm
+          (gs smods 'assistant')
+          (gs smods 'default')
+          (gs stiers 'frontier')
+          (gs stiers 'zdr')
+          (gs stiers 'private')
+      ==
+      lease-ids
+      cat-ids
+    ==
+  =/  ordered=(list @t)
+    =|  seen=(set @t)
+    =|  acc=(list @t)
+    |-  ^-  (list @t)
+    ?~  raw-ids  (flop acc)
+    ?:  |(=('' i.raw-ids) (~(has in seen) i.raw-ids))
+      $(raw-ids t.raw-ids)
+    $(raw-ids t.raw-ids, seen (~(put in seen) i.raw-ids), acc [i.raw-ids acc])
+  =/  model-jsons=(list json)
+    %+  turn  ordered
+    |=  id=@t
+    ^-  json
+    =/  row=(unit json)  (~(get by cat-map) id)
+    =/  prov=@t  ?~(row '' (gs u.row 'provider'))
+    =/  pkind=@t
+      ?:  =('' prov)  ?:(=('lease' mode.arm) 'openrouter' '')
+      (fall (~(get by prov-kinds) prov) '')
+    =/  tags=(list json)  ?~(row ~ (ga u.row 'tags'))
+    =/  rlist=(list @t)  (fall (~(get by roles) id) ~)
+    =/  fields=(list [@t json])
+      :~  ['id' s+id]
+          ['provider' s+prov]
+          ['provider_kind' s+pkind]
+          ['is_default' b+=(id model.arm)]
+          ['configured' b+&]
+          ['primary' b+&]
+          ['roles' a+(turn rlist |=(r=@t s+r))]
+          ['tags' a+tags]
+      ==
+    =?  fields  &(?=(^ row) ?=([%n *] (gj u.row 'in')))
+      (snoc fields ['in' (gj u.row 'in')])
+    =?  fields  &(?=(^ row) ?=([%n *] (gj u.row 'out')))
+      (snoc fields ['out' (gj u.row 'out')])
+    (pairs:enjs:format fields)
+  =/  or-up=?  |(=('lease' mode.arm) (is-openrouter-url base-url.arm))
+  %-  pairs:enjs:format
+  :~  ['default_model' s+model.arm]
+      ['mode' s+mode.arm]
+      ['vendor' s+vendor.arm]
+      ['configured' b+configured.arm]
+      ['can_search_upstream' b+&(configured.arm (safe-upstream-url base-url.arm))]
+      ['openrouter_upstream' b+or-up]
+      ['suggested' ?:(?=([%o *] sug) sug [%o ~])]
+      ['models' a+model-jsons]
+  ==
+::  +empty-conv-store: initial empty AI conversation and folder store
+::
+++  empty-conv-store
+  ^-  json
+  %-  pairs:enjs:format
+  :~  ['version' (numb:enjs:format 1)]
+      ['folders' a+~]
+      ['conversations' a+~]
+  ==
+::  +valid-store-id: safe identifier for conversation/folder ids (1..64 ASCII)
+::
+++  valid-store-id
+  |=  id=@t
+  ^-  ?
+  ?:  |(=('' id) (gth (met 3 id) 64))  |
+  %+  levy  (trip id)
+  |=  c=@tD
+  ?|  &((gte c 'a') (lte c 'z'))
+      &((gte c 'A') (lte c 'Z'))
+      &((gte c '0') (lte c '9'))
+      =('-' c)
+      =('_' c)
+  ==
+::  +clean-label: single-line trimmed label for conversation titles and folders
+::
+++  clean-label
+  |=  [raw=@t max=@ud]
+  ^-  @t
+  =/  pre=tape
+    %+  murn  (trip raw)
+    |=  c=@tD
+    ^-  (unit @tD)
+    ?:  |(=(10 c) =(13 c) =(9 c))  ``@tD`32
+    ?:  |((lth c 32) =(127 c))  ~
+    `c
+  =/  lead=tape
+    |-  ^-  tape
+    ?~  pre  ~
+    ?:(=(' ' i.pre) $(pre t.pre) pre)
+  =/  trimmed=tape
+    %-  flop
+    =/  rev=tape  (flop lead)
+    |-  ^-  tape
+    ?~  rev  ~
+    ?:(=(' ' i.rev) $(rev t.rev) rev)
+  (trim-utf8 (crip trimmed) max)
+::  +sanitize-stored-turn: keep safe displayable fields of a persisted turn
+::
+++  sanitize-stored-turn
+  |=  j=json
+  ^-  (unit json)
+  ?.  ?=([%o *] j)  ~
+  =/  role=@t  (gs j 'role')
+  ?.  |(=('user' role) =('assistant' role))  ~
+  =/  content=@t  (trim-utf8 (gs j 'content') 16.000)
+  =/  err=?  (gb j 'error')
+  =/  err-txt=@t  (clean-label (gs j 'errorText') 300)
+  ?:  &(=('' content) !err)  ~
+  =/  fields=(list [@t json])
+    :~  ['role' s+role]
+        ['content' s+content]
+    ==
+  =/  mod=@t  (gs j 'model')
+  =?  fields  ?=(^ (sanitize-model-id mod))
+    (snoc fields ['model' s+mod])
+  =/  eff=@t  (gs j 'reasoning_effort')
+  =?  fields  !=('' eff)
+    (snoc fields ['reasoning_effort' s+(clean-label eff 24)])
+  =?  fields  (gb j 'truncated')
+    (snoc fields ['truncated' b+&])
+  =?  fields  (gb j 'stopped')
+    (snoc fields ['stopped' b+&])
+  =?  fields  err
+    (snoc fields ['error' b+&])
+  =?  fields  !=('' err-txt)
+    (snoc fields ['errorText' s+err-txt])
+  =?  fields  (gb j 'failed')
+    (snoc fields ['failed' b+&])
+  =?  fields  (gb j 'emptyBalance')
+    (snoc fields ['emptyBalance' b+&])
+  =/  rpr=@t  (trim-utf8 (gs j 'retryPrompt') 2.000)
+  =?  fields  !=('' rpr)
+    (snoc fields ['retryPrompt' s+rpr])
+  =/  usg=(unit chat-usage)  (parse-usage j)
+  =?  fields  ?=(^ usg)
+    (snoc fields ['usage' (usage-json u.usg)])
+  `(pairs:enjs:format fields)
+::  +sanitize-stored-usage: normalize conversation-level usage summary
+::
+++  sanitize-stored-usage
+  |=  j=json
+  ^-  json
+  =/  p=@ud  (fall (parse-ud (gj j 'prompt')) 0)
+  =/  c=@ud  (fall (parse-ud (gj j 'completion')) 0)
+  =/  tot=@ud  (fall (parse-ud (gj j 'total')) (add p c))
+  =/  trns=@ud  (fall (parse-ud (gj j 'turns')) 0)
+  %-  pairs:enjs:format
+  :~  ['prompt' (numb:enjs:format p)]
+      ['completion' (numb:enjs:format c)]
+      ['total' (numb:enjs:format tot)]
+      ['estimated' b+(gb j 'estimated')]
+      ['turns' (numb:enjs:format trns)]
+  ==
+::  +sanitize-conversation: validate and cap one conversation record
+::
+++  sanitize-conversation
+  |=  [j=json valid-folders=(set @t)]
+  ^-  (each json @t)
+  ?.  ?=([%o *] j)  [%| 'conversation object required']
+  =/  id=@t  (gs j 'id')
+  ?.  (valid-store-id id)  [%| 'invalid conversation id']
+  =/  title=@t  (clean-label (gs j 'title') 120)
+  =?  title  =('' title)  'New chat'
+  =/  fid=@t  (gs j 'folder_id')
+  =?  fid  &(!=('' fid) !(~(has in valid-folders) fid))  ''
+  =/  raw-mod=@t  (gs j 'model')
+  =/  mod=@t
+    ?:  =('' raw-mod)  ''
+    (fall (sanitize-model-id raw-mod) '')
+  =/  eff=@t  (clean-label (gs j 'reasoning_effort') 24)
+  =/  created=@ud  (fall (parse-ud (gj j 'created_at')) 0)
+  =/  updated=@ud  (fall (parse-ud (gj j 'updated_at')) created)
+  =/  raw-turns=(list json)  (ga j 'turns')
+  =/  clean-turns=(list json)  (murn raw-turns sanitize-stored-turn)
+  =/  tlen=@ud  (lent clean-turns)
+  =?  clean-turns  (gth tlen 200)  (slag (sub tlen 200) clean-turns)
+  :-  %&
+  %-  pairs:enjs:format
+  :~  ['id' s+id]
+      ['title' s+title]
+      ['folder_id' s+fid]
+      ['model' s+mod]
+      ['reasoning_effort' s+eff]
+      ['created_at' (numb:enjs:format created)]
+      ['updated_at' (numb:enjs:format updated)]
+      ['usage' (sanitize-stored-usage (gj j 'usage'))]
+      ['turns' a+clean-turns]
+  ==
+::  +sort-conversations: newest updated_at first, tie-breaking by id
+::
+++  sort-conversations
+  |=  xs=(list json)
+  ^-  (list json)
+  %+  sort  xs
+  |=  [a=json b=json]
+  ^-  ?
+  =/  ua=@ud  (fall (parse-ud (gj a 'updated_at')) 0)
+  =/  ub=@ud  (fall (parse-ud (gj b 'updated_at')) 0)
+  ?:  =(ua ub)  (aor (gs a 'id') (gs b 'id'))
+  (gth ua ub)
+::  +apply-conv-store-action: pure CRUD transitions on ask-conversations.json
+::
+++  apply-conv-store-action
+  |=  [cur=json req=json]
+  ^-  (each json @t)
+  ?.  ?=([%o *] req)  [%| 'JSON object required']
+  =/  act=@t  (gs req 'action')
+  =/  folders=(list json)  (ga cur 'folders')
+  =/  convs=(list json)    (ga cur 'conversations')
+  =/  folder-ids=(set @t)
+    %-  silt
+    %+  murn  folders
+    |=(f=json =/(id (gs f 'id') ?:(=(id '') ~ `id)))
+  =/  wrap
+    |=  [fs=(list json) cs=(list json)]
+    ^-  json
+    %-  pairs:enjs:format
+    :~  ['version' (numb:enjs:format 1)]
+        ['folders' a+fs]
+        ['conversations' a+(scag 100 (sort-conversations cs))]
+    ==
+  ?:  =('upsert-conversation' act)
+    =/  got=(each json @t)
+      (sanitize-conversation (gj req 'conversation') folder-ids)
+    ?:  ?=(%| -.got)  got
+    =/  cid=@t  (gs p.got 'id')
+    =/  rest=(list json)  (skip convs |=(c=json =(cid (gs c 'id'))))
+    [%& (wrap folders [p.got rest])]
+  ?:  =('delete-conversation' act)
+    =/  cid=@t  (gs req 'id')
+    ?.  (valid-store-id cid)  [%| 'invalid conversation id']
+    [%& (wrap folders (skip convs |=(c=json =(cid (gs c 'id')))))]
+  ?:  =('rename-conversation' act)
+    =/  cid=@t  (gs req 'id')
+    ?.  (valid-store-id cid)  [%| 'invalid conversation id']
+    =/  ttl=@t  (clean-label (gs req 'title') 120)
+    ?:  =('' ttl)  [%| 'title required']
+    =/  upd=@ud  (fall (parse-ud (gj req 'updated_at')) 0)
+    =/  next=(list json)
+      %+  turn  convs
+      |=  c=json
+      ^-  json
+      ?.  &(?=([%o *] c) =(cid (gs c 'id')))  c
+      =/  m=(map @t json)  (~(put by p.c) 'title' s+ttl)
+      =?  m  (gth upd 0)  (~(put by m) 'updated_at' (numb:enjs:format upd))
+      [%o m]
+    [%& (wrap folders next)]
+  ?:  =('move-conversation' act)
+    =/  cid=@t  (gs req 'id')
+    ?.  (valid-store-id cid)  [%| 'invalid conversation id']
+    =/  fid=@t  (gs req 'folder_id')
+    ?:  &(!=('' fid) !(~(has in folder-ids) fid))
+      [%| 'folder not found']
+    =/  upd=@ud  (fall (parse-ud (gj req 'updated_at')) 0)
+    =/  next=(list json)
+      %+  turn  convs
+      |=  c=json
+      ^-  json
+      ?.  &(?=([%o *] c) =(cid (gs c 'id')))  c
+      =/  m=(map @t json)  (~(put by p.c) 'folder_id' s+fid)
+      =?  m  (gth upd 0)  (~(put by m) 'updated_at' (numb:enjs:format upd))
+      [%o m]
+    [%& (wrap folders next)]
+  ?:  =('create-folder' act)
+    =/  fid=@t  (gs req 'id')
+    ?.  (valid-store-id fid)  [%| 'invalid folder id']
+    =/  nm=@t  (clean-label (gs req 'name') 64)
+    ?:  =('' nm)  [%| 'folder name required']
+    ?:  (~(has in folder-ids) fid)  [%| 'folder already exists']
+    ?:  (gte (lent folders) 40)  [%| 'folder limit reached']
+    =/  created=@ud  (fall (parse-ud (gj req 'created_at')) 0)
+    =/  row=json
+      %-  pairs:enjs:format
+      :~  ['id' s+fid]
+          ['name' s+nm]
+          ['created_at' (numb:enjs:format created)]
+      ==
+    [%& (wrap (snoc folders row) convs)]
+  ?:  =('rename-folder' act)
+    =/  fid=@t  (gs req 'id')
+    ?.  (valid-store-id fid)  [%| 'invalid folder id']
+    =/  nm=@t  (clean-label (gs req 'name') 64)
+    ?:  =('' nm)  [%| 'folder name required']
+    =/  next=(list json)
+      %+  turn  folders
+      |=  f=json
+      ^-  json
+      ?.  &(?=([%o *] f) =(fid (gs f 'id')))  f
+      [%o (~(put by p.f) 'name' s+nm)]
+    [%& (wrap next convs)]
+  ?:  =('delete-folder' act)
+    =/  fid=@t  (gs req 'id')
+    ?.  (valid-store-id fid)  [%| 'invalid folder id']
+    =/  next-f=(list json)  (skip folders |=(f=json =(fid (gs f 'id'))))
+    =/  next-c=(list json)
+      %+  turn  convs
+      |=  c=json
+      ^-  json
+      ?.  &(?=([%o *] c) =(fid (gs c 'folder_id')))  c
+      [%o (~(put by p.c) 'folder_id' s+'')]
+    [%& (wrap next-f next-c)]
+  [%| 'unknown conversation action']
 --
