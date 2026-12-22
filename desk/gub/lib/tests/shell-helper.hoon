@@ -618,4 +618,214 @@
     (expect-eq:test !>('Renamed chat') !>((gs:helper (snag 0 c4) 'title')))
     (expect-eq:test !>('') !>((gs:helper (snag 0 c4) 'folder_id')))
   ==
+::  +test-ai-tool-policy: block wallet/seed/secret, raw kernel, unknown bare
+::  tools, wrapper bypasses, and nested mcp_call_tool; allow vetted tools.
+::
+++  test-ai-tool-policy
+  |.  ^-  tang
+  =/  call-wallet=(map @t json)
+    (~(gas by *(map @t json)) ~[['tool_name' s+'wallet/export_seed']])
+  =/  call-dojo=(map @t json)
+    (~(gas by *(map @t json)) ~[['tool_name' s+'run_dojo']])
+  =/  call-nest=(map @t json)
+    (~(gas by *(map @t json)) ~[['tool_name' s+'mcp_call_tool']])
+  =/  call-empty=(map @t json)
+    (~(gas by *(map @t json)) ~[['tool_name' s+'']])
+  =/  call-app-wrap=(map @t json)
+    (~(gas by *(map @t json)) ~[['tool_name' s+'otherapp/call_tool']])
+  =/  call-ok=(map @t json)
+    (~(gas by *(map @t json)) ~[['tool_name' s+'orrery/orrery_state']])
+  ;:  weld
+    ::  Wallet, seed phrase, private key, signing, and secret tools are blocked
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'wallet/export_seed')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'Wallet/Export_Seed')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'wallet_send')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'groundwire/get_mnemonic')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'app/private_key')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'app/dump_xprv')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'app/sign_psbt')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'app/export_keys')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'app/recovery_phrase')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'app/passphrase')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'app/wif')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'app/master_key')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'app/get_secret')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'app/credential')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'bitcoin/utxo_list')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'gevulot/status')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'btc_rpc')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'sign-tx')))
+    ::  Token-delimited matching avoids over-blocking benign names
+    (expect-eq:test !>(%.y) !>((is-ai-tool-allowed:helper 'ui/design_review')))
+    (expect-eq:test !>(%.y) !>((is-ai-tool-allowed:helper 'cal/assign_room')))
+    (expect-eq:test !>(%.y) !>((is-ai-tool-allowed:helper 'net/wifi_status')))
+    (expect-eq:test !>(%.y) !>((is-ai-tool-allowed:helper 'chat/signal_test')))
+    ::  Raw kernel, ball, Clay, Dojo, wrapper leaves, and unknown bare tools are blocked
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'read_grub')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'write_grub')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'make_grub')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'unknown_bare_tool')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'otherapp/call_tool')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'otherapp/write_grub')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'otherapp/relay_call')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'run_dojo')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'eval')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'add_weir')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'toggle_permissions')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'poke_agent')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'install_app')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'list_tools')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'call_tool')))
+    ::  Empty names, whitespace, URL-encoding, double/multi slash, and traversal are blocked
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper '')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'wallet/ export_seed')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'a//b')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'a/b/c')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'app/export%5Fseed')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper '/apps/shell/tools')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper 'orrery/')))
+    (expect-eq:test !>(%.n) !>((is-ai-tool-allowed:helper '../secret')))
+    ::  mcp_call_tool inner checks fail closed on blocked, empty, or nested targets
+    (expect-eq:test !>(%.n) !>((is-ai-call-allowed:helper 'mcp_call_tool' call-wallet)))
+    (expect-eq:test !>(%.n) !>((is-ai-call-allowed:helper 'mcp_call_tool' call-dojo)))
+    (expect-eq:test !>(%.n) !>((is-ai-call-allowed:helper 'mcp_call_tool' call-nest)))
+    (expect-eq:test !>(%.n) !>((is-ai-call-allowed:helper 'mcp_call_tool' call-empty)))
+    (expect-eq:test !>(%.n) !>((is-ai-call-allowed:helper 'mcp_call_tool' ~)))
+    (expect-eq:test !>(%.n) !>((is-ai-call-allowed:helper 'mcp_call_tool' call-app-wrap)))
+    (expect-eq:test !>(%.y) !>((is-ai-call-allowed:helper 'mcp_call_tool' call-ok)))
+    ::  Permitted domain and installed app MCP tools are allowed
+    (expect-eq:test !>(%.y) !>((is-ai-tool-allowed:helper 'mcp_list_tools')))
+    (expect-eq:test !>(%.y) !>((is-ai-tool-allowed:helper 'apps_list')))
+    (expect-eq:test !>(%.y) !>((is-ai-tool-allowed:helper 'inbox_read')))
+    (expect-eq:test !>(%.y) !>((is-ai-tool-allowed:helper 'notifications/inbox_read')))
+    (expect-eq:test !>(%.y) !>((is-ai-tool-allowed:helper 'messages_list_dms')))
+    (expect-eq:test !>(%.y) !>((is-ai-tool-allowed:helper 'messages_send_dm')))
+    (expect-eq:test !>(%.y) !>((is-ai-tool-allowed:helper 'lattice_page_read')))
+    (expect-eq:test !>(%.y) !>((is-ai-tool-allowed:helper 'armillary_balance')))
+    (expect-eq:test !>(%.y) !>((is-ai-tool-allowed:helper 'calendar_list_events')))
+    (expect-eq:test !>(%.y) !>((is-ai-tool-allowed:helper 'orrery/orrery_state')))
+    ::  Every built-in AI tool passes is-ai-tool-allowed
+    (expect-eq:test !>(%.y) !>((levy builtin-ai-tools:helper |=(t=tool-spec:helper (is-ai-tool-allowed:helper name.t)))))
+  ==
+::  +test-tool-confirm-policy: fail-closed confirmation gates including mcp_call_tool unwrap
+::
+++  test-tool-confirm-policy
+  |.  ^-  tang
+  =/  wrap-topup=(map @t json)
+    (~(gas by *(map @t json)) ~[['tool_name' s+'armillary_topup'] ['tool_args' (jobj ~[['amount_usd' n+'25'] ['rail' s+'stripe']])]])
+  =/  wrap-topup-noargs=(map @t json)
+    (~(gas by *(map @t json)) ~[['tool_name' s+'armillary_topup']])
+  =/  wrap-topup-case=(map @t json)
+    (~(gas by *(map @t json)) ~[['tool_name' s+'Armillary_Topup'] ['tool_args' s+'not-an-object']])
+  =/  wrap-read=(map @t json)
+    (~(gas by *(map @t json)) ~[['tool_name' s+'calendar_list_events'] ['tool_args' (jobj ~)]])
+  =/  wrap-dm=(map @t json)
+    (~(gas by *(map @t json)) ~[['tool_name' s+'messages_send_dm'] ['tool_args' (jobj ~[['to' s+'~sampel-palnet'] ['text' s+'hello']])]])
+  =/  long-dm=(map @t json)
+    (~(gas by *(map @t json)) ~[['to' s+'~sampel-palnet'] ['text' s+(crip (reap 450 `@tD`'a'))]])
+  =/  wrap-transfer=(map @t json)
+    (~(gas by *(map @t json)) ~[['tool_name' s+'someapp/transfer_funds']])
+  =/  sum-topup=@t   (confirm-summary:helper 'mcp_call_tool' wrap-topup)
+  =/  sum-dm=@t      (confirm-summary:helper 'mcp_call_tool' wrap-dm)
+  =/  sum-long-dm=@t  (confirm-summary:helper 'messages_send_dm' long-dm)
+  ;:  weld
+    ::  Read-only allowlist -> %none (direct and wrapped)
+    (expect-eq:test !>(%none) !>((tool-confirm-category:helper 'armillary_status' ~)))
+    (expect-eq:test !>(%none) !>((tool-confirm-category:helper 'armillary_balance' ~)))
+    (expect-eq:test !>(%none) !>((tool-confirm-category:helper 'inbox_read' ~)))
+    (expect-eq:test !>(%none) !>((tool-confirm-category:helper 'messages_list_dms' ~)))
+    (expect-eq:test !>(%none) !>((tool-confirm-category:helper 'calendar_list_events' ~)))
+    (expect-eq:test !>(%none) !>((tool-confirm-category:helper 'mcp_call_tool' wrap-read)))
+    (expect-eq:test !>(%none) !>((tool-confirm-category:helper 'lattice_page_read' ~)))
+    (expect-eq:test !>(%none) !>((tool-confirm-category:helper 'apps_list' ~)))
+    (expect-eq:test !>(%none) !>((tool-confirm-category:helper 'apps_permissions' ~)))
+    ::  Missing tool_name on mcp_call_tool fails closed to %destructive
+    (expect-eq:test !>(%destructive) !>((tool-confirm-category:helper 'mcp_call_tool' ~)))
+    ::  Writes and third-party tools fail closed to %write
+    (expect-eq:test !>(%write) !>((tool-confirm-category:helper 'calendar_create_event' ~)))
+    (expect-eq:test !>(%write) !>((tool-confirm-category:helper 'calendar_update_event' ~)))
+    (expect-eq:test !>(%write) !>((tool-confirm-category:helper 'lattice_page_create' ~)))
+    (expect-eq:test !>(%write) !>((tool-confirm-category:helper 'lattice_page_edit' ~)))
+    (expect-eq:test !>(%write) !>((tool-confirm-category:helper 'lattice_save' ~)))
+    (expect-eq:test !>(%write) !>((tool-confirm-category:helper 'nostr/post' ~)))
+    ::  Financial, messaging, app, destructive categories (bare, wrapped, mixed case)
+    (expect-eq:test !>(%financial) !>((tool-confirm-category:helper 'armillary_topup' ~)))
+    (expect-eq:test !>(%financial) !>((tool-confirm-category:helper 'Armillary_Topup' ~)))
+    (expect-eq:test !>(%financial) !>((tool-confirm-category:helper 'mcp_call_tool' wrap-topup)))
+    (expect-eq:test !>(%financial) !>((tool-confirm-category:helper 'mcp_call_tool' wrap-topup-noargs)))
+    (expect-eq:test !>(%financial) !>((tool-confirm-category:helper 'mcp_call_tool' wrap-topup-case)))
+    (expect-eq:test !>(%financial) !>((tool-confirm-category:helper 'mcp_call_tool' wrap-transfer)))
+    (expect-eq:test !>(%messaging) !>((tool-confirm-category:helper 'messages_send_dm' ~)))
+    (expect-eq:test !>(%messaging) !>((tool-confirm-category:helper 'messages_send_group' ~)))
+    (expect-eq:test !>(%messaging) !>((tool-confirm-category:helper 'notifications/push_notify' ~)))
+    (expect-eq:test !>(%messaging) !>((tool-confirm-category:helper 'mcp_call_tool' wrap-dm)))
+    (expect-eq:test !>(%app) !>((tool-confirm-category:helper 'apps_install' ~)))
+    (expect-eq:test !>(%destructive) !>((tool-confirm-category:helper 'apps_uninstall' ~)))
+    (expect-eq:test !>(%destructive) !>((tool-confirm-category:helper 'calendar_delete_event' ~)))
+    (expect-eq:test !>(%destructive) !>((tool-confirm-category:helper 'lattice_delete' ~)))
+    (expect:test !>(?=(^ (find "$25" (trip sum-topup)))))
+    (expect:test !>(?=(^ (find "~sampel-palnet" (trip sum-dm)))))
+    (expect:test !>(?=(^ (find "more bytes" (trip sum-long-dm)))))
+  ==
+::  +test-secret-scrubbing: redact JSON secret keys (including embedded JSON,
+::  mixed case, non-string values, and >48KB blobs) and raw secret prefixes
+::  while preserving Lattice bare 'key' fields and benign formatted JSON strings.
+::
+++  test-secret-scrubbing
+  |.  ^-  tang
+  =/  raw-json=@t
+    '{"key":"user/profile","vendor":"~nisfeb","API_KEY":"abc123","Authorization":"hdr_xyz","password":12345,"private_key":{"k":"v"},"seed":["w1","w2"],"embedded":"{\\"api_key\\":\\"inner_sec\\",\\"ok\\":true}","items":[{"mnemonic":"word1 word2","xprv":"xprv9s21abc","safe":"ok"}]}'
+  =/  scrubbed-j=@t    (scrub-tool-output:helper raw-json)
+  =/  scrubbed-t=tape  (trip scrubbed-j)
+  =/  raw-txt=@t       'Auth failed with bearer tok_999, sk-ant-xyz12345, password=mysecretpw and nsec1secretkey in log'
+  =/  scrubbed-raw=tape  (trip (scrub-tool-output:helper raw-txt))
+  ::  Large >48KB JSON still gets JSON-redacted BEFORE truncation
+  =/  pad=@t           (crip (reap 50.000 `@tD`'z'))
+  =/  big-json=@t      (rap 3 '{"api_key":"big_secret_999","pad":"' pad '"}' ~)
+  =/  big-scrub=tape   (trip (scrub-tool-output:helper big-json))
+  ::  Benign JSON-looking string without secrets stays unchanged in redact-json-secrets
+  =/  benign=json      (jobj ~[['text' s+'{"hello": 1}']])
+  ;:  weld
+    ::  Bare Lattice 'key' is preserved; secret keys and tokens are redacted; JSON stays valid
+    (expect:test !>(?=(^ (de:json:html scrubbed-j))))
+    (expect:test !>(?=(^ (find "\"key\":\"user/profile\"" scrubbed-t))))
+    (expect:test !>(?=(^ (find "\"safe\":\"ok\"" scrubbed-t))))
+    (expect:test !>(?=(~ (find "abc123" scrubbed-t))))
+    (expect:test !>(?=(~ (find "hdr_xyz" scrubbed-t))))
+    (expect:test !>(?=(~ (find "12345" scrubbed-t))))
+    (expect:test !>(?=(~ (find "inner_sec" scrubbed-t))))
+    (expect:test !>(?=(~ (find "word1 word2" scrubbed-t))))
+    (expect:test !>(?=(~ (find "xprv9s21abc" scrubbed-t))))
+    (expect:test !>(?=(^ (find "[REDACTED]" scrubbed-t))))
+    (expect:test !>(?=(~ (find "tok_999" scrubbed-raw))))
+    (expect:test !>(?=(~ (find "sk-ant-xyz12345" scrubbed-raw))))
+    (expect:test !>(?=(~ (find "mysecretpw" scrubbed-raw))))
+    (expect:test !>(?=(~ (find "nsec1secretkey" scrubbed-raw))))
+    (expect:test !>(?=(~ (find "big_secret_999" big-scrub))))
+    (expect:test !>(?=(^ (find "[REDACTED]" big-scrub))))
+    (expect-eq:test !>(benign) !>((redact-json-secrets:helper benign)))
+  ==
+::  +test-tool-call-codecs: OpenAI tool request/response round-trip
+::
+++  test-tool-call-codecs
+  |.  ^-  tang
+  =/  msgs=(list json)  (build-tool-messages:helper 'sys' ~ 'check my balance')
+  =/  body-t=json  (build-chat-body-msgs:helper 'stub/alpha' msgs builtin-ai-tools:helper |)
+  =/  body-nt=json  (build-chat-body-msgs:helper 'stub/alpha' msgs ~ |)
+  =/  tc-raw=@t
+    '{"model":"stub/alpha","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"armillary_balance","arguments":"{}"}}]}}],"usage":{"prompt_tokens":40,"completion_tokens":12,"total_tokens":52}}'
+  =/  rep=(each chat-reply:helper @t)  (parse-chat-turn:helper tc-raw)
+  =/  ans-raw=@t
+    '{"model":"stub/alpha","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Your balance is $4.82."}}]}'
+  =/  ans=(each chat-reply:helper @t)  (parse-chat-turn:helper ans-raw)
+  =/  tr-msg=json  (tool-result-msg:helper 'call_1' 'armillary_balance' '{"balance_text":"$4.82","api_key":"secret-val"}')
+  ;:  weld
+    (expect-eq:test !>(`json`s+'auto') !>((gj:helper body-t 'tool_choice')))
+    (expect-eq:test !>((lent builtin-ai-tools:helper)) !>((lent (ga:helper body-t 'tools'))))
+    (expect-eq:test !>(`json`~) !>((gj:helper body-nt 'tools')))
+    (expect-eq:test !>(%.y) !>(&(?=(%& -.rep) ?=(%tools -.p.rep))))
+    (expect-eq:test !>(%.y) !>(&(?=(%& -.ans) ?=(%answer -.p.ans))))
+    (expect:test !>(?=(~ (find "secret-val" (trip (gs:helper tr-msg 'content'))))))
+    (expect:test !>(?=(^ (find "$4.82" (trip (gs:helper tr-msg 'content'))))))
+  ==
 --

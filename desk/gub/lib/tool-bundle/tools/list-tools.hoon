@@ -96,11 +96,11 @@
     |-  ^-  form:m
     ?~  nexes  (pure:m acc)
     =/  app-path=path  (welp i.nexes /code/lib/tools)
-    ;<  app-src=view:nexus  bind:m  (peek:io [%& %| app-path] ~)
+    ;<  app-src=(unit view:nexus)  bind:m  (peek-soft:io [%& %| app-path] ~)
     =/  more=(list [path path @ta])
-      ?.  ?=([%ball *] app-src)  ~
+      ?.  ?=([~ %ball *] app-src)  ~
       ^-  (list [path path @ta])
-      (turn (ball-code-files:tools ~ ball.app-src) |=([sub=path n=@ta] [app-path sub n]))
+      (turn (ball-code-files:tools ~ ball.u.app-src) |=([sub=path n=@ta] [app-path sub n]))
     $(nexes t.nexes, acc (weld acc more))
   =/  app-kids=(list @ta)  ~
   |-
