@@ -2951,3 +2951,134 @@
     .inbox-row-acts .inbox-act-lbl { display: none; }
     .inbox-row-acts .inbox-act-read, .inbox-row-acts .inbox-act-clear { width: 28px; padding: 0; }
   }
+
+  /* ── Sandboxed AI App Studio (Claude-Artifacts-style split workspace) ── */
+  .ask-apps-toggle { display: inline-flex; align-items: center; gap: 6px; }
+  .ask-apps-toggle.active { border-color: var(--accent); color: var(--accent); }
+  .ask-apps-count {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; background: var(--accent); color: #fff;
+  }
+  .ask-workspace {
+    flex: 1 1 auto; min-height: 0; display: flex; flex-direction: row; overflow: hidden;
+  }
+  .ask-chat-pane {
+    flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column;
+  }
+  .ask-workspace.has-artifact .ask-chat-pane {
+    flex: 0 0 44%; border-right: 1px solid var(--border);
+  }
+  .ask-workspace.is-artifact-expanded .ask-chat-pane {
+    display: none;
+  }
+  .artifact-pane {
+    display: none; flex: 1 1 56%; min-width: 0; min-height: 0;
+    flex-direction: column; background: var(--bg);
+  }
+  .ask-workspace.has-artifact .artifact-pane {
+    display: flex;
+  }
+  .artifact-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--surface);
+    flex-wrap: wrap;
+  }
+  .artifact-head-left, .artifact-head-right {
+    display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap;
+  }
+  .artifact-select {
+    max-width: 210px; height: 30px; padding: 0 8px; border-radius: 7px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 12px;
+  }
+  .artifact-tabs {
+    display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden;
+  }
+  .artifact-tab {
+    border: 0; background: transparent; color: var(--muted); padding: 5px 10px;
+    font-size: 12px; font-weight: 500; cursor: pointer;
+  }
+  .artifact-tab.active { background: var(--accent); color: #fff; }
+  .artifact-icon-btn { height: 28px; padding: 0 9px; font-size: 12px; }
+  .artifact-meta-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 5px 12px; font-size: 11px; color: var(--muted);
+    border-bottom: 1px solid var(--border); background: var(--bg);
+  }
+  .artifact-path-badge { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .artifact-sec-pill {
+    padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 600;
+    background: rgba(16, 185, 129, 0.14); color: #10b981; white-space: nowrap;
+  }
+  .artifact-runtime-error {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 12px; background: rgba(239, 68, 68, 0.12);
+    border-bottom: 1px solid rgba(239, 68, 68, 0.35); color: #ef4444; font-size: 12px;
+  }
+  .artifact-runtime-error-text { flex: 1 1 auto; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-word; }
+  .artifact-runtime-error-acts { display: flex; gap: 6px; flex-shrink: 0; }
+  .artifact-panel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .artifact-frame { flex: 1 1 auto; width: 100%; height: 100%; border: 0; background: #fff; }
+  .artifact-empty {
+    flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; padding: 32px 24px; gap: 12px; color: var(--muted);
+  }
+  .artifact-empty-title { font-size: 16px; font-weight: 600; color: var(--fg); }
+  .artifact-empty-sub { max-width: 400px; font-size: 13px; line-height: 1.5; }
+  .artifact-quick-starts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 6px; }
+  .artifact-code-bar {
+    display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+    border-bottom: 1px solid var(--border); background: var(--surface);
+  }
+  .artifact-code-meta { flex: 1 1 auto; font-size: 11px; color: var(--muted); text-align: right; }
+  .artifact-code-pre {
+    flex: 1 1 auto; margin: 0; padding: 14px 16px; overflow: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5;
+    background: var(--bg); color: var(--fg); white-space: pre;
+  }
+  .artifact-files-list { flex: 1 1 auto; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .artifact-file-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
+  }
+  .artifact-file-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .artifact-file-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 600; color: var(--fg); word-break: break-all; }
+  .artifact-file-sub { font-size: 11px; color: var(--muted); }
+  .artifact-file-acts { display: flex; gap: 6px; flex-shrink: 0; }
+  .artifact-files-empty { padding: 24px; text-align: center; font-size: 13px; color: var(--muted); }
+  .artifact-active-bar {
+    display: flex; align-items: center; gap: 8px; margin-bottom: 6px;
+    padding: 5px 10px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--surface); font-size: 12px;
+  }
+  .artifact-active-dot { width: 7px; height: 7px; border-radius: 50%; background: #10b981; flex-shrink: 0; }
+  .artifact-active-label { flex: 1 1 auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .artifact-active-btn { border: 0; background: transparent; color: var(--accent); font-size: 11px; font-weight: 600; cursor: pointer; padding: 2px 4px; }
+  .artifact-active-clear { border: 0; background: transparent; color: var(--muted); font-size: 15px; line-height: 1; cursor: pointer; padding: 0 4px; }
+  .ask-tool-log {
+    display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px;
+    padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--surface); font-size: 12px;
+  }
+  .ask-tool-row { display: flex; align-items: center; gap: 7px; }
+  .ask-tool-dot { width: 6px; height: 6px; border-radius: 50%; background: #10b981; flex-shrink: 0; }
+  .ask-tool-row.is-pending .ask-tool-dot { background: #f59e0b; }
+  .ask-tool-row.is-err .ask-tool-dot { background: #ef4444; }
+  .ask-tool-label { flex: 1 1 auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--fg); word-break: break-all; }
+  .ask-tool-state { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .ask-tool-row.is-err .ask-tool-state { color: #ef4444; font-weight: 600; }
+  .ask-artifact-cards { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .ask-artifact-card {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+    padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--fg); cursor: pointer; text-align: left;
+  }
+  .ask-artifact-card:hover { border-color: var(--accent); }
+  .ask-artifact-card-title { font-size: 13px; font-weight: 600; }
+  .ask-artifact-card-sub { font-size: 11px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+  @media (max-width: 900px) {
+    .ask-workspace.has-artifact { flex-direction: column; }
+    .ask-workspace.has-artifact .ask-chat-pane { flex: 0 0 46%; border-right: 0; border-bottom: 1px solid var(--border); }
+    .ask-workspace.has-artifact .artifact-pane { flex: 1 1 54%; }
+  }

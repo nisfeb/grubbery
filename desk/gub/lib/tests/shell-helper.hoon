@@ -462,4 +462,36 @@
     (expect-eq:test !>('abcd') !>((clean-field:helper 'abcd' 4)))
     (expect-eq:test !>(`@ud`4) !>((met 3 (trim-utf8:helper (rap 3 ~['abc' `@t`0xff 'defgh']) 4))))
   ==
+::  +test-tool-calling-codecs: OpenAI tool_calls parsing, message building,
+::  active-app context injection, and cumulative token usage
+::
+++  test-tool-calling-codecs
+  |.  ^-  tang
+  =/  tc-raw=@t
+    '{"model":"anthropic/claude-sonnet","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"sandbox_write","arguments":"{\\"path\\":\\"/apps/ai-apps/todo\\",\\"name\\":\\"index.html\\",\\"content\\":\\"<h1>Todo</h1>\\"}"}}]}}],"usage":{"prompt_tokens":100,"completion_tokens":40,"total_tokens":140}}'
+  =/  rep=(each tool-turn-reply:helper @t)  (parse-chat-turn:helper tc-raw)
+  =/  msgs=(list json)
+    (build-initial-messages:helper 'sys' ~[['user' 'hi'] ['assistant' 'yo']] 'build a todo app')
+  =/  body=json
+    (build-messages-body:helper 'm1' msgs `[%a ~] 4.096)
+  =/  tmsg=json
+    (build-tool-result-msg:helper 'call_1' 'sandbox_write' 'Created /apps/ai-apps/todo/index.html')
+  =/  ctx-sys=tape
+    (trip (append-active-app-context:helper 'Base.' 'pomodoro' ~['index.html' 'app.js']))
+  =/  sum=(unit chat-usage:helper)
+    (add-usage:helper `[100 40 140] `[200 60 260])
+  ;:  weld
+    (expect:test !>(?=(%& -.rep)))
+    (expect-eq:test !>(1) !>(?:(?=(%& -.rep) (lent calls.p.rep) 0)))
+    (expect-eq:test !>('sandbox_write') !>(?:(?=(%& -.rep) ?~(calls.p.rep '' name.i.calls.p.rep) '')))
+    (expect-eq:test !>(`json`s+'/apps/ai-apps/todo') !>(?:(?=(%& -.rep) ?~(calls.p.rep ~ (fall (~(get by args.i.calls.p.rep) 'path') ~)) ~)))
+    (expect-eq:test !>(4) !>((lent msgs)))
+    (expect-eq:test !>(`json`s+'auto') !>((gj:helper body 'tool_choice')))
+    (expect-eq:test !>(`json`s+'tool') !>((gj:helper tmsg 'role')))
+    (expect-eq:test !>(`json`s+'call_1') !>((gj:helper tmsg 'tool_call_id')))
+    (expect-eq:test !>(`(unit chat-usage:helper)`[~ [300 100 400]]) !>(sum))
+    (expect:test !>(?=(^ (find "Active app slug: pomodoro" ctx-sys))))
+    (expect:test !>(?=(^ (find "/apps/ai-apps/pomodoro" ctx-sys))))
+    (expect:test !>(?=(^ (find "index.html" ctx-sys))))
+  ==
 --
