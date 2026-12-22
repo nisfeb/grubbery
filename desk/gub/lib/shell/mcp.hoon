@@ -35,6 +35,7 @@
 /<  mcp-rpc    /lib/mcp-rpc.hoon
 /<  tools      /lib/tools.hoon
 /<  mcp-await  /lib/shell/mcp-await.hoon
+/<  sfs        /lib/tool-bundle/sandbox-fs.hoon
 |%
 ::  +tools-bole: the /tools mount. The live tools/code subtree is read
 ::  from the shell's ball and the bundle merged onto it, bundle winning
@@ -528,10 +529,60 @@
   =/  txt=@t
     (fall (mole |.((~(dog jo:json-utils upd) /text so:dejs:format))) '')
   (pure:m [%ok txt])
+::  +run-sandbox-tool: execute one allowlisted sandbox_* tool through
+::  this shell's own /tools nexus under the Option A security boundary.
+::  Validates tool name and every path/file argument BEFORE spawning a
+::  run grub, enforces a 30s timeout, scrubs secrets from output, and
+::  always culls the finished run grub.
+::
+++  run-sandbox-tool
+  |=  [=rail:tarball run-id=@ta tool-name=@t args=(map @t json)]
+  =/  m  (fiber:fiber:nexus ,(each [text=@t slug=(unit @ta)] @t))
+  ^-  form:m
+  =/  checked=(each (unit @ta) @t)  (validate-tool-args:sfs tool-name args)
+  ?:  ?=(%| -.checked)
+    (pure:m [%| p.checked])
+  =/  run-road=road:tarball   (nex-road:io rail [%& /tools/runs run-id])
+  =/  call-road=road:tarball  (nex-road:io rail [%& /tools %'main.sig'])
+  =/  call-body=json
+    %-  pairs:enjs:format
+    :~  ['cmd' s+'call']
+        ['id' s+run-id]
+        ['name' s+tool-name]
+        ['arguments' [%o args]]
+    ==
+  ;<  watch-wir=wire  bind:m  (nonce:io /sfs-watch)
+  ;<  kept=?  bind:m  (keep-or-veto watch-wir run-road)
+  ?.  kept
+    (pure:m [%| 'Could not watch sandbox tool execution'])
+  ;<  err=(unit tang)  bind:m
+    (poke-soft:io call-road [[/ %json] call-body])
+  ?^  err
+    ;<  ~  bind:m  (drop:io watch-wir run-road)
+    (pure:m [%| (cat 3 'Failed to start sandbox tool ' tool-name)])
+  ;<  done=(unit json)  bind:m
+    ((with-timeout:io ,json) /sfs-timeout ~s30 (await-done:mcp-await run-road watch-wir))
+  ;<  ~  bind:m  (drop:io watch-wir run-road)
+  ;<  *  bind:m
+    %+  poke-soft:io  call-road
+    [[/ %json] (pairs:enjs:format ~[['cmd' s+'cull'] ['id' s+run-id]])]
+  ?~  done
+    (pure:m [%| (cat 3 'Sandbox tool timed out: ' tool-name)])
+  =/  rtype=(unit json)  (~(get jo:json-utils u.done) /type)
+  ?:  ?=([~ %s %'error'] rtype)
+    =/  msg=@t
+      (fall (~(deg jo:json-utils u.done) /message so:dejs:format) 'Sandbox tool failed')
+    (pure:m [%| (scrub-secrets:sfs msg)])
+  =/  txt=@t
+    (fall (~(deg jo:json-utils u.done) /text so:dejs:format) '')
+  (pure:m [%& (scrub-secrets:sfs txt) p.checked])
 ::  +serve-request: one HTTP request at /grubbery/tools, from the
 ::  shell's request grub. GET serves the page and its data routes;
 ::  POST is JSON-RPC: tools/call runs through the /tools child, the
 ::  protocol methods are answered inline.
+::  POST /grubbery/tools/sandbox (and /grubbery/mcp/sandbox) restricts
+::  discovery and execution strictly to the allowlisted sandbox_* tools
+::  under /apps/ai-apps (Option A interim security boundary).
 ::
 ++  serve-request
   |=  =rail:tarball
@@ -608,7 +659,10 @@
       (send-simple:http-res:io eyre-id [[404 ~] `(as-octs:mimes:html 'Not found')])
     =/  =mime  !<(mime (need-vase:tarball sang.fv))
     (send-simple:http-res:io eyre-id (mime-response:http-utils mime))
-  ::  Parse JSON body
+  ::  Parse JSON body (reject unknown POST suffixes so /sandbox/foo never
+  ::  falls through to the unrestricted endpoint)
+  ?.  |(?=(~ suffix) ?=([%all ~] suffix) ?=([%sandbox ~] suffix))
+    (send-simple:http-res:io eyre-id [[404 ~] `(as-octs:mimes:html 'Not found')])
   =/  bod=(unit octs)  body.request.req
   ?~  bod
     (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'Missing body')])
@@ -616,7 +670,24 @@
   ?~  parsed
     (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'Invalid JSON')])
   ::  tools/call: create tool grub, watch for result, respond
+  =/  sandbox=?  ?=([%sandbox ~] suffix)
   =/  method=(unit json)  (~(get jo:json-utils u.parsed) /method)
+  ::  On /grubbery/tools/sandbox, strictly allow only the documented MCP
+  ::  methods so batch arrays or extra methods cannot bypass the allowlist.
+  ?:  ?&  sandbox
+          ?!  ?|  ?=([~ %s %'initialize'] method)
+                  ?=([~ %s %'notifications/initialized'] method)
+                  ?=([~ %s %'ping'] method)
+                  ?=([~ %s %'tools/list'] method)
+                  ?=([~ %s %'tools/call'] method)
+              ==
+      ==
+    =/  id=(unit json)  (~(get jo:json-utils u.parsed) /id)
+    %+  send-json  eyre-id
+    (rpc-error:mcp-rpc rpc-method-not-found:mcp-rpc 'Method not permitted on sandbox MCP endpoint' id)
+  ?:  &(sandbox ?=([~ %s %'ping'] method))
+    =/  id=(unit json)  (~(get jo:json-utils u.parsed) /id)
+    (send-json eyre-id (rpc-result:mcp-rpc [%o ~] id))
   ?:  ?=([~ %s %'tools/call'] method)
     =/  id=(unit json)  (~(get jo:json-utils u.parsed) /id)
     =/  params=(unit json)  (~(get jo:json-utils u.parsed) /params)
@@ -628,6 +699,31 @@
       (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'Missing tool name')])
     ?.  ?=([%s *] u.tool-name)
       (send-simple:http-res:io eyre-id [[400 ~] `(as-octs:mimes:html 'Invalid tool name')])
+    ::  Option A sandbox endpoint: enforce strict tool allowlist + path boundary
+    ::  before dispatching to /tools (defense-in-depth with each tool handler).
+    ?:  sandbox
+      =/  arg-map=(map @t json)
+        ?:  ?=([~ %o *] arguments)  p.u.arguments
+        ~
+      =/  checked=(each (unit @ta) @t)
+        (validate-tool-args:sfs p.u.tool-name arg-map)
+      ?:  ?=(%| -.checked)
+        %+  send-json  eyre-id
+        (rpc-error:mcp-rpc rpc-invalid-params:mcp-rpc p.checked id)
+      ;<  sres=(each [text=@t slug=(unit @ta)] @t)  bind:m
+        (run-sandbox-tool rail eyre-id p.u.tool-name arg-map)
+      ?:  ?=(%| -.sres)
+        ::  MCP execution failures return isError:true tool result so models
+        ::  can read the message and recover, while validation failures stay -32602.
+        %+  send-json  eyre-id
+        %-  rpc-result:mcp-rpc
+        :_  id
+        %-  pairs:enjs:format
+        :~  ['isError' b+&]
+            :-  'content'
+            [%a ~[(pairs:enjs:format ~[['type' s+'text'] ['text' s+p.sres]])]]
+        ==
+      (send-json eyre-id (mcp-text-result:mcp-rpc text.p.sres id))
     ;<  out=$%([%ok text=@t] [%unknown msg=@t] [%error msg=@t])  bind:m
       (invoke-tool rail own eyre-id p.u.tool-name (fall arguments [%o ~]) ~)
     =/  rpc-result=json
@@ -644,14 +740,23 @@
   ::  Only tools/list reads the dynamic tools; building them is one code
   ::  fetch per tool, so initialize and its notification skip it.
   ::  A POST to /grubbery/tools/all lists every tool, not the three.
+  ::  A POST to /grubbery/tools/sandbox lists ONLY the allowlisted sandbox_*
+  ::  filesystem tools scoped to /apps/ai-apps.
   =/  all=?  ?=([%all ~] suffix)
   ;<  dynamic=(map @t tool:tools)  bind:m
     ?.  ?=([~ %s %'tools/list'] method)
       (pure:(fiber:fiber:nexus ,(map @t tool:tools)) ~)
+    ?:  sandbox
+      ;<  own-tools=(map @t tool:tools)  bind:(fiber:fiber:nexus ,(map @t tool:tools))
+        (get-dynamic-tools rail)
+      %-  pure:(fiber:fiber:nexus ,(map @t tool:tools))
+      %-  ~(gas by *(map @t tool:tools))
+      %+  skim  ~(tap by own-tools)
+      |=([nm=@t *] (is-sandbox-tool:sfs nm))
     ?:  all  (gather-all-tools rail own)
     (get-dynamic-tools rail)
   ;<  response=(unit json)  bind:m
-    (handle-request:mcp-rpc u.parsed dynamic all)
+    (handle-request:mcp-rpc u.parsed dynamic |(all sandbox))
   ?~  response
     (send-simple:http-res:io eyre-id [[202 ~] ~])
   =/  json-bytes=octs  (as-octs:mimes:html (en:json:html u.response))

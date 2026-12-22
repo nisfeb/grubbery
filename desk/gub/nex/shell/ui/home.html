@@ -428,67 +428,134 @@
               </div>
             </div>
             <div class="ask-subbar-right">
+              <button id="ask-apps-btn" class="hdr-btn ask-apps-toggle" type="button" onclick="toggleArtifactPane()" aria-pressed="false" title="Open Sandboxed AI Apps Studio">
+                <span>AI Apps</span>
+                <span id="ask-apps-count" class="ask-apps-count" style="display:none">0</span>
+              </button>
               <button id="ask-new-btn" class="hdr-btn" type="button" onclick="newAskChat()">New chat</button>
             </div>
           </div>
-          <div id="ask-scroll" class="ask-scroll">
-            <div id="ask-live-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-            <div id="helper-body" class="ask-thread" aria-busy="false"></div>
-          </div>
-          <div class="ask-composer-wrap">
-            <div class="ask-composer-inner">
-              <div id="ask-reasoning-bar" class="ask-reasoning-bar" style="display:none">
-                <div class="ask-reasoning-row">
-                  <span class="ask-reasoning-label">Reasoning effort</span>
-                  <div id="ask-reasoning-options" class="ask-reasoning-options" role="radiogroup" aria-label="Reasoning effort" aria-describedby="ask-reasoning-note"></div>
-                </div>
-                <div id="ask-reasoning-note" class="ask-reasoning-note"></div>
+          <div id="ask-workspace" class="ask-workspace">
+            <div id="ask-chat-pane" class="ask-chat-pane">
+              <div id="ask-scroll" class="ask-scroll">
+                <div id="ask-live-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+                <div id="helper-body" class="ask-thread" aria-busy="false"></div>
               </div>
-              <form id="helper-form" class="ask-composer" onsubmit="submitHelperFollowup(event)">
-                <textarea id="helper-followup" rows="1" placeholder="Message AI about your ship, friends, or apps…" autocomplete="off" spellcheck="true" maxlength="2000" aria-label="Message AI"></textarea>
-                <div class="ask-composer-actions">
-                  <button id="ask-stop" class="ask-stop-btn" type="button" onclick="stopHelperStream()" style="display:none" title="Stop generating">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"></rect></svg>
-                    <span>Stop</span>
-                  </button>
-                  <button id="helper-send" class="ask-send-btn" type="submit" aria-label="Send message" title="Send (Enter)">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="5 12 12 5 19 12"></polyline></svg>
-                  </button>
+              <div class="ask-composer-wrap">
+                <div class="ask-composer-inner">
+                  <div id="artifact-active-bar" class="artifact-active-bar" style="display:none">
+                    <span class="artifact-active-dot" aria-hidden="true"></span>
+                    <span id="artifact-active-label" class="artifact-active-label"></span>
+                    <button type="button" class="artifact-active-btn" onclick="toggleArtifactPane(true)">Open preview</button>
+                    <button type="button" class="artifact-active-clear" onclick="detachActiveArtifact()" aria-label="Detach active app context" title="Stop targeting this app">&times;</button>
+                  </div>
+                  <div id="ask-reasoning-bar" class="ask-reasoning-bar" style="display:none">
+                    <div class="ask-reasoning-row">
+                      <span class="ask-reasoning-label">Reasoning effort</span>
+                      <div id="ask-reasoning-options" class="ask-reasoning-options" role="radiogroup" aria-label="Reasoning effort" aria-describedby="ask-reasoning-note"></div>
+                    </div>
+                    <div id="ask-reasoning-note" class="ask-reasoning-note"></div>
+                  </div>
+                  <form id="helper-form" class="ask-composer" onsubmit="submitHelperFollowup(event)">
+                    <textarea id="helper-followup" rows="1" placeholder="Message AI about your ship, apps, or describe an app to build…" autocomplete="off" spellcheck="true" maxlength="2000" aria-label="Message AI"></textarea>
+                    <div class="ask-composer-actions">
+                      <button id="ask-stop" class="ask-stop-btn" type="button" onclick="stopHelperStream()" style="display:none" title="Stop generating">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"></rect></svg>
+                        <span>Stop</span>
+                      </button>
+                      <button id="helper-send" class="ask-send-btn" type="submit" aria-label="Send message" title="Send (Enter)">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="5 12 12 5 19 12"></polyline></svg>
+                      </button>
+                    </div>
+                  </form>
+                  <div id="helper-meta" class="ask-composer-meta"></div>
                 </div>
-              </form>
-              <div id="helper-meta" class="ask-composer-meta"></div>
+              </div>
+              <aside id="ask-usage-dock" class="ask-usage-dock" aria-label="AI credit balance and token usage">
+                <div id="helper-topup" class="helper-topup ask-topup-popover" style="display:none">
+                  <div class="helper-topup-head">
+                    <span class="helper-topup-title">Top up credits</span>
+                    <div class="helper-rail-tabs" role="radiogroup" aria-label="Payment method">
+                      <button type="button" class="helper-rail active" data-rail="stripe" onclick="setHelperTopupRail('stripe')">Card</button>
+                      <button type="button" class="helper-rail" data-rail="btcpay" onclick="setHelperTopupRail('btcpay')">Bitcoin</button>
+                    </div>
+                    <button type="button" class="ask-topup-close" onclick="toggleHelperTopup(false)" aria-label="Close top-up">&times;</button>
+                  </div>
+                  <div id="helper-topup-presets" class="helper-topup-presets"></div>
+                  <form id="helper-topup-form" class="helper-topup-form" onsubmit="submitHelperTopupCustom(event)">
+                    <label class="helper-topup-amt">
+                      <span>$</span>
+                      <input id="helper-topup-input" type="text" inputmode="decimal" placeholder="Other amount" autocomplete="off" aria-label="Top up amount in US dollars">
+                    </label>
+                    <button id="helper-topup-go" class="hdr-btn primary" type="submit">Pay</button>
+                  </form>
+                  <div id="helper-topup-status" class="helper-topup-status" style="display:none"></div>
+                  <div class="ask-topup-foot">
+                    <a href="/apps/armillary" target="_blank" rel="noopener">Manage in Armillary &nearr;</a>
+                  </div>
+                </div>
+                <div id="ask-usage-pill" class="ask-usage-pill">
+                  <span id="ask-usage-dot" class="ask-usage-dot" aria-hidden="true"></span>
+                  <a id="helper-balance" class="helper-balance ask-usage-bal" href="/apps/armillary" target="_blank" rel="noopener" style="display:none" title="Open Armillary"></a>
+                  <span id="ask-token-meter" class="ask-token-meter" title="Session token usage">0 tok</span>
+                  <button id="helper-topup-btn" class="ask-topup-cta" type="button" onclick="toggleHelperTopup()" style="display:none" aria-expanded="false" aria-controls="helper-topup">Top up</button>
+                </div>
+              </aside>
+            </div>
+            <aside id="artifact-pane" class="artifact-pane" aria-label="Sandboxed AI App Studio" aria-hidden="true">
+          <div class="artifact-head">
+            <div class="artifact-head-left">
+              <select id="artifact-app-select" class="artifact-select" aria-label="Select sandboxed AI app" onchange="selectArtifactApp(this.value)">
+                <option value="">No AI apps yet</option>
+              </select>
+              <div class="artifact-tabs" role="tablist" aria-label="App view">
+                <button id="artifact-tab-preview" type="button" class="artifact-tab active" role="tab" aria-selected="true" aria-controls="artifact-preview-panel" onclick="setArtifactTab('preview')">Preview</button>
+                <button id="artifact-tab-code" type="button" class="artifact-tab" role="tab" aria-selected="false" aria-controls="artifact-code-panel" onclick="setArtifactTab('code')">Code</button>
+                <button id="artifact-tab-files" type="button" class="artifact-tab" role="tab" aria-selected="false" aria-controls="artifact-files-panel" onclick="setArtifactTab('files')">Files</button>
+              </div>
+            </div>
+            <div class="artifact-head-right">
+              <button id="artifact-reload-btn" type="button" class="hdr-btn artifact-icon-btn" onclick="reloadArtifactPreview()" title="Reload sandboxed preview">Reload</button>
+              <button id="artifact-expand-btn" type="button" class="hdr-btn artifact-icon-btn" onclick="toggleArtifactExpand()" title="Expand preview">Expand</button>
+              <button id="artifact-delete-btn" type="button" class="hdr-btn danger artifact-icon-btn" onclick="deleteArtifactApp()" title="Delete app from /apps/ai-apps" style="display:none">Delete</button>
+              <button id="artifact-close-btn" type="button" class="hdr-btn artifact-icon-btn" onclick="toggleArtifactPane(false)" aria-label="Close AI App Studio">&times;</button>
             </div>
           </div>
-          <aside id="ask-usage-dock" class="ask-usage-dock" aria-label="AI credit balance and token usage">
-            <div id="helper-topup" class="helper-topup ask-topup-popover" style="display:none">
-              <div class="helper-topup-head">
-                <span class="helper-topup-title">Top up credits</span>
-                <div class="helper-rail-tabs" role="radiogroup" aria-label="Payment method">
-                  <button type="button" class="helper-rail active" data-rail="stripe" onclick="setHelperTopupRail('stripe')">Card</button>
-                  <button type="button" class="helper-rail" data-rail="btcpay" onclick="setHelperTopupRail('btcpay')">Bitcoin</button>
-                </div>
-                <button type="button" class="ask-topup-close" onclick="toggleHelperTopup(false)" aria-label="Close top-up">&times;</button>
-              </div>
-              <div id="helper-topup-presets" class="helper-topup-presets"></div>
-              <form id="helper-topup-form" class="helper-topup-form" onsubmit="submitHelperTopupCustom(event)">
-                <label class="helper-topup-amt">
-                  <span>$</span>
-                  <input id="helper-topup-input" type="text" inputmode="decimal" placeholder="Other amount" autocomplete="off" aria-label="Top up amount in US dollars">
-                </label>
-                <button id="helper-topup-go" class="hdr-btn primary" type="submit">Pay</button>
-              </form>
-              <div id="helper-topup-status" class="helper-topup-status" style="display:none"></div>
-              <div class="ask-topup-foot">
-                <a href="/apps/armillary" target="_blank" rel="noopener">Manage in Armillary &nearr;</a>
+          <div class="artifact-meta-bar">
+            <span id="artifact-path-badge" class="artifact-path-badge">/apps/ai-apps</span>
+            <span class="artifact-sec-pill" title="Opaque-origin iframe sandbox (isolated from cookies, parent DOM, and ship APIs)">Sandboxed</span>
+          </div>
+          <div id="artifact-runtime-error" class="artifact-runtime-error" role="alert" style="display:none">
+            <span id="artifact-runtime-error-text" class="artifact-runtime-error-text"></span>
+            <div class="artifact-runtime-error-acts">
+              <button id="artifact-fix-btn" type="button" class="hdr-btn primary" onclick="askAiToFixArtifactError()">Ask AI to fix</button>
+              <button type="button" class="hdr-btn" onclick="dismissArtifactRuntimeError()">Dismiss</button>
+            </div>
+          </div>
+          <div id="artifact-preview-panel" class="artifact-panel" role="tabpanel" aria-labelledby="artifact-tab-preview">
+            <div id="artifact-empty" class="artifact-empty">
+              <div class="artifact-empty-title">Sandboxed AI App Studio</div>
+              <div class="artifact-empty-sub">Describe any interactive app in the chat. Files are saved safely inside <code>/apps/ai-apps/</code> and run in an isolated browser sandbox with no access to wallets, keys, or ship data.</div>
+              <div class="artifact-quick-starts">
+                <button type="button" class="hdr-btn primary" onclick="askHelper('Build an interactive Pomodoro timer app saved in /apps/ai-apps/pomodoro with work/break modes, circular progress ring, and session counter.')">Build Pomodoro timer</button>
+                <button type="button" class="hdr-btn" onclick="askHelper('Build an interactive Kanban task board app saved in /apps/ai-apps/kanban-board with To Do, Doing, and Done columns, add/move/delete cards, and priority tags.')">Build Kanban board</button>
               </div>
             </div>
-            <div id="ask-usage-pill" class="ask-usage-pill">
-              <span id="ask-usage-dot" class="ask-usage-dot" aria-hidden="true"></span>
-              <a id="helper-balance" class="helper-balance ask-usage-bal" href="/apps/armillary" target="_blank" rel="noopener" style="display:none" title="Open Armillary"></a>
-              <span id="ask-token-meter" class="ask-token-meter" title="Session token usage">0 tok</span>
-              <button id="helper-topup-btn" class="ask-topup-cta" type="button" onclick="toggleHelperTopup()" style="display:none" aria-expanded="false" aria-controls="helper-topup">Top up</button>
+            <iframe id="artifact-frame" class="artifact-frame" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" title="Sandboxed AI App Preview" style="display:none"></iframe>
+          </div>
+          <div id="artifact-code-panel" class="artifact-panel" role="tabpanel" aria-labelledby="artifact-tab-code" style="display:none">
+            <div class="artifact-code-bar">
+              <select id="artifact-code-file" class="artifact-select" aria-label="Select file to inspect" onchange="selectArtifactCodeFile(this.value)"></select>
+              <span id="artifact-code-meta" class="artifact-code-meta"></span>
+              <button id="artifact-copy-code" type="button" class="hdr-btn" onclick="copyArtifactCode()">Copy</button>
             </div>
-          </aside>
+            <pre id="artifact-code-pre" class="artifact-code-pre"><code id="artifact-code-view"></code></pre>
+          </div>
+          <div id="artifact-files-panel" class="artifact-panel" role="tabpanel" aria-labelledby="artifact-tab-files" style="display:none">
+            <div id="artifact-files-list" class="artifact-files-list"></div>
+          </div>
+        </aside>
+          </div>
         </div>
       </div>
     </section>
@@ -498,6 +565,7 @@
   <script src="/apps/grubbery/ask-chat-util.js"></script>
   <script src="/apps/grubbery/push.js"></script>
   <script src="/apps/grubbery/trinity-bar.js"></script>
+  <script src="/apps/grubbery/ai-apps.js"></script>
   <script src="/grubbery/tiles/app.js"></script>
 </body>
 </html>
