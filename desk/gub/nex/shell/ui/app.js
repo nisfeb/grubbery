@@ -4073,7 +4073,15 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           // Ignore stale responses if a newer mutation was queued or a stream is in flight
           if (seq !== askPersistSeq || helperBusy) return;
           if (serverStore && typeof serverStore === 'object' && Array.isArray(serverStore.conversations)) {
-            askStore = askUtil.normalizeStore(serverStore);
+            var localActive = askActiveConvId ? findAskConversation(askActiveConvId) : null;
+            var norm = askUtil.normalizeStore(serverStore);
+            // Carry over a local active conversation if the server has not received it yet
+            // (for example, if its initial upsert failed before a folder mutation).
+            if (localActive && payload.action !== 'delete-conversation') {
+              var hasRemote = norm.conversations.some(function(c) { return c.id === localActive.id; });
+              if (!hasRemote) norm.conversations.unshift(localActive);
+            }
+            askStore = norm;
             saveAskStoreLocal();
             if (askActiveConvId) {
               var found = findAskConversation(askActiveConvId);
@@ -4104,23 +4112,28 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         renderAskSidebar();
       }
     }
-    return fetch('/apps/grubbery/helper/conversations')
-      .then(function(r) { return r.ok ? r.json() : null; })
-      .then(function(data) {
-        askStoreLoaded = true;
-        if (!data || typeof data !== 'object' || !Array.isArray(data.conversations)) return;
-        var norm = askUtil.normalizeStore(data);
-        // Keep any active unsaved/streaming local conversation in memory
-        if (askActiveConvId) {
-          var localActive = findAskConversation(askActiveConvId);
-          var hasRemote = norm.conversations.some(function(c) { return c.id === askActiveConvId; });
-          if (localActive && !hasRemote) norm.conversations.unshift(localActive);
-        }
-        askStore = norm;
-        saveAskStoreLocal();
-        renderAskSidebar();
-      })
-      .catch(function() { askStoreLoaded = true; });
+    var runLoad = function() {
+      var seqAtStart = askPersistSeq;
+      return fetch('/apps/grubbery/helper/conversations')
+        .then(function(r) { return r.ok ? r.json() : null; })
+        .then(function(data) {
+          askStoreLoaded = true;
+          if (seqAtStart !== askPersistSeq || helperBusy) return;
+          if (!data || typeof data !== 'object' || !Array.isArray(data.conversations)) return;
+          var norm = askUtil.normalizeStore(data);
+          // Keep any active unsaved/streaming local conversation in memory
+          if (askActiveConvId) {
+            var localActive = findAskConversation(askActiveConvId);
+            var hasRemote = norm.conversations.some(function(c) { return c.id === askActiveConvId; });
+            if (localActive && !hasRemote) norm.conversations.unshift(localActive);
+          }
+          askStore = norm;
+          saveAskStoreLocal();
+          renderAskSidebar();
+        })
+        .catch(function() { askStoreLoaded = true; });
+    };
+    return askPersistChain.then(runLoad, runLoad);
   }
 
   function cleanTurnsForPersist(turns) {
@@ -4219,14 +4232,15 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         });
       })
       .then(function(doc) {
-        askUpstreamLoading = false;
-        if (doc && (Array.isArray(doc) || Array.isArray(doc.data))) {
-          askUpstreamModels = doc;
-          askUpstreamLoadedAt = Date.now();
-          askUpstreamFailedAt = 0;
-          askUpstreamError = '';
-          rebuildModelCatalog();
+        if (!doc || (!Array.isArray(doc) && !Array.isArray(doc.data))) {
+          throw new Error('Upstream catalog returned an unrecognized response.');
         }
+        askUpstreamLoading = false;
+        askUpstreamModels = doc;
+        askUpstreamLoadedAt = Date.now();
+        askUpstreamFailedAt = 0;
+        askUpstreamError = '';
+        rebuildModelCatalog();
       })
       .catch(function(err) {
         askUpstreamLoading = false;
@@ -4256,27 +4270,33 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     });
   }
 
-  function toggleAskSidebar(force) {
-    var view = document.getElementById('ask-view');
+  function syncAskSidebarAria() {
     var btn = document.getElementById('ask-sidebar-toggle');
+    var view = document.getElementById('ask-view');
+    var isNarrow = typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth <= 860;
+    var open = isNarrow ? !!askSidebarMobileOpen : !askSidebarCollapsed;
+    if (view) {
+      if (isNarrow) {
+        view.classList.toggle('is-sidebar-mobile-open', !!askSidebarMobileOpen);
+        view.classList.remove('is-sidebar-collapsed');
+      } else {
+        view.classList.toggle('is-sidebar-collapsed', !!askSidebarCollapsed);
+        view.classList.remove('is-sidebar-mobile-open');
+      }
+    }
+    if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  function toggleAskSidebar(force) {
     var isNarrow = typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth <= 860;
     if (isNarrow) {
       askSidebarMobileOpen = force === undefined ? !askSidebarMobileOpen : !!force;
-      if (view) {
-        view.classList.toggle('is-sidebar-mobile-open', askSidebarMobileOpen);
-        view.classList.remove('is-sidebar-collapsed');
-      }
-      if (btn) btn.setAttribute('aria-expanded', askSidebarMobileOpen ? 'true' : 'false');
     } else {
       if (force === undefined) askSidebarCollapsed = !askSidebarCollapsed;
       else askSidebarCollapsed = !force;
       askSidebarMobileOpen = false;
-      if (view) {
-        view.classList.toggle('is-sidebar-collapsed', askSidebarCollapsed);
-        view.classList.remove('is-sidebar-mobile-open');
-      }
-      if (btn) btn.setAttribute('aria-expanded', askSidebarCollapsed ? 'false' : 'true');
     }
+    syncAskSidebarAria();
   }
 
   function openAskFolderForm() {
@@ -5463,6 +5483,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     updateHelperBalanceUI();
     syncAssistantNameUI();
+    syncAskSidebarAria();
     renderAskSidebar();
     if (!wasOpen) {
       loadAskConversations();
@@ -9840,6 +9861,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           if (e.stopPropagation) e.stopPropagation();
           closeAskFolderForm();
         }
+      });
+    }
+    if (typeof window !== 'undefined' && window.addEventListener) {
+      window.addEventListener('resize', function() {
+        if (helperModalOpen()) syncAskSidebarAria();
       });
     }
     if (typeof document !== 'undefined' && document.addEventListener) {

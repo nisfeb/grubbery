@@ -3541,7 +3541,9 @@
   }
   @media (max-width: 640px) {
     #ask-view { margin: 0 -16px -24px; min-height: calc(100vh - 80px); min-height: calc(100dvh - 80px); }
-    .ask-subbar { padding: 9px 12px; }
+    .ask-subbar { padding: 9px 12px; position: relative; }
+    .ask-model-wrap { position: static; }
+    .ask-model-popover { left: 12px; right: 12px; width: auto; }
     .ask-title { display: none; }
     .ask-model-btn { max-width: 190px; }
     .ask-model-chip { max-width: 120px; }

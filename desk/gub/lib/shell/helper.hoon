@@ -447,13 +447,14 @@
     ?:  (has-prefix low "http://")   (slag 7 low)
     ~
   ?~  rest  |
+  =/  cur=tape  rest
   =/  host=tape
     =|  rev=tape
     |-  ^-  tape
-    ?~  rest  (flop rev)
-    ?:  |(=(47 i.rest) =(58 i.rest) =(63 i.rest) =(35 i.rest))
+    ?~  cur  (flop rev)
+    ?:  |(=(47 i.cur) =(58 i.cur) =(63 i.cur) =(35 i.cur))
       (flop rev)
-    $(rest t.rest, rev [i.rest rev])
+    $(cur t.cur, rev [i.cur rev])
   ?:  =("openrouter.ai" host)  &
   =/  hlen=@ud  (lent host)
   &(=(14 (min 14 hlen)) (gth hlen 14) =(".openrouter.ai" (slag (sub hlen 14) host)))
@@ -548,8 +549,8 @@
   ''
 ::  +server-effort-ceiling: determine the authoritative maximum effort for
 ::  a request. Uses server-inferred model ceiling first; for unknown models
-::  on OpenRouter (e.g. newly released reasoning models discovered via live
-::  /models), allows a client-reported cap up to 'high' only. Reins models
+::  only allows a client-reported cap up to 'high' when positively routed
+::  via OpenRouter (lease mode or provider_kind='openrouter'). Reins models
 ::  always return ''.
 ::
 ++  server-effort-ceiling
@@ -558,7 +559,7 @@
   ?:  =('reins' provider-kind)  ''
   =/  known=@t  (infer-model-max-effort model openrouter-style provider-kind)
   ?.  =('' known)  known
-  ?.  openrouter-style  ''
+  ?.  &(openrouter-style =('openrouter' provider-kind))  ''
   =/  cc=@t  (crip (ascii-lower (trip client-cap)))
   =/  cr=@ud  (effort-rank cc)
   ?:  =(0 cr)  ''
@@ -1104,6 +1105,24 @@
       ['tiers' (sanitize-string-map (gj sug 'tiers'))]
       ['models' (sanitize-string-map (gj sug 'models'))]
   ==
+::  +blocked-catalog-ids: set of model ids explicitly disabled or tagged
+::  transcription in Armillary's catalog.
+::
+++  blocked-catalog-ids
+  |=  cat=(unit json)
+  ^-  (set @t)
+  ?~  cat  *(set @t)
+  ?.  ?=([%a *] u.cat)  *(set @t)
+  %-  silt
+  %+  murn  p.u.cat
+  |=  j=json
+  ^-  (unit @t)
+  =/  id=@t  (gs j 'id')
+  ?:  =('' id)  ~
+  =/  has-en=?  &(?=([%o *] j) (~(has by p.j) 'enabled'))
+  =/  en=?  ?:(has-en (gb j 'enabled') &)
+  ?:  |(!en (is-transcription-row j))  `id
+  ~
 ::  +build-armillary-models-json: assemble browser-safe Armillary model
 ::  catalog metadata from local Armillary state files (zero secrets,
 ::  zero hardcoded fallback models).
@@ -1132,17 +1151,7 @@
     ?~  cat  ~
     ?.  ?=([%a *] u.cat)  ~
     p.u.cat
-  =/  blocked=(set @t)
-    %-  silt
-    %+  murn  all-cat
-    |=  j=json
-    ^-  (unit @t)
-    =/  id=@t  (gs j 'id')
-    ?:  =('' id)  ~
-    =/  has-en=?  &(?=([%o *] j) (~(has by p.j) 'enabled'))
-    =/  en=?  ?:(has-en (gb j 'enabled') &)
-    ?:  |(!en (is-transcription-row j))  `id
-    ~
+  =/  blocked=(set @t)  (blocked-catalog-ids cat)
   =/  cat-rows=(list json)
     %+  skim  all-cat
     |=  j=json
@@ -1347,6 +1356,18 @@
   =/  clean-turns=(list json)  (murn raw-turns sanitize-stored-turn)
   =/  tlen=@ud  (lent clean-turns)
   =?  clean-turns  (gth tlen 100)  (slag (sub tlen 100) clean-turns)
+  ::  Keep newest turns within a 160 KB content budget per conversation
+  ::  so 100 persisted conversations stay compact inside the ball.
+  =/  rev-turns=(list json)  (flop clean-turns)
+  =/  budget-turns=(list json)
+    =|  used=@ud
+    =|  kept=(list json)
+    |-  ^-  (list json)
+    ?~  rev-turns  kept
+    =/  sz=@ud  (add 64 (met 3 (gs i.rev-turns 'content')))
+    ?:  &(?=(^ kept) (gth (add used sz) 160.000))  kept
+    $(rev-turns t.rev-turns, used (add used sz), kept [i.rev-turns kept])
+  =.  clean-turns  budget-turns
   :-  %&
   %-  pairs:enjs:format
   :~  ['id' s+id]

@@ -811,3 +811,111 @@ test('Review hardening: Escape isolation, Browse-all click, persist serializatio
   assert.equal(vm.runInContext(`askStore.folders[0].name`, env.sb), 'Beta');
 });
 
+test('Round 2 hardening: malformed 200 upstream backoff, local active chat carry-over, inline rename/folder Escape & IME, and mobile sidebar aria-expanded', async () => {
+  let upstreamCalls = 0;
+  const env = makeTwoPaneEnv({
+    fetch: (url, init) => {
+      if (url === '/apps/grubbery/helper/status') {
+        return Promise.resolve({
+          ok: true, status: 200,
+          json: () => Promise.resolve({
+            ready: true, configured: true, funded: true, free: true, low_balance: false,
+            balance_micro: 0, balance_text: 'Free', mode: 'lease', vendor: '~nisfeb',
+            model: 'anthropic/claude-opus-4.6', assistant_name: 'Assistant'
+          })
+        });
+      }
+      if (url === '/apps/grubbery/helper/models') {
+        return Promise.resolve({
+          ok: true, status: 200,
+          json: () => Promise.resolve({
+            default_model: 'anthropic/claude-opus-4.6', mode: 'lease', vendor: '~nisfeb',
+            configured: true, can_search_upstream: true, openrouter_upstream: true,
+            models: [{ id: 'anthropic/claude-opus-4.6', provider: 'or', provider_kind: 'openrouter', is_default: true, roles: ['default'], tags: [] }]
+          })
+        });
+      }
+      if (url === '/apps/grubbery/helper/models/upstream') {
+        upstreamCalls++;
+        // Malformed 200 body with no data array
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ data: null }) });
+      }
+      if (url === '/apps/grubbery/helper/conversations' && init && init.method === 'POST') {
+        const act = JSON.parse(init.body);
+        if (act.action === 'create-folder') {
+          // Server snapshot intentionally omits unsaved local active chat
+          return Promise.resolve({
+            ok: true, status: 200,
+            json: () => Promise.resolve({ version: 1, folders: [{ id: act.id, name: act.name, created_at: act.created_at }], conversations: [] })
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ version: 1, folders: [], conversations: [] }) });
+      }
+      return undefined;
+    }
+  });
+
+  // 1. Mobile viewport starts with aria-expanded="false" and toggles cleanly
+  env.sb.window.innerWidth = 480;
+  vm.runInContext(`openAskJake('');`, env.sb);
+  await flushAsync();
+  assert.equal(env.byId.get('ask-sidebar-toggle').getAttribute('aria-expanded'), 'false', 'mobile sidebar starts collapsed');
+  vm.runInContext(`toggleAskSidebar(true);`, env.sb);
+  assert.equal(env.byId.get('ask-view').classList.contains('is-sidebar-mobile-open'), true);
+  assert.equal(env.byId.get('ask-sidebar-toggle').getAttribute('aria-expanded'), 'true');
+  vm.runInContext(`toggleAskSidebar(false);`, env.sb);
+  assert.equal(env.byId.get('ask-sidebar-toggle').getAttribute('aria-expanded'), 'false');
+
+  // 2. Malformed 200 upstream response triggers error, Retry button, and backoff on subsequent keystrokes
+  assert.equal(upstreamCalls, 1);
+  vm.runInContext(`toggleAskModelPicker(true); onAskModelSearch('claude'); onAskModelSearch('claude-4');`, env.sb);
+  await flushAsync();
+  assert.equal(upstreamCalls, 1, 'malformed 200 backed off instead of retrying on every keystroke');
+  assert.match(env.byId.get('ask-model-status').textContent, /Retry/);
+  vm.runInContext(`toggleAskModelPicker(false);`, env.sb);
+
+  // 3. Local active chat missing from server snapshot is carried over across folder creation
+  vm.runInContext(`
+    helperTurns.push({ role: 'user', content: 'Local only prompt' });
+    ensureActiveConversation('Local only prompt');
+    document.getElementById('ask-folder-input').value = 'Notes';
+    submitAskFolderForm();
+  `, env.sb);
+  await flushAsync();
+  assert.equal(vm.runInContext(`askStore.conversations.length`, env.sb), 1, 'local active chat preserved even when server snapshot omitted it');
+
+  // 4. Folder input Escape closes folder form without closing Ask view; IME Escape ignored
+  vm.runInContext(`openAskFolderForm();`, env.sb);
+  assert.equal(env.byId.get('ask-folder-form').style.display, '');
+  const imeEv = { key: 'Escape', isComposing: true, preventDefault() {}, stopPropagation() {} };
+  for (const fn of env.byId.get('ask-folder-input').listeners.keydown || []) fn(imeEv);
+  assert.equal(env.byId.get('ask-folder-form').style.display, '', 'IME Escape ignored in folder input');
+
+  let fldStopped = false;
+  const fldEsc = { key: 'Escape', isComposing: false, preventDefault() {}, stopPropagation() { fldStopped = true; } };
+  for (const fn of env.byId.get('ask-folder-input').listeners.keydown || []) fn(fldEsc);
+  assert.equal(fldStopped, true);
+  assert.equal(env.byId.get('ask-folder-form').style.display, 'none', 'folder form closed');
+  assert.equal(env.byId.get('ask-view').classList.contains('open'), true, 'Ask view remained open');
+
+  // 5. Inline rename Escape stops propagation and cancels cleanly; Enter commits
+  const cid = vm.runInContext(`askStore.conversations[0].id`, env.sb);
+  vm.runInContext(`startAskRename('conv', ${JSON.stringify(cid)});`, env.sb);
+  const renInput = env.byId.get('ask-conv-list').querySelector('.ask-inline-edit');
+  assert.ok(renInput, 'inline rename input rendered');
+  let renStopped = false;
+  for (const fn of renInput.listeners.keydown || []) {
+    fn({ key: 'Escape', isComposing: false, preventDefault() {}, stopPropagation() { renStopped = true; } });
+  }
+  assert.equal(renStopped, true, 'inline rename Escape stopped propagation');
+  assert.equal(env.byId.get('ask-view').classList.contains('open'), true);
+
+  vm.runInContext(`startAskRename('conv', ${JSON.stringify(cid)});`, env.sb);
+  const renInput2 = env.byId.get('ask-conv-list').querySelector('.ask-inline-edit');
+  renInput2.value = 'Renamed via Enter';
+  for (const fn of renInput2.listeners.keydown || []) {
+    fn({ key: 'Enter', isComposing: false, preventDefault() {}, stopPropagation() {} });
+  }
+  assert.equal(vm.runInContext(`askStore.conversations[0].title`, env.sb), 'Renamed via Enter');
+});
+

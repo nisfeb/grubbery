@@ -495,6 +495,7 @@
     (expect-eq:test !>('') !>((server-effort-ceiling:helper 'anthropic/claude-opus-4.6' & 'reins' 'max')))
     (expect-eq:test !>('') !>((server-effort-ceiling:helper 'openai/gpt-4o' & 'openrouter' '')))
     (expect-eq:test !>('high') !>((server-effort-ceiling:helper 'newco/thinker-1' & 'openrouter' 'max')))
+    (expect-eq:test !>('') !>((server-effort-ceiling:helper 'newco/thinker-1' & '' 'high')))
     ::  Ultra maps to max-supported API effort, never 'ultra'; unknown cap returns ~
     (expect-eq:test !>(`(unit @t)`[~ 'max']) !>((resolve-reasoning-effort:helper 'ultra' 'max' &)))
     (expect-eq:test !>(`(unit @t)`[~ 'xhigh']) !>((resolve-reasoning-effort:helper 'ultra' 'max' |)))

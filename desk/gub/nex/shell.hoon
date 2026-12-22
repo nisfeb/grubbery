@@ -6051,6 +6051,7 @@
   ;<  store=json  bind:m  (read-conv-store rail)
   (send-helper-json eyre-id 200 store)
 ::  +serve-helper-conversations-post: POST /apps/grubbery/helper/conversations
+::  Note: single-user ship store; browser serializes POSTs via askPersistChain.
 ::
 ++  serve-helper-conversations-post
   |=  [rail=rail:tarball eyre-id=@ta req=inbound-request:eyre]
@@ -6075,15 +6076,18 @@
     %+  over:io  (nex-road:io rail [%& / %'ask-conversations.json'])
     [[/ %json] p.res]
   (send-helper-json eyre-id 200 p.res)
-::  +resolve-request-model: accept explicit validated model id or Armillary default
+::  +resolve-request-model: accept explicit validated model id (rejecting
+::  disabled or transcription catalog rows) or Armillary default
 ::
 ++  resolve-request-model
-  |=  [jon=json default-model=@t]
+  |=  [jon=json default-model=@t cat=(unit json)]
   ^-  (each @t @t)
   =/  raw=@t  (gs:helper jon 'model')
   ?:  =('' raw)  [%& default-model]
   =/  ok=(unit @t)  (sanitize-model-id:helper raw)
   ?~  ok  [%| 'invalid model id']
+  =/  blocked=(set @t)  (blocked-catalog-ids:helper cat)
+  ?:  (~(has in blocked) u.ok)  [%| 'model not available for chat']
   [%& u.ok]
 ::  +serve-helper-stream: POST /apps/grubbery/helper/stream
 ::
@@ -6118,12 +6122,16 @@
     :~  ['error' s+'Your Armillary balance is empty. Top up to continue chatting.']
         ['status' (status-json-with-name:helper arm aname)]
     ==
-  =/  mres=(each @t @t)  (resolve-request-model jon model.arm)
+  =/  mres=(each @t @t)  (resolve-request-model jon model.arm cat.b)
   ?:  ?=(%| -.mres)
     %^  send-helper-json  eyre-id  400
     (pairs:enjs:format ~[['error' s+p.mres]])
   =/  req-model=@t  p.mres
-  =/  pkind=@t  (model-provider-kind req-model cat.b pk.b)
+  =/  raw-pk=@t  (model-provider-kind req-model cat.b pk.b)
+  =/  pkind=@t
+    ?:  !=('' raw-pk)  raw-pk
+    ?:  |(=('lease' mode.arm) (is-openrouter-url:helper base-url.arm))  'openrouter'
+    ''
   =/  or-style=?  (model-uses-openrouter-reasoning arm req-model pkind)
   =/  eff-cap=@t
     (server-effort-ceiling:helper req-model or-style pkind (gs:helper jon 'reasoning_max_effort'))
@@ -6183,12 +6191,16 @@
     :~  ['error' s+'Your Armillary balance is empty. Top up in Armillary to ask questions.']
         ['status' (status-json-with-name:helper arm aname)]
     ==
-  =/  mres=(each @t @t)  (resolve-request-model jon model.arm)
+  =/  mres=(each @t @t)  (resolve-request-model jon model.arm cat.b)
   ?:  ?=(%| -.mres)
     %^  send-helper-json  eyre-id  400
     (pairs:enjs:format ~[['error' s+p.mres]])
   =/  req-model=@t  p.mres
-  =/  pkind=@t  (model-provider-kind req-model cat.b pk.b)
+  =/  raw-pk=@t  (model-provider-kind req-model cat.b pk.b)
+  =/  pkind=@t
+    ?:  !=('' raw-pk)  raw-pk
+    ?:  |(=('lease' mode.arm) (is-openrouter-url:helper base-url.arm))  'openrouter'
+    ''
   =/  or-style=?  (model-uses-openrouter-reasoning arm req-model pkind)
   =/  eff-cap=@t
     (server-effort-ceiling:helper req-model or-style pkind (gs:helper jon 'reasoning_max_effort'))
