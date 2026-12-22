@@ -551,7 +551,7 @@
           (has-prefix slug "claude-3-7-sonnet")
       ==
     ?:(openrouter-style 'max' 'high')
-  ?:  ?&  |( (has-prefix slug "gemini-2.5") (has-prefix slug "gemini-3") )
+  ?:  ?&  |((has-prefix slug "gemini-2.5") (has-prefix slug "gemini-3"))
           ?=(~ (find "image" slug))
           ?=(~ (find "tts" slug))
       ==
@@ -565,7 +565,7 @@
           (has-prefix slug "gpt-5.8")
           (has-prefix slug "gpt-5.9")
           (has-prefix slug "codex-")
-          &( (has-prefix slug "gpt-5") ?=(^ (find "codex" slug)) )
+          &((has-prefix slug "gpt-5") ?=(^ (find "codex" slug)))
       ==
     'xhigh'
   ?:  ?|  =("o1" slug)
@@ -1561,7 +1561,7 @@
   |=  name=@t
   ^-  @t
   =/  t=tape  (trip name)
-  =/  cuts=(list @ud)  (fand "/" t)
+  =/  cuts=(list @ud)  (fand `tape`"/" t)
   ?~  cuts  name
   (crip (slag +((rear cuts)) t))
 ::  +split-tool-tokens: split a normalized tool name on '/' and '_' into tokens
@@ -1598,7 +1598,7 @@
         'utxo'        'utxos'       'btc'         'bitcoin'
         'bip32'       'bip39'       'taproot'     'gevulot'
         'password'    'passwords'   'passphrase'  'credential'
-        'credentials' 'decrypt'     'nsec'        'keystore'
+        'credentials'  'decrypt'     'nsec'        'keystore'
         'keychain'    'recovery'
     ==
   ?:  (lien toks |=(tk=@t (~(has in blocked-toks) tk)))  &
@@ -1636,7 +1636,7 @@
       'apps_install'         'apps_uninstall'
       'inbox_read'
       'messages_list_dms'    'messages_send_dm'
-      'messages_list_groups' 'messages_send_group'
+      'messages_list_groups'  'messages_send_group'
       'lattice_pages_list'   'lattice_page_read'
       'lattice_page_create'  'lattice_page_edit'
       'lattice_recall'       'lattice_read'
@@ -1649,8 +1649,8 @@
       'lattice_restore'      'lattice_lint'
       'armillary_status'     'armillary_balance'
       'armillary_topup'
-      'calendar_list_events' 'calendar_create_event'
-      'calendar_update_event' 'calendar_delete_event'
+      'calendar_list_events'   'calendar_create_event'
+      'calendar_update_event'  'calendar_delete_event'
       'sandbox_list_apps'    'sandbox_browse'
       'sandbox_read'         'sandbox_write'
       'sandbox_edit'         'sandbox_create_folder'
@@ -1704,13 +1704,14 @@
   ?:  =('' name)  |
   =/  t=tape  (trip name)
   ?~  t  |
+  =/  tl=tape  t
   ::  Refuse control chars, whitespace, non-ASCII, and URL-encoded '%'
-  ?:  (lien t |=(c=@tD |((lte c 32) (gte c 127) =('%' c))))  |
+  ?:  (lien tl |=(c=@tD |((lte c 32) (gte c 127) =('%' c))))  |
   ?:  =('/' i.t)  |
   ?:  =('/' (rear t))  |
-  ?:  ?=(^ (find ".." t))  |
-  ?:  ?=(^ (find "//" t))  |
-  =/  slashes=(list @ud)  (fand "/" t)
+  ?:  ?=(^ (find ".." tl))  |
+  ?:  ?=(^ (find "//" tl))  |
+  =/  slashes=(list @ud)  (fand `tape`"/" tl)
   ?:  (gth (lent slashes) 1)  |
   ?:  (is-wallet-or-secret-tool name)  |
   ?:  (is-raw-kernel-tool name)  |
@@ -1794,7 +1795,7 @@
           %+  lien
             ^-  (list @t)
             :~  'topup'    'checkout'   'pay'        'charge'
-                'purchase' 'transfer'   'refund'     'withdraw'
+                'purchase'  'transfer'   'refund'     'withdraw'
                 'deposit'  'spend'      'invoice'    'subscribe'
                 'cancel_subscription'   'mint_key'   'revoke_key'
             ==
@@ -1809,7 +1810,7 @@
           %+  lien
             ^-  (list @t)
             :~  'send_dm'   'send_group'  'send_message'
-                'send_mail' 'post_message' 'broadcast'
+                'send_mail'  'post_message'  'broadcast'
             ==
           |=(pat=@t (has-substr-ci pat k))
       ==
@@ -1821,7 +1822,7 @@
           %+  lien
             ^-  (list @t)
             :~  'uninstall'  'delete'  'remove'  'drop'
-                'purge'      'destroy' 'close_account'
+                'purge'      'destroy'   'close_account'
             ==
           |=(pat=@t (has-substr-ci pat k))
       ==
@@ -2272,7 +2273,8 @@
     ==
   =?  fields  ?=(^ tools)
     %+  weld  fields
-    :~  ['tools' a+(turn tools openai-tool-json)]
+    ^-  (list [@t json])
+    :~  ['tools' a+(turn `(list tool-spec)`tools openai-tool-json)]
         ['tool_choice' s+'auto']
     ==
   =?  fields  stream

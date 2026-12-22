@@ -7211,6 +7211,8 @@
     (resolve-reasoning-effort:helper (gs:helper jon 'reasoning_effort') eff-cap or-style)
   =/  hist=(list chat-turn:helper)  (parse-history:helper jon)
   =/  active-raw=@t  (gs:helper jon 'active_app')
+  =/  sandbox-hint=?
+    (wants-sandbox-tools:helper active-raw (gb:helper jon 'enable_tools') prompt)
   ;<  sys=@t  bind:m  (build-helper-system rail arm aname active-raw)
   ;<  ~  bind:m  (send-header:http-res:io eyre-id helper-sse-header)
   =/  meta-fields=(list [@t json])
@@ -7219,7 +7221,7 @@
         ['mode' s+mode.arm]
         ['streaming' b+(supports-upstream-stream:helper arm)]
         ['tools_enabled' b+&]
-        ['sandbox_tools' b+&]
+        ['sandbox_tools' b+sandbox-hint]
     ==
   =?  meta-fields  ?=(^ eff)
     (snoc meta-fields ['reasoning_effort' s+u.eff])
