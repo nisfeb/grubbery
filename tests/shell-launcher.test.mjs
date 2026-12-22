@@ -1111,7 +1111,7 @@ test('command bar renders matching apps, utilities, and Ask Jake directly under 
   assert.equal(byId.get('helper-topup').style.display, '');
   vm.runInContext('closeHelperNow();', sb);
 
-  // Unconfigured Armillary with zero tile matches shows role="status" empty note
+  // Unconfigured Armillary with zero tile matches shows role="status" note + Armillary AI activation fallback
   vm.runInContext(`
     applyHelperStatus({
       ready: false, configured: false, funded: false, free: false,
@@ -1120,9 +1120,12 @@ test('command bar renders matching apps, utilities, and Ask Jake directly under 
   `, sb);
   cmdInput.value = 'zzzz-none';
   cmdInput.dispatch('input');
-  assert.equal(cmdResults.querySelectorAll('[data-cmd-idx]').length, 0);
+  const fallbackOpts = cmdResults.querySelectorAll('[data-cmd-idx]');
+  assert.equal(fallbackOpts.length, 1);
+  assert.equal(fallbackOpts[0].dataset.helperMode, 'activate');
   assert.equal(cmdResults.children[0].getAttribute('role'), 'status');
   assert.match(cmdResults.textContent, /No matches for/);
+  assert.match(fallbackOpts[0].textContent, /Armillary/);
 
   // Result list caps at 50 tiles on broad queries
   vm.runInContext(`

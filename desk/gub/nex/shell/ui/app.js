@@ -33,7 +33,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var inboxDismissed = loadInboxDismissed();
 
   var inboxUtil = window.grubberyInboxUtil || {
-    SVGS: { inbox: '', check: '', clear: '', close: '', app: '', dm: '', permission: '', system: '' },
+    SVGS: { inbox: '', check: '', goto: '', clear: '', close: '', app: '', dm: '', permission: '', system: '' },
     safeUrl: function(u) {
       var s = String(u || '').trim();
       if (!s || /[\u0000-\u0020\u007f"<>\\]/.test(s) || s.slice(0, 2) === '//') return false;
@@ -371,14 +371,19 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     d.dataset.noteId = String(n.id || '');
     d.dataset.kind = kind;
 
+    var targetUrl = inboxUtil.resolveTargetUrl
+      ? inboxUtil.resolveTargetUrl(n, kind, appInfo)
+      : (inboxUtil.safeNoteUrl ? inboxUtil.safeNoteUrl(n, kind) : (md.url && safeUrl(md.url) ? md.url : ''));
+
+    var openItem = function() {
+      if (!acked) bellAck(n.id);
+      if (targetUrl) window.open(targetUrl, '_blank', 'noopener');
+    };
+
     var mainBtn = document.createElement('button');
     mainBtn.type = 'button';
     mainBtn.className = 'bn-main';
-    mainBtn.onclick = function() {
-      if (!acked) bellAck(n.id);
-      var targetUrl = inboxUtil.safeNoteUrl ? inboxUtil.safeNoteUrl(n, kind) : (md.url && safeUrl(md.url) ? md.url : '');
-      if (targetUrl) window.open(targetUrl, '_blank', 'noopener');
-    };
+    mainBtn.onclick = openItem;
     mainBtn.appendChild(inboxUtil.createIconEl(document, appInfo, kind, typeof isLightColor === 'function' ? isLightColor : null));
 
     var body = document.createElement('span');
@@ -420,14 +425,28 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
     var acts = document.createElement('div');
     acts.className = 'bn-acts';
+    if (targetUrl) {
+      var goBtn = document.createElement('button');
+      goBtn.type = 'button';
+      goBtn.className = 'inbox-act inbox-act-icon inbox-act-goto';
+      goBtn.dataset.action = 'goto';
+      goBtn.title = 'Go to';
+      goBtn.setAttribute('aria-label', 'Go to: ' + copy.title);
+      goBtn.innerHTML = INBOX_SVGS.goto;
+      goBtn.onclick = function(e) {
+        e.stopPropagation();
+        openItem();
+      };
+      acts.appendChild(goBtn);
+    }
     if (!acked) {
       var readBtn = document.createElement('button');
       readBtn.type = 'button';
-      readBtn.className = 'inbox-act inbox-act-read';
+      readBtn.className = 'inbox-act inbox-act-icon inbox-act-read';
       readBtn.dataset.action = 'read';
       readBtn.title = 'Mark as read';
       readBtn.setAttribute('aria-label', 'Mark as read: ' + copy.title);
-      readBtn.textContent = 'Mark as read';
+      readBtn.innerHTML = INBOX_SVGS.check;
       readBtn.onclick = function(e) {
         e.stopPropagation();
         bellAck(n.id);
@@ -437,11 +456,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     var clrBtn = document.createElement('button');
     clrBtn.type = 'button';
-    clrBtn.className = 'inbox-act inbox-act-clear';
+    clrBtn.className = 'inbox-act inbox-act-icon inbox-act-clear';
     clrBtn.dataset.action = 'clear';
     clrBtn.title = 'Clear';
     clrBtn.setAttribute('aria-label', 'Clear: ' + copy.title);
-    clrBtn.textContent = 'Clear';
+    clrBtn.innerHTML = INBOX_SVGS.clear;
     clrBtn.onclick = function(e) {
       e.stopPropagation();
       bellClear(n.id);
@@ -600,8 +619,43 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   // the /public facet is editable here: it is the one every ship can read,
   // so it is the profile that wants to be one click from the launcher. The
   // narrower facets are a page's worth of work and live in contacts.
+  var meFacetsCache = {};
+  var meBusy = false;
+  function setMeBusy(busy) {
+    meBusy = !!busy;
+    var form = document.getElementById('me-form');
+    if (form && form.querySelectorAll) {
+      Array.prototype.forEach.call(form.querySelectorAll('.me-field-del'), function(b) {
+        b.disabled = meBusy;
+      });
+    }
+    var panel = document.getElementById('me-panel');
+    if (panel && panel.querySelectorAll) {
+      Array.prototype.forEach.call(panel.querySelectorAll('.me-foot button'), function(b) {
+        b.disabled = meBusy;
+      });
+    }
+  }
+  function isProtoKey(k) {
+    return !k || k === '__proto__';
+  }
+  function cloneCleanObject(src) {
+    var out = {};
+    if (!src || typeof src !== 'object') return out;
+    Object.keys(src).forEach(function(k) {
+      if (isProtoKey(k)) return;
+      Object.defineProperty(out, k, {
+        value: src[k],
+        enumerable: true,
+        configurable: true,
+        writable: true
+      });
+    });
+    return out;
+  }
   function meRender(facets) {
-    var pub = facets['/public'] || {};
+    meFacetsCache = facets && typeof facets === 'object' ? facets : {};
+    var pub = meFacetsCache['/public'] || {};
     var form = document.getElementById('me-form');
     form.innerHTML = '';
     // the ship is the first thing a profile says, and the one line of it you
@@ -612,55 +666,146 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     sb.title = 'copy'; sb.onclick = copyMeShip;
     sb.textContent = meShip || '…';
     form.appendChild(sl); form.appendChild(sb);
-    var keys = Object.keys(pub);
+    var keys = Object.keys(pub).filter(function(k) { return !isProtoKey(k); });
     // nickname, not name: the wallet's contact picker reads this field,
     // and the two have to agree about what a person is called
     if (keys.indexOf('nickname') < 0) keys.unshift('nickname');
     keys.forEach(function(k) {
       var l = document.createElement('label'); l.textContent = k;
-      var i = document.createElement('input'); i.value = pub[k] == null ? '' : String(pub[k]);
+      var i = document.createElement('input');
+      i.value = Array.isArray(pub[k]) ? pub[k].join(', ') : (pub[k] == null ? '' : String(pub[k]));
       i.setAttribute('data-key', k);
-      form.appendChild(l); form.appendChild(i);
+      if (k === 'nickname') {
+        form.appendChild(l); form.appendChild(i);
+        return;
+      }
+      var row = document.createElement('div');
+      row.className = 'me-field-row';
+      row.appendChild(i);
+      var del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'me-field-del';
+      del.setAttribute('data-del-key', k);
+      del.title = 'Delete field';
+      del.setAttribute('aria-label', 'Delete ' + k);
+      del.textContent = '\u00d7';
+      del.onclick = function(e) {
+        if (e && e.stopPropagation) e.stopPropagation();
+        deleteMeField(k, l, row, del);
+      };
+      row.appendChild(del);
+      form.appendChild(l); form.appendChild(row);
     });
     var nk = document.createElement('input'); nk.id = 'me-newk'; nk.placeholder = 'field';
     var nv = document.createElement('input'); nv.id = 'me-newv'; nv.placeholder = 'value';
     form.appendChild(nk); form.appendChild(nv);
     document.getElementById('me-saved').textContent = '';
 
-    var others = Object.keys(facets).filter(function(g) { return g !== '/public'; }).sort();
+    var others = Object.keys(meFacetsCache).filter(function(g) { return g !== '/public'; }).sort();
     document.getElementById('me-facets').innerHTML = others.length
       ? others.map(function(g) {
-          var n = Object.keys(facets[g] || {}).length;
+          var n = Object.keys(meFacetsCache[g] || {}).length;
           return '<div class="me-facet"><span class="me-group">' + escP(g) + '</span>' +
             '<span class="me-fields">' + n + (n === 1 ? ' field' : ' fields') + '</span></div>';
         }).join('')
       : '<div class="me-none">only /public so far — narrower facets are set up in contacts</div>';
   }
-  function saveMe() {
-    var out = {};
-    Array.prototype.forEach.call(document.querySelectorAll('#me-form input[data-key]'), function(i) {
-      var v = i.value.trim();
-      if (v !== '') out[i.getAttribute('data-key')] = v;
+  function deleteMeField(key, labelEl, rowEl, delBtn) {
+    if (meBusy || isProtoKey(key) || key === 'nickname') return;
+    setMeBusy(true);
+    // Delete ONLY this field from the server-known /public profile so unsaved
+    // edits in other inputs, list-typed fields, and the new-field draft stay intact.
+    var payload = cloneCleanObject(meFacetsCache['/public'] || {});
+    delete payload[key];
+    var say = function(t) { document.getElementById('me-saved').textContent = t; };
+    say('deleting…');
+    fetch(API + '/poke/apps/shell/contacts/main.sig?blot=/json', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'facet', group: '/public', profile: payload })
+    }).then(function(r) {
+      if (!r || !r.ok) {
+        setMeBusy(false);
+        say('not saved' + (r && r.status ? (' (' + r.status + ')') : ''));
+        return;
+      }
+      meFacetsCache = Object.assign({}, meFacetsCache, { '/public': payload });
+      var form = document.getElementById('me-form');
+      var delsBefore = form && form.querySelectorAll ? Array.prototype.slice.call(form.querySelectorAll('.me-field-del')) : [];
+      var delIdx = delsBefore.indexOf(delBtn);
+      if (labelEl && labelEl.parentNode && labelEl.parentNode.removeChild) labelEl.parentNode.removeChild(labelEl);
+      if (rowEl && rowEl.parentNode && rowEl.parentNode.removeChild) rowEl.parentNode.removeChild(rowEl);
+      setMeBusy(false);
+      var delsAfter = form && form.querySelectorAll ? Array.prototype.slice.call(form.querySelectorAll('.me-field-del')) : [];
+      var nextFocus = delsAfter[delIdx] || delsAfter[delIdx - 1] || document.getElementById('me-newk');
+      if (nextFocus && typeof nextFocus.focus === 'function') nextFocus.focus();
+      say('deleted');
+      loadShipAvatar();
+    }).catch(function() {
+      setMeBusy(false);
+      say('not saved');
     });
-    var k = document.getElementById('me-newk').value.trim();
-    var v = document.getElementById('me-newv').value;
-    if (k) out[k] = v;
+  }
+  function saveMe() {
+    if (meBusy) return;
+    setMeBusy(true);
+    var prevPub = (meFacetsCache && meFacetsCache['/public']) || {};
+    var payload = {};
+    var assignKey = function(key, val) {
+      Object.defineProperty(payload, key, {
+        value: val,
+        enumerable: true,
+        configurable: true,
+        writable: true
+      });
+    };
+    Array.prototype.forEach.call(document.querySelectorAll('#me-form input[data-key]'), function(i) {
+      var dk = i.getAttribute('data-key');
+      if (isProtoKey(dk)) return;
+      var v = i.value.trim();
+      if (v === '') return;
+      if (Array.isArray(prevPub[dk])) {
+        var list = v.split(',').map(function(x) { return x.trim(); }).filter(Boolean);
+        if (list.length) assignKey(dk, list);
+      } else {
+        assignKey(dk, v);
+      }
+    });
+    var nkEl = document.getElementById('me-newk');
+    var nvEl = document.getElementById('me-newv');
+    var k = nkEl ? nkEl.value.trim() : '';
+    var v = nvEl ? nvEl.value.trim() : '';
+    if (k && !isProtoKey(k) && v !== '') assignKey(k, v);
     var say = function(t) { document.getElementById('me-saved').textContent = t; };
     say('saving…');
     fetch(API + '/poke/apps/shell/contacts/main.sig?blot=/json', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'facet', group: '/public', profile: out })
+      body: JSON.stringify({ action: 'facet', group: '/public', profile: payload })
     }).then(function(r) {
-      if (!r.ok) { say('not saved (' + r.status + ')'); return; }
+      if (!r || !r.ok) {
+        setMeBusy(false);
+        say('not saved' + (r && r.status ? (' (' + r.status + ')') : ''));
+        return;
+      }
+      var nextFacets = Object.assign({}, meFacetsCache, { '/public': payload });
+      meFacetsCache = nextFacets;
       say('saved');
       setTimeout(function() {
         fetch('/grubbery/contacts/api/facets')
-          .then(function(x) { return x.json(); })
-          .catch(function() { return {}; })
-          .then(function(f) { meRender(f || {}); say('saved'); loadShipAvatar(); });
+          .then(function(x) { return x && x.ok ? x.json() : nextFacets; })
+          .catch(function() { return nextFacets; })
+          .then(function(f) {
+            meRender(f || nextFacets);
+            setMeBusy(false);
+            say('saved');
+            loadShipAvatar();
+          });
       }, 400);
-    }).catch(function() { say('not saved'); });
+    }).catch(function() {
+      setMeBusy(false);
+      say('not saved');
+    });
   }
   function closeMe(e) {
     if (e.target === document.getElementById('me-backdrop')) closeMeNow();
@@ -775,6 +920,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   function openBell(e) {
     if (e && e.preventDefault) e.preventDefault();
+    closePinPicker(false);
     if (isBellOpen()) {
       bellFetch().then(function() { if (isBellOpen()) bellRender(); });
       return;
@@ -2532,11 +2678,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
   }
   function buildCmdResultsSig(q, items) {
+    var armInfo = getArmillaryInstallInfo();
     var parts = [
       q,
       cmdCopiedKey,
+      helperStatusOk ? '1' : '0',
       (helperStatus && helperStatus.ready) ? '1' : '0',
       helperNeedsTopup() ? '1' : '0',
+      armInfo.installed ? (armInfo.suspended ? 'S' : '1') : '0',
       helperStatus ? helperStatus.balance_text : ''
     ];
     for (var i = 0; i < items.length; i++) {
@@ -2570,6 +2719,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       return true;
     }
     if (item.kind === 'helper') {
+      if (item.mode === 'activate') {
+        resetCmdSearch(false);
+        openArmillaryActivation(item.query || '');
+        return true;
+      }
       askFromCmdBar();
       return true;
     }
@@ -2673,6 +2827,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var ready = !!(helperStatus && helperStatus.ready);
     var needsTopup = helperNeedsTopup();
     var canPrompt = (ready || needsTopup) && !!qText;
+    var canActivateFallback = helperCanActivateFallback() && !!qText;
     var explicit = helperUtil.isExplicitQuestion(q);
     var isDark = document.documentElement && document.documentElement.getAttribute('data-theme') === 'dark';
     var items = [];
@@ -2691,12 +2846,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       return { strong: strong, weak: weak };
     };
 
-    if (explicit && canPrompt) {
-      items.push({ kind: 'helper', mode: ready ? 'ask' : 'topup', query: qText });
+    if (explicit && (canPrompt || canActivateFallback)) {
+      items.push({ kind: 'helper', mode: ready ? 'ask' : (needsTopup ? 'topup' : 'activate'), query: qText });
     } else if (parsed.mode === 'command') {
       items = cmdUtil.matchCommands(parsed.query, isDark, true, dialerUtil.fuzzyScore);
       if (canPrompt && parsed.query) {
         items.push({ kind: 'helper', mode: ready ? 'ask' : 'topup', query: qText });
+      } else if (!items.length && canActivateFallback && parsed.query) {
+        items.push({ kind: 'helper', mode: 'activate', query: parsed.query });
       }
     } else if (parsed.mode === 'call') {
       // Allow even hidden exact/prefix tiles (e.g. hidden "Call Log") ahead of fuzzy contacts so Enter never dials by mistake
@@ -2855,6 +3012,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
       if (canPrompt) {
         items.push({ kind: 'helper', mode: ready ? 'ask' : 'topup', query: qText });
+      } else if (!items.length && canActivateFallback) {
+        items.push({ kind: 'helper', mode: 'activate', query: qText });
       }
     }
 
@@ -3081,17 +3240,35 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (helperItem) {
       var hItem = helperItem.item, hIdx = helperItem.idx;
       var hActive = hIdx === cmdActiveIdx;
+      var isActivate = hItem.mode === 'activate';
+      var isTopup = hItem.mode === 'topup';
+      var armInfo = isActivate ? getArmillaryInstallInfo() : { installed: true, suspended: false };
+      if (!mainItems.length && (isActivate || isTopup) && !explicit) {
+        var noMatchNote = document.createElement('div');
+        noMatchNote.className = 'cmd-res-empty cmd-res-fallback-note';
+        noMatchNote.setAttribute('role', 'status');
+        noMatchNote.textContent = 'No matches for \u201c' + q + '\u201d';
+        box.appendChild(noMatchNote);
+      }
       var footEl = document.createElement('div');
       footEl.className = 'cmd-res-footer' + (mainItems.length ? ' has-list' : '');
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.id = 'cmd-opt-' + hIdx;
-      btn.className = 'cmd-res-item cmd-res-helper' + (hActive ? ' is-active' : '');
+      btn.className = 'cmd-res-item cmd-res-helper' + (isActivate ? ' is-activate' : '') + (hActive ? ' is-active' : '');
       btn.tabIndex = -1;
       btn.setAttribute('role', 'option');
       btn.setAttribute('aria-selected', hActive ? 'true' : 'false');
       btn.dataset.cmdIdx = String(hIdx);
-      btn.addEventListener('click', function() { askFromCmdBar(); });
+      btn.dataset.helperMode = hItem.mode;
+      btn.addEventListener('click', function() {
+        if (isActivate) {
+          resetCmdSearch(false);
+          openArmillaryActivation(hItem.query || '');
+        } else {
+          askFromCmdBar();
+        }
+      });
       btn.addEventListener('mousemove', function() {
         if (cmdActiveIdx === hIdx) return;
         cmdActiveIdx = hIdx;
@@ -3110,25 +3287,39 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       eye.className = 'cmd-res-eyebrow';
       var aTitle = getAssistantTitle();
       var aName = getAssistantName();
-      eye.textContent = hItem.mode === 'ask'
-        ? aTitle
-        : (aTitle + ' \u00b7 Armillary ' + (helperStatus.balance_text || '$0.00'));
+      if (isActivate) {
+        eye.textContent = 'Armillary AI';
+      } else if (hItem.mode === 'ask') {
+        eye.textContent = aTitle;
+      } else {
+        eye.textContent = aTitle + ' \u00b7 Armillary ' + (helperStatus.balance_text || '$0.00');
+      }
       hBody.appendChild(eye);
 
       var hTtl = document.createElement('span');
       hTtl.className = 'cmd-res-title';
-      hTtl.textContent = hItem.mode === 'ask'
-        ? ('Ask about \u201c' + hItem.query + '\u201d')
-        : ('Top up Armillary to ask ' + aName);
+      if (isActivate) {
+        hTtl.textContent = armInfo.suspended
+          ? 'Resume and activate Armillary AI'
+          : 'Purchase or activate Armillary AI';
+      } else if (hItem.mode === 'ask') {
+        hTtl.textContent = 'Ask about \u201c' + hItem.query + '\u201d';
+      } else {
+        hTtl.textContent = 'Top up Armillary to ask ' + aName;
+      }
       hBody.appendChild(hTtl);
 
       var hSub = document.createElement('span');
       hSub.className = 'cmd-res-sub';
-      hSub.textContent = hItem.mode === 'ask'
-        ? (hIdx === 0
-            ? ('Press Enter to open ' + aTitle + ' full-page chat')
-            : ('Open ' + aTitle + ' full-page chat via Armillary'))
-        : 'Your Armillary balance is empty. Add credit to unlock AI chat.';
+      if (isActivate) {
+        hSub.textContent = 'Unlock AI search and answers for \u201c' + hItem.query + '\u201d with Armillary.';
+      } else if (hItem.mode === 'ask') {
+        hSub.textContent = hIdx === 0
+          ? ('Press Enter to open ' + aTitle + ' full-page chat')
+          : ('Open ' + aTitle + ' full-page chat via Armillary');
+      } else {
+        hSub.textContent = 'Your Armillary balance is empty. Purchase credits to unlock AI chat.';
+      }
       hBody.appendChild(hSub);
       btn.appendChild(hBody);
 
@@ -3136,7 +3327,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       hMeta.className = 'cmd-res-meta';
       var hTag = document.createElement('span');
       hTag.className = 'cmd-res-tag accent';
-      hTag.textContent = hItem.mode === 'ask' ? 'Ask' : 'Top up';
+      hTag.textContent = isActivate ? 'Activate AI' : (hItem.mode === 'ask' ? 'Ask' : 'Top up');
       hMeta.appendChild(hTag);
       if (hItem.mode === 'ask' && hIdx > 0) {
         var hk = document.createElement('span');
@@ -3432,6 +3623,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   };
   var helperServerDefaultName = 'Assistant';
   var helperStatusLoaded = false;
+  var helperStatusOk = false;
+  var helperPendingQuery = '';
   var helperTurns = [];
   var helperBusy = false;
   var helperReqSeq = 0;
@@ -3843,8 +4036,25 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       .catch(function(err) { fail(err && err.message); });
   }
 
+  function getArmillaryInstallInfo() {
+    for (var i = 0; i < allTiles.length; i++) {
+      var t = allTiles[i];
+      if (!t) continue;
+      var h = String(t.href || '').toLowerCase();
+      var nm = String(t.name || '').toLowerCase();
+      if (h === '/apps/armillary' || h.indexOf('/apps/armillary/') === 0 || nm === 'armillary' || nm === 'armillary/armillary.json') {
+        return { installed: true, suspended: !!t.suspended };
+      }
+    }
+    return { installed: false, suspended: false };
+  }
+
   function helperNeedsTopup() {
     return !!(helperStatus && helperStatus.configured && !helperStatus.funded && !helperStatus.free);
+  }
+
+  function helperCanActivateFallback() {
+    return !!(helperStatusOk && helperStatus && !helperStatus.configured && !helperStatus.funded && !helperStatus.free);
   }
 
   function helperModalOpen() {
@@ -3976,6 +4186,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function applyHelperStatus(st) {
     if (!st || typeof st !== 'object') return;
     helperStatusLoaded = true;
+    helperStatusOk = true;
     var balMicro = typeof st.balance_micro === 'number' ? st.balance_micro : 0;
     var free = !!st.free;
     var configured = !!st.configured;
@@ -4284,10 +4495,33 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           '<a class="hdr-btn" href="/apps/armillary" target="_blank" rel="noopener">Open Armillary</a></div>';
         wel.appendChild(note);
       } else if (!helperStatus.configured) {
+        var armInfo = getArmillaryInstallInfo();
         var uncfg = document.createElement('div');
         uncfg.className = 'helper-empty-note';
-        uncfg.innerHTML = '<div>Armillary is not configured on this ship yet. Open Armillary to connect an AI vendor or your own model provider.</div>' +
-          '<div class="helper-error-actions"><a class="hdr-btn primary" href="/apps/armillary" target="_blank" rel="noopener">Configure Armillary</a></div>';
+        var pendingHtml = helperPendingQuery
+          ? ('<div class="helper-pending-q">Your query: <strong>\u201c' + esc(helperPendingQuery) + '\u201d</strong></div>')
+          : '';
+        if (armInfo.suspended) {
+          uncfg.innerHTML = pendingHtml +
+            '<div>Armillary is installed on this ship but currently suspended. Resume Armillary or review its permissions to unlock AI search and chat.</div>' +
+            '<div class="helper-error-actions">' +
+              '<a class="hdr-btn primary" href="/apps/grubbery/permits" target="_blank" rel="noopener">Review Armillary permissions</a>' +
+              '<button type="button" class="hdr-btn" onclick="loadHelperStatus()">Refresh status</button>' +
+            '</div>';
+        } else if (armInfo.installed) {
+          uncfg.innerHTML = pendingHtml +
+            '<div>Purchase prepaid Armillary AI credits or connect your own model provider to unlock AI search and chat.</div>' +
+            '<div class="helper-error-actions">' +
+              '<a class="hdr-btn primary" href="/apps/armillary" target="_blank" rel="noopener">Purchase or activate Armillary</a>' +
+              '<button type="button" class="hdr-btn" onclick="loadHelperStatus()">Refresh status</button>' +
+            '</div>';
+        } else {
+          uncfg.innerHTML = pendingHtml +
+            '<div>Armillary is not installed on this ship yet. Install Armillary from your ship apps to purchase prepaid AI credits or connect your own model provider.</div>' +
+            '<div class="helper-error-actions">' +
+              '<button type="button" class="hdr-btn primary" onclick="loadHelperStatus()">Refresh status</button>' +
+            '</div>';
+        }
         wel.appendChild(uncfg);
       } else {
         var grid = document.createElement('div');
@@ -4388,19 +4622,43 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
 
   function openHelperTopup(pendingQuestion) {
+    helperPendingQuery = helperUtil.stripQuestionPrefix(pendingQuestion || '');
     showAskView(true);
     toggleHelperTopup(true);
     var fInp = document.getElementById('helper-followup');
-    if (fInp && pendingQuestion) {
-      fInp.value = pendingQuestion;
+    if (fInp && helperPendingQuery) {
+      fInp.value = helperPendingQuery;
       resizeAskInput();
     }
     renderHelperBody();
     focusHelperModal(true);
   }
 
+  function openArmillaryActivation(pendingQuestion) {
+    var q = helperUtil.stripQuestionPrefix(pendingQuestion || '');
+    if (helperStatus && helperStatus.ready) {
+      if (q) openHelper(q);
+      else openAskJake('');
+      return;
+    }
+    if (helperNeedsTopup()) {
+      openHelperTopup(q);
+      return;
+    }
+    helperPendingQuery = q;
+    showAskView(true);
+    var fInp = document.getElementById('helper-followup');
+    if (fInp && q) {
+      fInp.value = q;
+      resizeAskInput();
+    }
+    renderHelperBody();
+    focusHelperModal(false);
+  }
+
   function newAskChat() {
     if (helperBusy) stopHelperStream();
+    helperPendingQuery = '';
     helperTurns = [];
     helperLastModel = '';
     helperSessionUsage = { prompt: 0, completion: 0, total: 0, estimated: false, turns: 0 };
@@ -4415,10 +4673,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (!q) return;
     var ready = !!(helperStatus && helperStatus.ready);
     var needsTopup = helperNeedsTopup();
-    if (!ready && !needsTopup) return;
+    if (!ready && !needsTopup && !helperCanActivateFallback()) return;
     resetCmdSearch(false);
     if (ready) openHelper(q);
-    else openHelperTopup(q);
+    else if (needsTopup) openHelperTopup(q);
+    else openArmillaryActivation(q);
   }
 
   function submitHelperFollowup(e) {
@@ -4483,6 +4742,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   function askHelper(question) {
     if (helperBusy) return;
+    helperPendingQuery = '';
     var prior = helperUtil.buildPriorHistory(helperTurns);
     var userTurn = { role: 'user', content: question };
     var assistantTurn = {
@@ -4724,6 +4984,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   function closeHelperNow(fromPopstate) {
     if (helperBusy) stopHelperStream();
+    helperPendingQuery = '';
     // Keep any active checkout poll or payment watch alive so leaving chat
     // while paying in another tab still opens checkout and updates balance.
     helperTopupOpen = false;
@@ -5233,24 +5494,30 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     wrap.dataset.noteId = String(item.id || '');
     wrap.dataset.kind = kind;
 
-    var main = document.createElement('button');
-    main.type = 'button';
-    main.className = 'bento-row inbox-row-main';
-    main.onclick = function(e) {
+    var directUrl = inboxUtil.safeNoteUrl ? inboxUtil.safeNoteUrl(item, kind) : (md.url && safeUrl(md.url) ? md.url : '');
+    var targetUrl = inboxUtil.resolveTargetUrl
+      ? inboxUtil.resolveTargetUrl(item, kind, appInfo)
+      : directUrl;
+
+    var openDashboardTarget = function(url, e) {
       if (item.ask) {
         var askUrl = inboxUtil.safeNoteUrl ? inboxUtil.safeNoteUrl(item, 'permission') : (md.url && safeUrl(md.url) ? md.url : '');
         if (askUrl) openShellUrl(askUrl, false);
         else openBell(e);
         return;
       }
-      var targetUrl = inboxUtil.safeNoteUrl ? inboxUtil.safeNoteUrl(item, kind) : (md.url && safeUrl(md.url) ? md.url : '');
-      if (targetUrl) {
+      if (url) {
         bellAck(item.id);
-        window.open(targetUrl, '_blank', 'noopener');
+        window.open(url, '_blank', 'noopener');
       } else {
         openBell(e);
       }
     };
+
+    var main = document.createElement('button');
+    main.type = 'button';
+    main.className = 'bento-row inbox-row-main';
+    main.onclick = function(e) { openDashboardTarget(directUrl, e); };
     main.appendChild(inboxUtil.createIconEl(document, appInfo, kind, typeof isLightColor === 'function' ? isLightColor : null));
 
     var rb = document.createElement('span');
@@ -5297,13 +5564,28 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       rev.setAttribute('aria-label', 'Review: ' + copy.title);
       acts.appendChild(rev);
     } else {
+      if (targetUrl) {
+        var goBtn = document.createElement('button');
+        goBtn.type = 'button';
+        goBtn.className = 'inbox-act inbox-act-icon inbox-act-goto';
+        goBtn.dataset.action = 'goto';
+        goBtn.title = 'Go to';
+        goBtn.setAttribute('aria-label', 'Go to: ' + copy.title);
+        goBtn.innerHTML = INBOX_SVGS.goto;
+        goBtn.onclick = function(e) {
+          e.stopPropagation();
+          openDashboardTarget(targetUrl, e);
+        };
+        acts.appendChild(goBtn);
+      }
+
       var readBtn = document.createElement('button');
       readBtn.type = 'button';
-      readBtn.className = 'inbox-act inbox-act-read';
+      readBtn.className = 'inbox-act inbox-act-icon inbox-act-read';
       readBtn.dataset.action = 'read';
       readBtn.title = 'Mark as read';
       readBtn.setAttribute('aria-label', 'Mark as read: ' + copy.title);
-      readBtn.innerHTML = INBOX_SVGS.check + '<span class="inbox-act-lbl">Mark as read</span>';
+      readBtn.innerHTML = INBOX_SVGS.check;
       readBtn.onclick = function(e) {
         e.stopPropagation();
         bellAck(item.id);
@@ -5313,11 +5595,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
       var clearBtn = document.createElement('button');
       clearBtn.type = 'button';
-      clearBtn.className = 'inbox-act inbox-act-clear';
+      clearBtn.className = 'inbox-act inbox-act-icon inbox-act-clear';
       clearBtn.dataset.action = 'clear';
       clearBtn.title = 'Clear';
       clearBtn.setAttribute('aria-label', 'Clear: ' + copy.title);
-      clearBtn.innerHTML = INBOX_SVGS.clear + '<span class="inbox-act-lbl">Clear</span>';
+      clearBtn.innerHTML = INBOX_SVGS.clear;
       clearBtn.onclick = function(e) {
         e.stopPropagation();
         bellClear(item.id);
@@ -5954,6 +6236,194 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var tb = document.getElementById('trinity-bar');
     if (tb && typeof tb.openPanel === 'function') tb.openPanel('matrix');
   }
+
+  var pinPickerOpen = false;
+  var pinPickerFilter = '';
+  var pinPickerTrigger = null;
+  var PIN_PICKER_CHECK_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+  var PIN_PICKER_PLUS_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>';
+
+  function syncPinPickerTriggers() {
+    ['pinned-add-btn', 'pinned-manage-btn'].forEach(function(id) {
+      var btn = document.getElementById(id);
+      if (btn) btn.setAttribute('aria-expanded', pinPickerOpen ? 'true' : 'false');
+    });
+  }
+
+  function openPinPicker(triggerEl) {
+    var pop = document.getElementById('pin-picker-pop');
+    if (!pop) return;
+    if (pinPickerOpen) {
+      closePinPicker(true);
+      return;
+    }
+    var tb = document.getElementById('trinity-bar');
+    if (tb && typeof tb.closePanels === 'function') tb.closePanels(false);
+    closeTileMenu(false);
+    pinPickerOpen = true;
+    pinPickerTrigger = triggerEl || document.getElementById('pinned-add-btn') || document.getElementById('pinned-manage-btn');
+    pinPickerFilter = '';
+    var filterInp = document.getElementById('pin-picker-filter');
+    if (filterInp) filterInp.value = '';
+    pop.classList.add('open');
+    pop.setAttribute('aria-hidden', 'false');
+    syncPinPickerTriggers();
+    renderPinPicker();
+    var isCoarse = false;
+    try {
+      isCoarse = !!(typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
+    } catch (e) {}
+    if (!isCoarse && filterInp && typeof filterInp.focus === 'function') filterInp.focus();
+    else if (typeof pop.focus === 'function') pop.focus();
+  }
+
+  function closePinPicker(restoreFocus) {
+    if (!pinPickerOpen) return;
+    pinPickerOpen = false;
+    var pop = document.getElementById('pin-picker-pop');
+    if (pop) {
+      pop.classList.remove('open');
+      pop.setAttribute('aria-hidden', 'true');
+    }
+    syncPinPickerTriggers();
+    if (restoreFocus) {
+      var pinnedVisible = currentGridTiles();
+      var target = pinnedVisible.length
+        ? document.getElementById('pinned-manage-btn')
+        : document.getElementById('pinned-add-btn');
+      if (!target || (target.parentNode && target.parentNode.style && target.parentNode.style.display === 'none')) {
+        target = pinPickerTrigger;
+      }
+      if (target && typeof target.focus === 'function') target.focus();
+    }
+  }
+
+  function focusPinPickerItem(name) {
+    var listEl = document.getElementById('pin-picker-list');
+    if (!listEl || !listEl.querySelectorAll) return;
+    var btns = listEl.querySelectorAll('.pin-picker-item');
+    for (var i = 0; i < btns.length; i++) {
+      if (btns[i].dataset && btns[i].dataset.pinTile === name) {
+        if (typeof btns[i].focus === 'function') btns[i].focus();
+        return;
+      }
+    }
+  }
+
+  function renderPinPicker() {
+    if (!pinPickerOpen) return;
+    var listEl = document.getElementById('pin-picker-list');
+    if (!listEl) return;
+    var focusedTile = '';
+    var actEl = activeFocusEl();
+    if (actEl && actEl.dataset && actEl.dataset.pinTile && listEl.contains && listEl.contains(actEl)) {
+      focusedTile = actEl.dataset.pinTile;
+    }
+    var q = String(pinPickerFilter || '').trim().toLowerCase();
+    var visible = allTiles.filter(function(t) { return t && !t.hidden && t.name; });
+    var pinnedSet = Object.create(null);
+    var pinnedCount = 0;
+    visible.forEach(function(t) {
+      if (isTilePinned(t.name)) {
+        pinnedSet[t.name] = true;
+        pinnedCount++;
+      }
+    });
+    var countEl = document.getElementById('pin-picker-count');
+    if (countEl) {
+      countEl.textContent = pinnedCount + ' pinned';
+    }
+    var filtered = q ? visible.filter(function(t) {
+      var ttl = String(t.title || '').toLowerCase();
+      var nm = String(t.name || '').toLowerCase();
+      var inf = String(t.info || '').toLowerCase();
+      return ttl.indexOf(q) >= 0 || nm.indexOf(q) >= 0 || inf.indexOf(q) >= 0;
+    }) : visible;
+
+    var byTitle = function(a, b) {
+      return String(a.title || a.name || '').localeCompare(String(b.title || b.name || ''));
+    };
+    var apps = filtered.filter(function(t) { return tabOf(t) !== 'utility'; }).sort(byTitle);
+    var utils = filtered.filter(function(t) { return tabOf(t) === 'utility'; }).sort(byTitle);
+
+    listEl.innerHTML = '';
+    if (!apps.length && !utils.length) {
+      var emp = document.createElement('div');
+      emp.className = 'pin-picker-empty';
+      emp.textContent = q ? ('No apps matching \u201c' + pinPickerFilter.trim() + '\u201d') : 'No apps available to pin.';
+      listEl.appendChild(emp);
+      return;
+    }
+
+    var renderGroup = function(heading, groupTiles) {
+      if (!groupTiles.length) return;
+      var sec = document.createElement('div');
+      sec.className = 'pin-picker-sec';
+      var hd = document.createElement('div');
+      hd.className = 'pin-picker-sec-title';
+      hd.textContent = heading;
+      sec.appendChild(hd);
+
+      var grid = document.createElement('div');
+      grid.className = 'pin-picker-grid';
+      groupTiles.forEach(function(t) {
+        var pinned = !!pinnedSet[t.name];
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pin-picker-item' + (pinned ? ' is-pinned' : '');
+        btn.setAttribute('role', 'checkbox');
+        btn.setAttribute('aria-checked', pinned ? 'true' : 'false');
+        btn.dataset.pinTile = t.name;
+        btn.title = (pinned ? 'Unpin ' : 'Pin ') + (t.title || t.name);
+
+        var ico = document.createElement('span');
+        ico.className = 'pin-picker-ico' + (typeof isLightColor === 'function' && isLightColor(t.color) ? ' light-bg' : '');
+        ico.style.backgroundColor = t.color || '#333';
+        var init = document.createElement('span');
+        init.className = 'pin-picker-init';
+        init.setAttribute('aria-hidden', 'true');
+        init.textContent = ((t.title || t.name || '?').trim().charAt(0) || '?').toUpperCase();
+        ico.appendChild(init);
+        if (t.image && safeUrl(t.image)) {
+          var img = document.createElement('img');
+          img.src = t.image;
+          img.alt = '';
+          img.onload = function() { ico.classList.add('loaded'); };
+          img.onerror = function() {
+            this.style.display = 'none';
+            ico.classList.remove('loaded');
+          };
+          ico.appendChild(img);
+          if (img.complete && img.naturalWidth > 0) ico.classList.add('loaded');
+        }
+        btn.appendChild(ico);
+
+        var lbl = document.createElement('span');
+        lbl.className = 'pin-picker-name';
+        lbl.textContent = t.title || t.name || '';
+        btn.appendChild(lbl);
+
+        var badge = document.createElement('span');
+        badge.className = 'pin-picker-state' + (pinned ? ' is-pinned' : '');
+        badge.setAttribute('aria-hidden', 'true');
+        badge.innerHTML = pinned ? PIN_PICKER_CHECK_SVG : PIN_PICKER_PLUS_SVG;
+        btn.appendChild(badge);
+
+        btn.onclick = function(e) {
+          if (e && e.stopPropagation) e.stopPropagation();
+          togglePinTile(t.name);
+          focusPinPickerItem(t.name);
+        };
+        grid.appendChild(btn);
+      });
+      sec.appendChild(grid);
+      listEl.appendChild(sec);
+    };
+
+    renderGroup('Apps', apps);
+    renderGroup('Utilities', utils);
+    if (focusedTile) focusPinPickerItem(focusedTile);
+  }
   function currentGridTiles() {
     return allTiles.filter(function(t) {
       return !t.hidden && isTilePinned(t.name);
@@ -5994,19 +6464,23 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
   function paintTiles() {
     var emptyBox = document.getElementById('pinned-empty');
+    var actionsBox = document.getElementById('pinned-actions');
     var desired = [];
     if (tilesState === 'loading' && !allTiles.length) {
       if (tilesDiv.style) tilesDiv.style.display = '';
       if (emptyBox && emptyBox.style) emptyBox.style.display = 'none';
+      if (actionsBox && actionsBox.style) actionsBox.style.display = 'none';
       if (loadingTile) desired.push(loadingTile);
     } else if (tilesState === 'error' && !allTiles.length) {
       if (tilesDiv.style) tilesDiv.style.display = 'none';
       if (emptyBox && emptyBox.style) emptyBox.style.display = 'none';
+      if (actionsBox && actionsBox.style) actionsBox.style.display = 'none';
     } else {
       var pinnedVisible = currentGridTiles();
       var orderedPinned = tileLayout.partitionAndOrder(pinnedVisible, getPinned(), getOrder()).pinned;
       if (!orderedPinned.length) {
         if (tilesDiv.style) tilesDiv.style.display = 'none';
+        if (actionsBox && actionsBox.style) actionsBox.style.display = 'none';
         if (emptyBox && emptyBox.style) {
           var wasEmptyHidden = emptyBox.style.display === 'none';
           emptyBox.style.display = '';
@@ -6015,6 +6489,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       } else {
         if (tilesDiv.style) tilesDiv.style.display = '';
         if (emptyBox && emptyBox.style) emptyBox.style.display = 'none';
+        if (actionsBox && actionsBox.style) actionsBox.style.display = '';
         orderedPinned.forEach(function(t, idx) {
           var el = syncTileEl(getTileEl(t), true, true);
           if (!enteredTileNames[t.name]) {
@@ -6028,6 +6503,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (syncChildrenInPlace(tilesDiv, desired)) {
       closeTileMenu(false);
     }
+    if (pinPickerOpen) renderPinPicker();
     renderBento();
     renderCmdResults();
     syncTrinityBar();
@@ -6589,10 +7065,28 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
 
   document.addEventListener('click', function(e) {
-    if (!tileMenuEl) return;
-    if (e.target && e.target.closest && e.target.closest('.tile-menu, .tile-menu-btn')) return;
-    closeTileMenu(false);
+    if (tileMenuEl) {
+      if (!e.target || !e.target.closest || !e.target.closest('.tile-menu, .tile-menu-btn')) {
+        closeTileMenu(false);
+      }
+    }
+    if (pinPickerOpen) {
+      var pop = document.getElementById('pin-picker-pop');
+      var addBtn = document.getElementById('pinned-add-btn');
+      var manageBtn = document.getElementById('pinned-manage-btn');
+      var inside = (pop && e.target && pop.contains && pop.contains(e.target)) ||
+        (addBtn && e.target && addBtn.contains && addBtn.contains(e.target)) ||
+        (manageBtn && e.target && manageBtn.contains && manageBtn.contains(e.target));
+      if (!inside) closePinPicker(false);
+    }
   });
+  var pinPickerFilterEl = document.getElementById('pin-picker-filter');
+  if (pinPickerFilterEl && pinPickerFilterEl.addEventListener) {
+    pinPickerFilterEl.addEventListener('input', function() {
+      pinPickerFilter = pinPickerFilterEl.value;
+      renderPinPicker();
+    });
+  }
   function hasTopOverlayOpen() {
     if (document.querySelector && document.querySelector('.dlg-back')) return true;
     var overlays = ['dialer-backdrop', 'edit-backdrop', 'get-backdrop', 'profile-backdrop', 'me-backdrop'];
@@ -6604,6 +7098,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   }
   document.addEventListener('keydown', function(e) {
     if (e.key === 'Escape' && tileMenuEl) closeTileMenu(true);
+    else if (e.key === 'Escape' && pinPickerOpen && !hasTopOverlayOpen()) closePinPicker(true);
     else if (e.key === 'Escape' && isBellOpen() && !hasTopOverlayOpen()) closeBellNow();
     else if (e.key === 'Tab') {
       trapDialerFocus(e);
@@ -7026,6 +7521,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     tb.addEventListener('trinity-install', function(e) {
       e.preventDefault();
       openAdd('ships');
+    });
+    tb.addEventListener('trinity-panel-change', function(e) {
+      if (e && e.detail && e.detail.panel) closePinPicker(false);
     });
     tb.addEventListener('trinity-theme-change', function(e) {
       var t = e && e.detail && e.detail.theme;
@@ -9614,8 +10112,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         }
       } else if (e.key === 'Enter' && cmdQuery) {
         var canPrompt = (helperStatus && helperStatus.ready) || helperNeedsTopup();
-        var forceAsk = (e.shiftKey || e.metaKey || e.ctrlKey) || helperUtil.isExplicitQuestion(cmdQuery);
-        if (forceAsk && canPrompt && helperUtil.stripQuestionPrefix(cmdQuery)) {
+        var explicitQ = helperUtil.isExplicitQuestion(cmdQuery);
+        var forceAsk = (e.shiftKey || e.metaKey || e.ctrlKey) || explicitQ;
+        if (forceAsk && (canPrompt || (explicitQ && helperCanActivateFallback())) && helperUtil.stripQuestionPrefix(cmdQuery)) {
           e.preventDefault();
           askFromCmdBar();
           return;

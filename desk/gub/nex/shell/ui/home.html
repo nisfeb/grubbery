@@ -322,7 +322,24 @@
           </div>
         </div>
         <div id="pinned-empty" class="pinned-empty" style="display:none">
-          <button id="pinned-add-btn" class="pinned-empty-btn" type="button" onclick="openAppDrawer()" aria-label="Pin favorite apps to Home"><span aria-hidden="true">+</span> Pin apps</button>
+          <button id="pinned-add-btn" class="pinned-empty-btn" type="button" onclick="openPinPicker(this)" aria-controls="pin-picker-pop" aria-expanded="false" aria-label="Pin favorite apps to Home"><span aria-hidden="true">+</span> Pin apps</button>
+        </div>
+        <div id="pinned-actions" class="pinned-actions" style="display:none">
+          <button id="pinned-manage-btn" class="pinned-manage-btn" type="button" onclick="openPinPicker(this)" aria-controls="pin-picker-pop" aria-expanded="false" aria-label="Pin or unpin apps on Home"><span aria-hidden="true">+</span> Pin apps</button>
+        </div>
+        <div id="pin-picker-pop" class="pin-picker-pop" role="region" aria-label="Pin apps to Home" aria-hidden="true" tabindex="-1">
+          <div class="pin-picker-head">
+            <div class="pin-picker-title-wrap">
+              <span class="pin-picker-title">Pin apps</span>
+              <span id="pin-picker-count" class="pin-picker-count"></span>
+            </div>
+            <button id="pin-picker-close" class="hdr-btn pin-picker-done" type="button" onclick="closePinPicker(true)">Done</button>
+          </div>
+          <div class="pin-picker-sub">Click or tap an app to pin or unpin it on Home.</div>
+          <div class="pin-picker-search">
+            <input id="pin-picker-filter" type="text" placeholder="Filter apps…" autocomplete="off" spellcheck="false" aria-label="Filter apps to pin">
+          </div>
+          <div id="pin-picker-list" class="pin-picker-list"></div>
         </div>
       </section>
       <section id="bento-section" class="is-hidden" aria-label="Today on your ship">
