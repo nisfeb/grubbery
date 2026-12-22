@@ -171,10 +171,7 @@ function render(focusHint) {
 
     var openNote = function () {
       if (!acked) ack(n.id);
-      if (targetUrl) {
-        if (kind === 'permission') location.href = targetUrl;
-        else window.open(targetUrl, '_blank', 'noopener');
-      }
+      if (targetUrl) window.open(targetUrl, '_blank', 'noopener');
     };
 
     var mainBtn = document.createElement('button');

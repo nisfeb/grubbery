@@ -40,7 +40,7 @@ function poke(body) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
-  }).then(function(r) { return r.ok; });
+  }).then(function(r) { return !!(r && r.ok); }, function() { return false; });
 }
 
 function json(url) {
@@ -102,17 +102,35 @@ function esc(s) {
   return d.innerHTML;
 }
 
-function isUnsafeKey(k) {
-  return !k || k === '__proto__' || k === 'constructor' || k === 'prototype';
+function isProtoKey(k) {
+  return !k || k === '__proto__';
+}
+
+function cloneSavedFields(src, dropKey) {
+  var out = {};
+  Object.keys(src || {}).forEach(function(k) {
+    if (k === dropKey || isProtoKey(k)) return;
+    var v = src[k];
+    if (v === '' || v == null) return;
+    if (Array.isArray(v) && !v.length) return;
+    Object.defineProperty(out, k, {
+      value: v,
+      enumerable: true,
+      configurable: true,
+      writable: true
+    });
+  });
+  return out;
 }
 
 // a form of key/value fields over an object, with a row to add a key and
 // delete buttons for custom fields
-function fieldForm(form, obj, onSave, saveLabel, baseKeys) {
+function fieldForm(form, obj, onSave, saveLabel, baseKeys, onDelete) {
   form.innerHTML = '';
   var fixed = Object.create(null);
   (baseKeys || []).forEach(function(bk) { fixed[bk] = true; });
-  var keys = Object.keys(obj).filter(function(k) { return !isUnsafeKey(k); });
+  var serverObj = cloneSavedFields(obj, '');
+  var keys = Object.keys(obj).filter(function(k) { return !isProtoKey(k); });
   var activeKeys = keys.slice();
   var inputsByKey = Object.create(null);
 
@@ -123,6 +141,15 @@ function fieldForm(form, obj, onSave, saveLabel, baseKeys) {
     return v.split(',').map(function(x) { return x.trim(); }).filter(Boolean);
   }
 
+  function assignKey(target, k, v) {
+    Object.defineProperty(target, k, {
+      value: v,
+      enumerable: true,
+      configurable: true,
+      writable: true
+    });
+  }
+
   function collectOut(includeNew) {
     var out = {};
     activeKeys.forEach(function(k) {
@@ -130,14 +157,14 @@ function fieldForm(form, obj, onSave, saveLabel, baseKeys) {
       if (!inp) return;
       var v = inp.value;
       if (v === '') return;
-      out[k] = val(k, v);
+      assignKey(out, k, val(k, v));
     });
     if (includeNew) {
       var nkEl = form.elements && form.elements['__k'];
       var nvEl = form.elements && form.elements['__v'];
       var k = nkEl ? nkEl.value.trim() : '';
       var v = nvEl ? nvEl.value : '';
-      if (k && !isUnsafeKey(k) && v !== '') out[k] = val(k, v);
+      if (k && !isProtoKey(k) && v !== '') assignKey(out, k, val(k, v));
     }
     return out;
   }
@@ -163,11 +190,27 @@ function fieldForm(form, obj, onSave, saveLabel, baseKeys) {
     delBtn.setAttribute('aria-label', 'Delete ' + k);
     delBtn.textContent = '\u00d7';
     delBtn.onclick = function() {
-      activeKeys = activeKeys.filter(function(ak) { return ak !== k; });
-      delete inputsByKey[k];
-      if (l.parentNode && l.parentNode.removeChild) l.parentNode.removeChild(l);
-      if (row.parentNode && row.parentNode.removeChild) row.parentNode.removeChild(row);
-      onSave(collectOut(false));
+      if (delBtn.disabled) return;
+      delBtn.disabled = true;
+      // Delete only this field from the server-known object so unsaved edits
+      // in other inputs and any new-field draft are never accidentally saved or lost.
+      var nextObj = cloneSavedFields(serverObj, k);
+      var finish = function(ok) {
+        if (ok === false) {
+          delBtn.disabled = false;
+          status('could not delete');
+          return;
+        }
+        serverObj = nextObj;
+        activeKeys = activeKeys.filter(function(ak) { return ak !== k; });
+        delete inputsByKey[k];
+        if (l.parentNode && l.parentNode.removeChild) l.parentNode.removeChild(l);
+        if (row.parentNode && row.parentNode.removeChild) row.parentNode.removeChild(row);
+        status('deleted');
+      };
+      var res = onDelete ? onDelete(nextObj) : onSave(nextObj);
+      if (res && typeof res.then === 'function') res.then(finish, function() { finish(false); });
+      else finish(res !== false);
     };
     row.appendChild(delBtn);
     form.appendChild(l);
@@ -201,10 +244,21 @@ function renderFacets() {
       '<span class="muted">' + (g === '/public' ? 'every ship' : 'the ships in this group') + '</span>';
     card.appendChild(head);
     var f = document.createElement('form'); f.className = 'fields';
+    var baseFacetKeys = g === '/public' ? ['name', 'nickname'] : ['name'];
     fieldForm(f, Object.assign({ name: '' }, facets[g]), function(out) {
       status('saving');
-      poke({ action: 'facet', group: g, profile: out }).then(reload);
-    }, 'Save', ['name']);
+      return poke({ action: 'facet', group: g, profile: out }).then(function(ok) {
+        if (ok) reload();
+        else status('not saved');
+        return ok;
+      });
+    }, 'Save', baseFacetKeys, function(out) {
+      status('deleting');
+      return poke({ action: 'facet', group: g, profile: out }).then(function(ok) {
+        if (ok) facets[g] = out;
+        return ok;
+      });
+    });
     var del = document.createElement('button'); del.type = 'button'; del.className = 'danger';
     del.textContent = 'Unpublish'; del.onclick = function() {
       status('unpublishing');
@@ -288,8 +342,18 @@ function renderShipCard(s) {
     : Object.assign({ name: '', labels: [] }, p.overlay);
   fieldForm(f, ovSeed, function(out) {
     status('saving');
-    poke({ action: 'set', ship: '~' + s, overlay: out }).then(reload);
-  }, 'Save', ['name', 'nickname', 'labels']);
+    return poke({ action: 'set', ship: '~' + s, overlay: out }).then(function(ok) {
+      if (ok) reload();
+      else status('not saved');
+      return ok;
+    });
+  }, 'Save', ['name', 'nickname', 'labels'], function(out) {
+    status('deleting');
+    return poke({ action: 'set', ship: '~' + s, overlay: out }).then(function(ok) {
+      if (ok && people[s]) people[s].overlay = out;
+      return ok;
+    });
+  });
   var del = document.createElement('button'); del.type = 'button'; del.className = 'danger';
   del.textContent = 'Remove'; del.onclick = function() {
     status('removing');
@@ -327,8 +391,18 @@ function renderBookCard(id) {
   var seed = Object.assign({ nickname: '', email: '', phone: '', org: '', notes: '', labels: [] }, c);
   fieldForm(f, seed, function(out) {
     status('saving');
-    poke({ action: 'set-book', id: id, contact: out }).then(reload);
-  }, 'Save', ['nickname', 'email', 'phone', 'org', 'notes', 'labels']);
+    return poke({ action: 'set-book', id: id, contact: out }).then(function(ok) {
+      if (ok) reload();
+      else status('not saved');
+      return ok;
+    });
+  }, 'Save', ['nickname', 'email', 'phone', 'org', 'notes', 'labels'], function(out) {
+    status('deleting');
+    return poke({ action: 'set-book', id: id, contact: out }).then(function(ok) {
+      if (ok) book[id] = out;
+      return ok;
+    });
+  });
   var del = document.createElement('button'); del.type = 'button'; del.className = 'danger';
   del.textContent = 'Remove'; del.onclick = function() {
     status('removing');

@@ -535,6 +535,12 @@ test('Dedicated One-Click Pin Apps picker pins/unpins directly on click without 
   assert.deepEqual(launcherPosts[launcherPosts.length - 1].pinned, []);
   assert.equal(env.byId.get('pin-picker-count').textContent, '0 pinned');
 
+  // Background repaint preserves keyboard focus on focused pin picker item
+  const latBtn = env.byId.get('pin-picker-list').querySelector('[data-pin-tile="lattice"]');
+  latBtn.focus();
+  vm.runInContext(`paintTiles();`, env.sandbox);
+  assert.equal(env.document.activeElement.dataset.pinTile, 'lattice', 'background repaint preserves pin picker focus');
+
   // Filter input narrows the picker list cleanly
   const filterInp = env.byId.get('pin-picker-filter');
   filterInp.value = 'lat';
@@ -552,26 +558,12 @@ test('Dedicated One-Click Pin Apps picker pins/unpins directly on click without 
   assert.deepEqual(env.trinityCalls.filter((c) => c.fn === 'openPanel'), [{ fn: 'openPanel', which: 'matrix' }]);
 });
 
-test('Armillary AI search fallback triggers on unhandled queries when unpaid/unconfigured, and stays out of the way when handled or paid', async () => {
+test('Armillary AI search fallback triggers only when confirmed unpaid/unconfigured, and stays out of the way when loading, failed, handled, or paid', async () => {
   const env = makeRichEnv({
-    fetch: (url) => {
-      if (url === '/grubbery/tiles/desks/stock') {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve([
-            { name: 'armillary', title: 'Armillary', info: 'AI gateway', path: '~nisfeb/armillary' }
-          ])
-        });
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
-    }
+    fetch: () => Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) })
   });
 
   vm.runInContext(`
-    applyHelperStatus({
-      ready: false, configured: false, funded: false, free: false,
-      balance_micro: 0, balance_text: '', mode: 'none', vendor: '', model: ''
-    });
     renderTiles([
       { name: 'calendar', title: 'Calendar', info: 'Schedule', kind: 'app', href: '/apps/calendar' },
       { name: 'armillary', title: 'Armillary', info: 'AI gateway', kind: 'app', href: '/apps/armillary' }
@@ -581,11 +573,27 @@ test('Armillary AI search fallback triggers on unhandled queries when unpaid/unc
   const cmdInput = env.byId.get('cmd-input');
   const cmdResults = env.byId.get('cmd-results');
 
-  // 1. Handled query ("calendar") does NOT show Armillary upsell when unconfigured
+  // 0. Before status fetch succeeds (or on failed fetch), never falsely upsell Armillary
+  cmdInput.value = 'what is the weather in austin';
+  cmdInput.dispatch('input');
+  assert.equal(env.sandbox.cmdResultItems.length, 0, 'no false upsell when status fetch has not succeeded');
+
+  // Now simulate confirmed unconfigured/unpaid Armillary status
+  vm.runInContext(`
+    applyHelperStatus({
+      ready: false, configured: false, funded: false, free: false,
+      balance_micro: 0, balance_text: '', mode: 'none', vendor: '', model: ''
+    });
+  `, env.sandbox);
+
+  // 1. Handled query ("calendar") does NOT show Armillary upsell; Shift+Enter still opens the tile
   cmdInput.value = 'calendar';
   cmdInput.dispatch('input');
   assert.equal(env.sandbox.cmdResultItems.length, 1);
   assert.equal(env.sandbox.cmdResultItems[0].kind, 'tile');
+  cmdInput.dispatch('keydown', { key: 'Enter', shiftKey: true, preventDefault() {} });
+  assert.equal(env.byId.get('ask-view').classList.contains('open'), false, 'Shift+Enter on matched tile does not hijack when unconfigured');
+  assert.equal(env.openedUrls[env.openedUrls.length - 1].u, '/apps/calendar');
 
   // 2. Unhandled natural query presents Armillary AI activation/purchase fallback (not app catalog)
   cmdInput.value = 'what is the weather in austin';
@@ -594,7 +602,7 @@ test('Armillary AI search fallback triggers on unhandled queries when unpaid/unc
   assert.equal(env.sandbox.cmdResultItems[0].kind, 'helper');
   assert.equal(env.sandbox.cmdResultItems[0].mode, 'activate');
   assert.match(cmdResults.textContent, /Armillary AI/);
-  assert.match(cmdResults.textContent, /Activate or purchase Armillary AI/);
+  assert.match(cmdResults.textContent, /Purchase or activate Armillary AI/);
 
   // Pressing Enter opens Ask view with Armillary purchase/activation prompt (NOT #get-backdrop app catalog)
   cmdInput.dispatch('keydown', { key: 'Enter', preventDefault() {} });
@@ -603,6 +611,10 @@ test('Armillary AI search fallback triggers on unhandled queries when unpaid/unc
   assert.match(env.byId.get('helper-body').innerHTML, /Purchase or activate Armillary/);
   assert.match(env.byId.get('helper-body').innerHTML, /\/apps\/armillary/);
   assert.match(env.byId.get('helper-body').innerHTML, /what is the weather in austin/);
+
+  // Closing Ask view clears stale pending query
+  vm.runInContext(`closeHelperNow(); openAskJake('');`, env.sandbox);
+  assert.doesNotMatch(env.byId.get('helper-body').innerHTML, /what is the weather in austin/);
   vm.runInContext(`closeHelperNow();`, env.sandbox);
 
   // 3. Explicit '?' question when unconfigured also presents Armillary activation fallback
@@ -611,7 +623,18 @@ test('Armillary AI search fallback triggers on unhandled queries when unpaid/unc
   assert.equal(env.sandbox.cmdResultItems[0].kind, 'helper');
   assert.equal(env.sandbox.cmdResultItems[0].mode, 'activate');
 
-  // 4. Configured but unfunded ($0.00) Armillary presents Top Up / Purchase fallback
+  // 4. Configured & funded but temporarily !ready (e.g. outage) does NOT falsely prompt to purchase
+  vm.runInContext(`
+    applyHelperStatus({
+      ready: false, configured: true, funded: true, free: false,
+      balance_micro: 5000000, balance_text: '$5.00', mode: 'proxy', vendor: '~nisfeb', model: ''
+    });
+  `, env.sandbox);
+  cmdInput.value = 'summarize my week';
+  cmdInput.dispatch('input');
+  assert.equal(env.sandbox.cmdResultItems.length, 0, 'funded ship with outage does not see purchase fallback');
+
+  // 5. Configured but unfunded ($0.00) Armillary presents Top Up / Purchase fallback
   vm.runInContext(`
     applyHelperStatus({
       ready: false, configured: true, funded: false, free: false,
@@ -627,7 +650,7 @@ test('Armillary AI search fallback triggers on unhandled queries when unpaid/unc
   assert.equal(env.byId.get('helper-topup').style.display, '');
   vm.runInContext(`closeHelperNow();`, env.sandbox);
 
-  // 5. Already paid for Armillary (ready: true) uses normal Ask AI mode, never activation fallback
+  // 6. Already paid for Armillary (ready: true) uses normal Ask AI mode, never activation fallback
   vm.runInContext(`
     applyHelperStatus({
       ready: true, configured: true, funded: true, free: false,
@@ -640,10 +663,10 @@ test('Armillary AI search fallback triggers on unhandled queries when unpaid/unc
   assert.equal(env.sandbox.cmdResultItems[0].mode, 'ask');
 });
 
-test('Home profile modal preserves adding custom fields, deletes existing custom fields, and rolls back on failure', async () => {
+test('Home profile modal preserves adding custom fields, deletes existing custom fields without losing edits/drafts, and rolls back on failure', async () => {
   const pokes = [];
   let pokeOk = true;
-  let serverFacets = { '/public': { nickname: 'Alice', website: 'https://alice.example', bio: 'Builder' } };
+  let serverFacets = { '/public': { nickname: 'Alice', website: 'https://alice.example', bio: 'Builder', tags: ['urbit', 'dev'] } };
   const env = makeRichEnv({
     fetch: (url, init) => {
       if (url.includes('/poke/apps/shell/contacts/main.sig') && init && init.method === 'POST') {
@@ -661,45 +684,53 @@ test('Home profile modal preserves adding custom fields, deletes existing custom
     }
   });
 
-  vm.runInContext(`meRender({ '/public': { nickname: 'Alice', website: 'https://alice.example', bio: 'Builder' } });`, env.sandbox);
+  vm.runInContext(`meRender({ '/public': { nickname: 'Alice', website: 'https://alice.example', bio: 'Builder', tags: ['urbit', 'dev'] } });`, env.sandbox);
 
   const form = env.byId.get('me-form');
   const delBtns = form.querySelectorAll('.me-field-del');
-  // nickname has no delete button; custom fields website and bio do
-  assert.deepEqual(delBtns.map((b) => b.getAttribute('data-del-key')), ['website', 'bio']);
+  // nickname has no delete button; custom fields website, bio, tags do
+  assert.deepEqual(delBtns.map((b) => b.getAttribute('data-del-key')), ['website', 'bio', 'tags']);
 
-  // Adding a new custom field works via #me-newk / #me-newv + saveMe()
+  // Adding a new custom field works via #me-newk / #me-newv + saveMe() and preserves list types
   env.byId.get('me-newk').value = 'github';
   env.byId.get('me-newv').value = 'alice';
   vm.runInContext(`saveMe();`, env.sandbox);
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(pokes.length, 1);
-  assert.deepEqual(pokes[0].profile, { nickname: 'Alice', website: 'https://alice.example', bio: 'Builder', github: 'alice' });
+  assert.deepEqual(pokes[0].profile, { nickname: 'Alice', website: 'https://alice.example', bio: 'Builder', tags: ['urbit', 'dev'], github: 'alice' });
 
-  // Run reload timer to render github custom field (snapshot once to avoid re-scheduled greeting timers)
+  // Run reload timer to render github custom field
   for (const fn of env.timers.splice(0)) fn();
   await new Promise((r) => setTimeout(r, 10));
-  assert.deepEqual(form.querySelectorAll('.me-field-del').map((b) => b.getAttribute('data-del-key')), ['website', 'bio', 'github']);
+  assert.deepEqual(form.querySelectorAll('.me-field-del').map((b) => b.getAttribute('data-del-key')), ['website', 'bio', 'tags', 'github']);
 
-  // Half-typed new field is ignored when deleting an existing custom field
+  // Unsaved edits to other inputs AND half-typed new field are preserved on screen and NOT sent when deleting 'bio'
+  const nickInp = form.querySelector('input[data-key="nickname"]');
+  nickInp.value = 'Alice Unsaved';
   env.byId.get('me-newk').value = 'half';
   env.byId.get('me-newv').value = 'typed';
   form.querySelector('[data-del-key="bio"]').click();
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(pokes.length, 2);
-  assert.deepEqual(pokes[1].profile, { nickname: 'Alice', website: 'https://alice.example', github: 'alice' });
+  assert.deepEqual(pokes[1].profile, { nickname: 'Alice', website: 'https://alice.example', tags: ['urbit', 'dev'], github: 'alice' });
   assert.equal(env.byId.get('me-saved').textContent, 'deleted');
+  assert.equal(form.querySelector('[data-del-key="bio"]'), null);
+  assert.equal(nickInp.value, 'Alice Unsaved', 'unsaved nickname edit stays intact after deleting another field');
+  assert.equal(env.byId.get('me-newk').value, 'half', 'new field draft stays intact after deleting another field');
 
-  // Failed delete rolls back the form to the cached facets
-  for (const fn of env.timers.splice(0)) fn();
-  await new Promise((r) => setTimeout(r, 10));
+  // Failed delete keeps row intact and re-enables its delete button without wiping unsaved edits
   pokeOk = false;
-  form.querySelector('[data-del-key="github"]').click();
+  const ghDel = form.querySelector('[data-del-key="github"]');
+  ghDel.click();
   await new Promise((r) => setTimeout(r, 10));
   assert.match(env.byId.get('me-saved').textContent, /not saved/);
-  assert.ok(form.querySelector('[data-del-key="github"]'), 'failed delete restores custom field row');
+  assert.ok(form.querySelector('[data-del-key="github"]'), 'failed delete keeps custom field row');
+  assert.equal(ghDel.disabled, false, 'failed delete re-enables delete button');
+  assert.equal(nickInp.value, 'Alice Unsaved', 'failed delete preserves unsaved edits');
 });
 
-test('Gevulot remains completely unchanged in shell.hoon', () => {
-  assert.match(shellHoon, /'gevulot'/);
+test('Gevulot references remain completely unchanged across shell.hoon and helper-prompt.md', () => {
+  const helperPrompt = fs.readFileSync(path.join(ROOT, 'desk/gub/nex/shell/helper-prompt.md'), 'utf8');
+  assert.match(shellHoon, /'trunk'\s+'gevulot'\s+'nebula'\s+'nebulot'/);
+  assert.match(helperPrompt, /Gevulot/);
 });

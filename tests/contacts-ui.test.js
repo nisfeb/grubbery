@@ -444,10 +444,11 @@ test('contacts UI paginates large previews and chunks >1000 contact imports sequ
 
 test('contacts UI preserves adding custom profile fields and supports deleting existing custom facet fields', async () => {
   const state = {
-    facets: { '/public': { name: 'Alice', website: 'https://alice.example', bio: 'Ship owner' } },
+    facets: { '/public': { name: 'Alice', nickname: 'Ali', website: 'https://alice.example', bio: 'Ship owner' } },
     groups: ['/public', '/friends']
   };
   const pokes = [];
+  let pokeOk = true;
   const fetchMock = async (url, opts = {}) => {
     if (url === '/~/host') return { ok: true, text: async () => '~mun' };
     if (url === '/grubbery/contacts/api/facets') return { ok: true, json: async () => state.facets };
@@ -458,10 +459,10 @@ test('contacts UI preserves adding custom profile fields and supports deleting e
     if (url.includes('/poke/apps/shell/contacts/main.sig')) {
       const body = JSON.parse(opts.body);
       pokes.push(body);
-      if (body.action === 'facet' && !body.remove) {
+      if (pokeOk && body.action === 'facet' && !body.remove) {
         state.facets[body.group] = body.profile;
       }
-      return { ok: true, json: async () => ({}) };
+      return { ok: pokeOk, status: pokeOk ? 200 : 500, json: async () => ({}) };
     }
     return { ok: false, status: 404, json: async () => ({}) };
   };
@@ -472,7 +473,7 @@ test('contacts UI preserves adding custom profile fields and supports deleting e
   const facetForm = byId['facets'].querySelector('form');
   assert.ok(facetForm, 'public facet form rendered');
 
-  // Base field 'name' has no delete button; custom fields 'website' and 'bio' each have one
+  // Base fields 'name' and 'nickname' on /public have no delete button; custom fields do
   const delBtns = facetForm.querySelectorAll('.field-del');
   assert.deepEqual(delBtns.map((b) => b.getAttribute('data-del-key')), ['website', 'bio']);
 
@@ -495,7 +496,8 @@ test('contacts UI preserves adding custom profile fields and supports deleting e
   const refreshedDels = refreshedForm.querySelectorAll('.field-del');
   assert.deepEqual(refreshedDels.map((b) => b.getAttribute('data-del-key')), ['website', 'bio', 'matrix']);
 
-  // Half-typed new field is NOT committed when deleting an existing custom field
+  // Unsaved edits to other fields and half-typed new field are NOT committed AND stay intact on screen
+  refreshedForm.elements['bio'].value = 'Edited unsaved bio';
   refreshedForm.elements['__k'].value = 'draft';
   refreshedForm.elements['__v'].value = 'unsaved';
 
@@ -510,6 +512,17 @@ test('contacts UI preserves adding custom profile fields and supports deleting e
   assert.equal(Object.prototype.hasOwnProperty.call(pokes[1].profile, 'website'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(pokes[1].profile, 'draft'), false);
   assert.equal(pokes[1].profile.name, 'Alice');
-  assert.equal(pokes[1].profile.bio, 'Ship owner');
+  assert.equal(pokes[1].profile.bio, 'Ship owner', 'unsaved edit to bio was not accidentally committed');
   assert.equal(pokes[1].profile.matrix, '@alice:matrix.org');
+  assert.equal(refreshedForm.elements['bio'].value, 'Edited unsaved bio', 'unsaved bio edit preserved on screen');
+  assert.equal(refreshedForm.elements['__k'].value, 'draft', 'draft key preserved on screen');
+  assert.equal(byId['status'].textContent, 'deleted');
+
+  // Failed delete re-enables button, keeps field intact, and reports error
+  pokeOk = false;
+  const matrixDel = refreshedDels.find((b) => b.getAttribute('data-del-key') === 'matrix');
+  matrixDel.click();
+  await flush();
+  assert.equal(matrixDel.disabled, false);
+  assert.equal(byId['status'].textContent, 'could not delete');
 });

@@ -647,7 +647,10 @@
   /* ── Dedicated One-Click Pin Apps Picker Popover ── */
   .pin-picker-pop {
     display: none;
-    position: relative;
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%);
     width: min(460px, calc(100vw - 28px));
     background: var(--surface);
     border: 1px solid var(--border-strong);
@@ -3182,6 +3185,5 @@
   @media (max-width: 420px) {
     .top-actions { gap: 6px; }
     .icon-btn, .icon-pill:not(.call-icon-btn), #bell, #add-btn, .icon-pill.sq:not(.call-icon-btn) { width: 34px; height: 34px; }
-    .inbox-row-acts .inbox-act-lbl { display: none; }
-    .inbox-row-acts .inbox-act-read, .inbox-row-acts .inbox-act-clear { width: 28px; padding: 0; }
+    .inbox-row-acts .inbox-act-read, .inbox-row-acts .inbox-act-clear, .inbox-row-acts .inbox-act-goto { width: 28px; padding: 0; }
   }

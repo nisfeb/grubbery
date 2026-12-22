@@ -365,10 +365,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
     var openItem = function() {
       if (!acked) bellAck(n.id);
-      if (targetUrl) {
-        if (kind === 'permission') location.href = targetUrl;
-        else window.open(targetUrl, '_blank', 'noopener');
-      }
+      if (targetUrl) window.open(targetUrl, '_blank', 'noopener');
     };
 
     var mainBtn = document.createElement('button');
@@ -611,8 +608,22 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   // so it is the profile that wants to be one click from the launcher. The
   // narrower facets are a page's worth of work and live in contacts.
   var meFacetsCache = {};
-  function isUnsafeProfileKey(k) {
-    return !k || k === '__proto__' || k === 'constructor' || k === 'prototype';
+  function isProtoKey(k) {
+    return !k || k === '__proto__';
+  }
+  function cloneCleanObject(src) {
+    var out = {};
+    if (!src || typeof src !== 'object') return out;
+    Object.keys(src).forEach(function(k) {
+      if (isProtoKey(k)) return;
+      Object.defineProperty(out, k, {
+        value: src[k],
+        enumerable: true,
+        configurable: true,
+        writable: true
+      });
+    });
+    return out;
   }
   function meRender(facets) {
     meFacetsCache = facets && typeof facets === 'object' ? facets : {};
@@ -627,7 +638,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     sb.title = 'copy'; sb.onclick = copyMeShip;
     sb.textContent = meShip || '…';
     form.appendChild(sl); form.appendChild(sb);
-    var keys = Object.keys(pub).filter(function(k) { return !isUnsafeProfileKey(k); });
+    var keys = Object.keys(pub).filter(function(k) { return !isProtoKey(k); });
     // nickname, not name: the wallet's contact picker reads this field,
     // and the two have to agree about what a person is called
     if (keys.indexOf('nickname') < 0) keys.unshift('nickname');
@@ -652,9 +663,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       del.textContent = '\u00d7';
       del.onclick = function(e) {
         if (e && e.stopPropagation) e.stopPropagation();
-        if (l.parentNode && l.parentNode.removeChild) l.parentNode.removeChild(l);
-        if (row.parentNode && row.parentNode.removeChild) row.parentNode.removeChild(row);
-        saveMe({ skipNew: true, deletedKey: k });
+        deleteMeField(k, l, row, del);
       };
       row.appendChild(del);
       form.appendChild(l); form.appendChild(row);
@@ -673,49 +682,85 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         }).join('')
       : '<div class="me-none">only /public so far — narrower facets are set up in contacts</div>';
   }
-  function saveMe(opts) {
-    var skipNew = !!(opts && opts.skipNew);
-    var deletedKey = (opts && opts.deletedKey) || '';
-    var out = Object.create(null);
-    Array.prototype.forEach.call(document.querySelectorAll('#me-form input[data-key]'), function(i) {
-      var dk = i.getAttribute('data-key');
-      if (isUnsafeProfileKey(dk)) return;
-      var v = i.value.trim();
-      if (v !== '') out[dk] = v;
-    });
-    if (!skipNew) {
-      var nkEl = document.getElementById('me-newk');
-      var nvEl = document.getElementById('me-newv');
-      var k = nkEl ? nkEl.value.trim() : '';
-      var v = nvEl ? nvEl.value.trim() : '';
-      if (k && !isUnsafeProfileKey(k) && v !== '') out[k] = v;
-    }
-    var payload = {};
-    Object.keys(out).forEach(function(key) { payload[key] = out[key]; });
+  function deleteMeField(key, labelEl, rowEl, delBtn) {
+    if (isProtoKey(key) || key === 'nickname') return;
+    if (delBtn && delBtn.disabled) return;
+    if (delBtn) delBtn.disabled = true;
+    // Delete ONLY this field from the server-known /public profile so unsaved
+    // edits in other inputs, list-typed fields, and the new-field draft stay intact.
+    var payload = cloneCleanObject(meFacetsCache['/public'] || {});
+    delete payload[key];
     var say = function(t) { document.getElementById('me-saved').textContent = t; };
-    say(deletedKey ? 'deleting…' : 'saving…');
+    say('deleting…');
     fetch(API + '/poke/apps/shell/contacts/main.sig?blot=/json', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'facet', group: '/public', profile: payload })
     }).then(function(r) {
       if (!r || !r.ok) {
-        if (deletedKey) meRender(meFacetsCache);
+        if (delBtn) delBtn.disabled = false;
+        say('not saved' + (r && r.status ? (' (' + r.status + ')') : ''));
+        return;
+      }
+      meFacetsCache = Object.assign({}, meFacetsCache, { '/public': payload });
+      if (labelEl && labelEl.parentNode && labelEl.parentNode.removeChild) labelEl.parentNode.removeChild(labelEl);
+      if (rowEl && rowEl.parentNode && rowEl.parentNode.removeChild) rowEl.parentNode.removeChild(rowEl);
+      say('deleted');
+      loadShipAvatar();
+    }).catch(function() {
+      if (delBtn) delBtn.disabled = false;
+      say('not saved');
+    });
+  }
+  function saveMe() {
+    var prevPub = (meFacetsCache && meFacetsCache['/public']) || {};
+    var payload = {};
+    var assignKey = function(key, val) {
+      Object.defineProperty(payload, key, {
+        value: val,
+        enumerable: true,
+        configurable: true,
+        writable: true
+      });
+    };
+    Array.prototype.forEach.call(document.querySelectorAll('#me-form input[data-key]'), function(i) {
+      var dk = i.getAttribute('data-key');
+      if (isProtoKey(dk)) return;
+      var v = i.value.trim();
+      if (v === '') return;
+      if (Array.isArray(prevPub[dk])) {
+        var list = v.split(',').map(function(x) { return x.trim(); }).filter(Boolean);
+        if (list.length) assignKey(dk, list);
+      } else {
+        assignKey(dk, v);
+      }
+    });
+    var nkEl = document.getElementById('me-newk');
+    var nvEl = document.getElementById('me-newv');
+    var k = nkEl ? nkEl.value.trim() : '';
+    var v = nvEl ? nvEl.value.trim() : '';
+    if (k && !isProtoKey(k) && v !== '') assignKey(k, v);
+    var say = function(t) { document.getElementById('me-saved').textContent = t; };
+    say('saving…');
+    fetch(API + '/poke/apps/shell/contacts/main.sig?blot=/json', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'facet', group: '/public', profile: payload })
+    }).then(function(r) {
+      if (!r || !r.ok) {
         say('not saved' + (r && r.status ? (' (' + r.status + ')') : ''));
         return;
       }
       var nextFacets = Object.assign({}, meFacetsCache, { '/public': payload });
       meFacetsCache = nextFacets;
-      var doneMsg = deletedKey ? 'deleted' : 'saved';
-      say(doneMsg);
+      say('saved');
       setTimeout(function() {
         fetch('/grubbery/contacts/api/facets')
           .then(function(x) { return x && x.ok ? x.json() : nextFacets; })
           .catch(function() { return nextFacets; })
-          .then(function(f) { meRender(f || nextFacets); say(doneMsg); loadShipAvatar(); });
+          .then(function(f) { meRender(f || nextFacets); say('saved'); loadShipAvatar(); });
       }, 400);
     }).catch(function() {
-      if (deletedKey) meRender(meFacetsCache);
       say('not saved');
     });
   }
@@ -832,6 +877,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   function openBell(e) {
     if (e && e.preventDefault) e.preventDefault();
+    closePinPicker(false);
     if (isBellOpen()) {
       bellFetch().then(function() { if (isBellOpen()) bellRender(); });
       return;
@@ -2583,12 +2629,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
   }
   function buildCmdResultsSig(q, items) {
+    var armInfo = getArmillaryInstallInfo();
     var parts = [
       q,
       cmdCopiedKey,
+      helperStatusOk ? '1' : '0',
       (helperStatus && helperStatus.ready) ? '1' : '0',
       helperNeedsTopup() ? '1' : '0',
-      hasArmillaryApp() ? '1' : '0',
+      armInfo.installed ? (armInfo.suspended ? 'S' : '1') : '0',
       helperStatus ? helperStatus.balance_text : ''
     ];
     for (var i = 0; i < items.length; i++) {
@@ -2730,7 +2778,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var ready = !!(helperStatus && helperStatus.ready);
     var needsTopup = helperNeedsTopup();
     var canPrompt = (ready || needsTopup) && !!qText;
-    var canActivateFallback = !ready && !needsTopup && !!qText;
+    var canActivateFallback = helperCanActivateFallback() && !!qText;
     var explicit = helperUtil.isExplicitQuestion(q);
     var isDark = document.documentElement && document.documentElement.getAttribute('data-theme') === 'dark';
     var items = [];
@@ -3145,7 +3193,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var hActive = hIdx === cmdActiveIdx;
       var isActivate = hItem.mode === 'activate';
       var isTopup = hItem.mode === 'topup';
-      var armInstalled = isActivate ? hasArmillaryApp() : true;
+      var armInfo = isActivate ? getArmillaryInstallInfo() : { installed: true, suspended: false };
       if (!mainItems.length && (isActivate || isTopup) && !explicit) {
         var noMatchNote = document.createElement('div');
         noMatchNote.className = 'cmd-res-empty cmd-res-fallback-note';
@@ -3202,9 +3250,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       var hTtl = document.createElement('span');
       hTtl.className = 'cmd-res-title';
       if (isActivate) {
-        hTtl.textContent = armInstalled
-          ? 'Activate or purchase Armillary AI'
-          : 'Purchase or activate Armillary to unlock AI';
+        hTtl.textContent = armInfo.suspended
+          ? 'Resume and activate Armillary AI'
+          : 'Purchase or activate Armillary AI';
       } else if (hItem.mode === 'ask') {
         hTtl.textContent = 'Ask about \u201c' + hItem.query + '\u201d';
       } else {
@@ -3526,6 +3574,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   };
   var helperServerDefaultName = 'Assistant';
   var helperStatusLoaded = false;
+  var helperStatusOk = false;
   var helperPendingQuery = '';
   var helperTurns = [];
   var helperBusy = false;
@@ -3938,21 +3987,25 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       .catch(function(err) { fail(err && err.message); });
   }
 
-  function hasArmillaryApp() {
+  function getArmillaryInstallInfo() {
     for (var i = 0; i < allTiles.length; i++) {
       var t = allTiles[i];
-      if (!t || t.suspended) continue;
+      if (!t) continue;
       var h = String(t.href || '').toLowerCase();
       var nm = String(t.name || '').toLowerCase();
       if (h === '/apps/armillary' || h.indexOf('/apps/armillary/') === 0 || nm === 'armillary' || nm === 'armillary/armillary.json') {
-        return true;
+        return { installed: true, suspended: !!t.suspended };
       }
     }
-    return false;
+    return { installed: false, suspended: false };
   }
 
   function helperNeedsTopup() {
     return !!(helperStatus && helperStatus.configured && !helperStatus.funded && !helperStatus.free);
+  }
+
+  function helperCanActivateFallback() {
+    return !!(helperStatusOk && helperStatus && !helperStatus.configured && !helperStatus.funded && !helperStatus.free);
   }
 
   function helperModalOpen() {
@@ -4084,6 +4137,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function applyHelperStatus(st) {
     if (!st || typeof st !== 'object') return;
     helperStatusLoaded = true;
+    helperStatusOk = true;
     var balMicro = typeof st.balance_micro === 'number' ? st.balance_micro : 0;
     var free = !!st.free;
     var configured = !!st.configured;
@@ -4392,25 +4446,25 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           '<a class="hdr-btn" href="/apps/armillary" target="_blank" rel="noopener">Open Armillary</a></div>';
         wel.appendChild(note);
       } else if (!helperStatus.configured) {
-        var armInstalled = hasArmillaryApp();
+        var armInfo = getArmillaryInstallInfo();
         var uncfg = document.createElement('div');
         uncfg.className = 'helper-empty-note';
         var pendingHtml = helperPendingQuery
           ? ('<div class="helper-pending-q">Your query: <strong>\u201c' + esc(helperPendingQuery) + '\u201d</strong></div>')
           : '';
-        if (armInstalled) {
+        if (armInfo.suspended) {
+          uncfg.innerHTML = pendingHtml +
+            '<div>Armillary is installed on this ship but currently suspended. Resume Armillary or review its permissions to unlock AI search and chat.</div>' +
+            '<div class="helper-error-actions">' +
+              '<a class="hdr-btn primary" href="/apps/grubbery/permits" target="_blank" rel="noopener">Review Armillary permissions</a>' +
+              '<button type="button" class="hdr-btn" onclick="loadHelperStatus()">Refresh status</button>' +
+            '</div>';
+        } else {
           uncfg.innerHTML = pendingHtml +
             '<div>Purchase prepaid Armillary AI credits or connect your own model provider to unlock AI search and chat.</div>' +
             '<div class="helper-error-actions">' +
               '<a class="hdr-btn primary" href="/apps/armillary" target="_blank" rel="noopener">Purchase or activate Armillary</a>' +
               '<button type="button" class="hdr-btn" onclick="loadHelperStatus()">Refresh status</button>' +
-            '</div>';
-        } else {
-          uncfg.innerHTML = pendingHtml +
-            '<div>Install and activate Armillary to purchase prepaid AI credits or connect your own model provider and unlock AI search and chat.</div>' +
-            '<div class="helper-error-actions">' +
-              '<button type="button" class="hdr-btn primary" onclick="startArmillaryInstall()">Install &amp; activate Armillary</button>' +
-              '<a class="hdr-btn" href="/apps/armillary" target="_blank" rel="noopener">Open Armillary</a>' +
             '</div>';
         }
         wel.appendChild(uncfg);
@@ -4547,41 +4601,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     focusHelperModal(false);
   }
 
-  function startArmillaryInstall() {
-    var findArm = function(list) {
-      if (!Array.isArray(list)) return null;
-      for (var i = 0; i < list.length; i++) {
-        var it = list[i];
-        if (!it || typeof it !== 'object') continue;
-        var nm = String(it.name || '').toLowerCase();
-        var ttl = String(it.title || '').toLowerCase();
-        if (nm === 'armillary' || ttl === 'armillary') return it;
-      }
-      return null;
-    };
-    var openDirect = function(item) {
-      if (item && typeof openInstall === 'function') {
-        closeHelperNow();
-        document.getElementById('get-backdrop').classList.add('open');
-        openInstall(item, null);
-        return;
-      }
-      window.open('/apps/armillary', '_blank', 'noopener');
-    };
-    var cached = findArm(cmdStockCache);
-    if (cached) { openDirect(cached); return; }
-    fetch('/grubbery/tiles/desks/stock')
-      .then(function(r) { return r && r.ok ? r.json() : []; })
-      .then(function(list) {
-        if (Array.isArray(list)) {
-          cmdStockCache = list;
-          cmdStockLoadedAt = Date.now();
-        }
-        openDirect(findArm(list));
-      })
-      .catch(function() { openDirect(null); });
-  }
-
   function newAskChat() {
     if (helperBusy) stopHelperStream();
     helperPendingQuery = '';
@@ -4599,6 +4618,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (!q) return;
     var ready = !!(helperStatus && helperStatus.ready);
     var needsTopup = helperNeedsTopup();
+    if (!ready && !needsTopup && !helperCanActivateFallback()) return;
     resetCmdSearch(false);
     if (ready) openHelper(q);
     else if (needsTopup) openHelperTopup(q);
@@ -4909,6 +4929,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
   function closeHelperNow(fromPopstate) {
     if (helperBusy) stopHelperStream();
+    helperPendingQuery = '';
     // Keep any active checkout poll or payment watch alive so leaving chat
     // while paying in another tab still opens checkout and updates balance.
     helperTopupOpen = false;
@@ -5418,21 +5439,22 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     wrap.dataset.noteId = String(item.id || '');
     wrap.dataset.kind = kind;
 
+    var directUrl = inboxUtil.safeNoteUrl ? inboxUtil.safeNoteUrl(item, kind) : (md.url && safeUrl(md.url) ? md.url : '');
     var targetUrl = inboxUtil.resolveTargetUrl
       ? inboxUtil.resolveTargetUrl(item, kind, appInfo)
-      : (inboxUtil.safeNoteUrl ? inboxUtil.safeNoteUrl(item, kind) : (md.url && safeUrl(md.url) ? md.url : ''));
+      : directUrl;
 
-    var openDashboardItem = function(e) {
+    var openDashboardTarget = function(url, e) {
       if (item.ask) {
         var askUrl = inboxUtil.safeNoteUrl ? inboxUtil.safeNoteUrl(item, 'permission') : (md.url && safeUrl(md.url) ? md.url : '');
         if (askUrl) location.href = askUrl;
         else openBell(e);
         return;
       }
-      if (targetUrl) {
+      if (url) {
         bellAck(item.id);
-        if (kind === 'permission') location.href = targetUrl;
-        else window.open(targetUrl, '_blank', 'noopener');
+        if (kind === 'permission') location.href = url;
+        else window.open(url, '_blank', 'noopener');
       } else {
         openBell(e);
       }
@@ -5441,7 +5463,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var main = document.createElement('button');
     main.type = 'button';
     main.className = 'bento-row inbox-row-main';
-    main.onclick = openDashboardItem;
+    main.onclick = function(e) { openDashboardTarget(directUrl, e); };
     main.appendChild(inboxUtil.createIconEl(document, appInfo, kind, typeof isLightColor === 'function' ? isLightColor : null));
 
     var rb = document.createElement('span');
@@ -5498,7 +5520,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         goBtn.innerHTML = INBOX_SVGS.goto;
         goBtn.onclick = function(e) {
           e.stopPropagation();
-          openDashboardItem(e);
+          openDashboardTarget(targetUrl, e);
         };
         acts.appendChild(goBtn);
       }
@@ -6238,6 +6260,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (!pinPickerOpen) return;
     var listEl = document.getElementById('pin-picker-list');
     if (!listEl) return;
+    var focusedTile = '';
+    var actEl = activeFocusEl();
+    if (actEl && actEl.dataset && actEl.dataset.pinTile && listEl.contains && listEl.contains(actEl)) {
+      focusedTile = actEl.dataset.pinTile;
+    }
     var q = String(pinPickerFilter || '').trim().toLowerCase();
     var visible = allTiles.filter(function(t) { return t && !t.hidden && t.name; });
     var pinnedSet = Object.create(null);
@@ -6296,7 +6323,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         btn.title = (pinned ? 'Unpin ' : 'Pin ') + (t.title || t.name);
 
         var ico = document.createElement('span');
-        ico.className = 'pin-picker-ico' + (isLightColor(t.color) ? ' light-bg' : '');
+        ico.className = 'pin-picker-ico' + (typeof isLightColor === 'function' && isLightColor(t.color) ? ' light-bg' : '');
         ico.style.backgroundColor = t.color || '#333';
         var init = document.createElement('span');
         init.className = 'pin-picker-init';
@@ -6341,6 +6368,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
     renderGroup('Apps', apps);
     renderGroup('Utilities', utils);
+    if (focusedTile) focusPinPickerItem(focusedTile);
   }
   function currentGridTiles() {
     return allTiles.filter(function(t) {
@@ -7438,6 +7466,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     tb.addEventListener('trinity-install', function(e) {
       e.preventDefault();
       openAdd('ships');
+    });
+    tb.addEventListener('trinity-panel-change', function(e) {
+      if (e && e.detail && e.detail.panel) closePinPicker(false);
     });
     tb.addEventListener('trinity-theme-change', function(e) {
       var t = e && e.detail && e.detail.theme;
@@ -9240,8 +9271,9 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         }
       } else if (e.key === 'Enter' && cmdQuery) {
         var canPrompt = (helperStatus && helperStatus.ready) || helperNeedsTopup();
-        var forceAsk = (e.shiftKey || e.metaKey || e.ctrlKey) || helperUtil.isExplicitQuestion(cmdQuery);
-        if (forceAsk && helperUtil.stripQuestionPrefix(cmdQuery)) {
+        var explicitQ = helperUtil.isExplicitQuestion(cmdQuery);
+        var forceAsk = (e.shiftKey || e.metaKey || e.ctrlKey) || explicitQ;
+        if (forceAsk && (canPrompt || (explicitQ && helperCanActivateFallback())) && helperUtil.stripQuestionPrefix(cmdQuery)) {
           e.preventDefault();
           askFromCmdBar();
           return;
