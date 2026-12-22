@@ -1324,6 +1324,16 @@
     width: 28px;
     padding: 0;
   }
+  @media (pointer: coarse) {
+    .inbox-act-icon,
+    .inbox-row-acts .inbox-act-read,
+    .inbox-row-acts .inbox-act-clear,
+    .inbox-row-acts .inbox-act-goto,
+    .inbox-act-close {
+      width: 34px;
+      height: 34px;
+    }
+  }
   .inbox-act:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 1px;

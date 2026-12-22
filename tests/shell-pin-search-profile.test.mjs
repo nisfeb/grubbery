@@ -527,6 +527,12 @@ test('Dedicated One-Click Pin Apps picker pins/unpins directly on click without 
   assert.equal(env.byId.get('pin-picker-count').textContent, '1 pinned');
   assert.equal(env.byId.get('pinned-actions').style.display, '', 'manage pins trigger visible when apps are pinned');
 
+  // Clicking #pinned-manage-btn while picker is open toggles it closed cleanly
+  vm.runInContext(`openPinPicker(document.getElementById('pinned-manage-btn'));`, env.sandbox);
+  assert.equal(env.byId.get('pin-picker-pop').classList.contains('open'), false, 'clicking manage trigger closes open picker');
+  vm.runInContext(`openPinPicker(document.getElementById('pinned-manage-btn'));`, env.sandbox);
+  assert.equal(env.byId.get('pin-picker-pop').classList.contains('open'), true);
+
   // Clicking Calendar again unpins it directly
   const calItemAfter = env.byId.get('pin-picker-list').querySelector('[data-pin-tile="calendar"]');
   assert.equal(calItemAfter.getAttribute('aria-checked'), 'true');
@@ -727,6 +733,26 @@ test('Home profile modal preserves adding custom fields, deletes existing custom
   assert.ok(form.querySelector('[data-del-key="github"]'), 'failed delete keeps custom field row');
   assert.equal(ghDel.disabled, false, 'failed delete re-enables delete button');
   assert.equal(nickInp.value, 'Alice Unsaved', 'failed delete preserves unsaved edits');
+
+  // Concurrent delete guard: while a delete is in flight, a second delete click is ignored
+  pokeOk = true;
+  let resolveSlowDelete;
+  const origFetch = env.sandbox.fetch;
+  env.sandbox.fetch = (url, init) => {
+    if (url.includes('/poke/apps/shell/contacts/main.sig') && init && init.method === 'POST') {
+      pokes.push(JSON.parse(init.body));
+      return new Promise((res) => { resolveSlowDelete = res; });
+    }
+    return origFetch(url, init);
+  };
+  const pokesBefore = pokes.length;
+  form.querySelector('[data-del-key="github"]').click();
+  form.querySelector('[data-del-key="tags"]').click();
+  assert.equal(pokes.length, pokesBefore + 1, 'second concurrent delete ignored while first is in flight');
+  resolveSlowDelete({ ok: true, status: 200, json: () => Promise.resolve({}) });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(form.querySelector('[data-del-key="github"]'), null);
+  assert.equal(form.querySelector('[data-del-key="tags"]').disabled, false);
 });
 
 test('Gevulot references remain completely unchanged across shell.hoon and helper-prompt.md', () => {

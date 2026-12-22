@@ -133,6 +133,15 @@ function fieldForm(form, obj, onSave, saveLabel, baseKeys, onDelete) {
   var keys = Object.keys(obj).filter(function(k) { return !isProtoKey(k); });
   var activeKeys = keys.slice();
   var inputsByKey = Object.create(null);
+  var formBusy = false;
+  var delButtons = [];
+  var saveBtn = null;
+
+  function setFormBusy(busy) {
+    formBusy = !!busy;
+    delButtons.forEach(function(b) { b.disabled = formBusy; });
+    if (saveBtn) saveBtn.disabled = formBusy;
+  }
 
   // a field that came in as a list goes back out as one; 'labels' is a
   // list even when it is empty and has no shape of its own yet
@@ -189,23 +198,29 @@ function fieldForm(form, obj, onSave, saveLabel, baseKeys, onDelete) {
     delBtn.title = 'Delete field';
     delBtn.setAttribute('aria-label', 'Delete ' + k);
     delBtn.textContent = '\u00d7';
+    delButtons.push(delBtn);
     delBtn.onclick = function() {
-      if (delBtn.disabled) return;
-      delBtn.disabled = true;
+      if (formBusy) return;
+      setFormBusy(true);
       // Delete only this field from the server-known object so unsaved edits
       // in other inputs and any new-field draft are never accidentally saved or lost.
       var nextObj = cloneSavedFields(serverObj, k);
       var finish = function(ok) {
         if (ok === false) {
-          delBtn.disabled = false;
+          setFormBusy(false);
           status('could not delete');
           return;
         }
         serverObj = nextObj;
         activeKeys = activeKeys.filter(function(ak) { return ak !== k; });
         delete inputsByKey[k];
+        var delIdx = delButtons.indexOf(delBtn);
+        if (delIdx >= 0) delButtons.splice(delIdx, 1);
         if (l.parentNode && l.parentNode.removeChild) l.parentNode.removeChild(l);
         if (row.parentNode && row.parentNode.removeChild) row.parentNode.removeChild(row);
+        setFormBusy(false);
+        var nextFocus = delButtons[delIdx] || delButtons[delIdx - 1] || (form.elements && form.elements['__k']);
+        if (nextFocus && typeof nextFocus.focus === 'function') nextFocus.focus();
         status('deleted');
       };
       var res = onDelete ? onDelete(nextObj) : onSave(nextObj);
@@ -220,12 +235,19 @@ function fieldForm(form, obj, onSave, saveLabel, baseKeys, onDelete) {
   nk.innerHTML = '<input placeholder="field" name="__k"><input placeholder="value" name="__v">';
   form.appendChild(nk);
   var act = document.createElement('div'); act.className = 'actions';
-  var save = document.createElement('button'); save.type = 'submit'; save.className = 'primary';
-  save.textContent = saveLabel; act.appendChild(save);
+  saveBtn = document.createElement('button'); saveBtn.type = 'submit'; saveBtn.className = 'primary';
+  saveBtn.textContent = saveLabel; act.appendChild(saveBtn);
   form.appendChild(act);
   form.onsubmit = function(e) {
     e.preventDefault();
-    onSave(collectOut(true));
+    if (formBusy) return;
+    setFormBusy(true);
+    var res = onSave(collectOut(true));
+    if (res && typeof res.then === 'function') {
+      res.then(function() { setFormBusy(false); }, function() { setFormBusy(false); });
+    } else {
+      setFormBusy(false);
+    }
   };
 }
 

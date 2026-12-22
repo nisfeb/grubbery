@@ -608,6 +608,22 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   // so it is the profile that wants to be one click from the launcher. The
   // narrower facets are a page's worth of work and live in contacts.
   var meFacetsCache = {};
+  var meBusy = false;
+  function setMeBusy(busy) {
+    meBusy = !!busy;
+    var form = document.getElementById('me-form');
+    if (form && form.querySelectorAll) {
+      Array.prototype.forEach.call(form.querySelectorAll('.me-field-del'), function(b) {
+        b.disabled = meBusy;
+      });
+    }
+    var panel = document.getElementById('me-panel');
+    if (panel && panel.querySelectorAll) {
+      Array.prototype.forEach.call(panel.querySelectorAll('.me-foot button'), function(b) {
+        b.disabled = meBusy;
+      });
+    }
+  }
   function isProtoKey(k) {
     return !k || k === '__proto__';
   }
@@ -683,9 +699,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       : '<div class="me-none">only /public so far — narrower facets are set up in contacts</div>';
   }
   function deleteMeField(key, labelEl, rowEl, delBtn) {
-    if (isProtoKey(key) || key === 'nickname') return;
-    if (delBtn && delBtn.disabled) return;
-    if (delBtn) delBtn.disabled = true;
+    if (meBusy || isProtoKey(key) || key === 'nickname') return;
+    setMeBusy(true);
     // Delete ONLY this field from the server-known /public profile so unsaved
     // edits in other inputs, list-typed fields, and the new-field draft stay intact.
     var payload = cloneCleanObject(meFacetsCache['/public'] || {});
@@ -698,21 +713,30 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       body: JSON.stringify({ action: 'facet', group: '/public', profile: payload })
     }).then(function(r) {
       if (!r || !r.ok) {
-        if (delBtn) delBtn.disabled = false;
+        setMeBusy(false);
         say('not saved' + (r && r.status ? (' (' + r.status + ')') : ''));
         return;
       }
       meFacetsCache = Object.assign({}, meFacetsCache, { '/public': payload });
+      var form = document.getElementById('me-form');
+      var delsBefore = form && form.querySelectorAll ? Array.prototype.slice.call(form.querySelectorAll('.me-field-del')) : [];
+      var delIdx = delsBefore.indexOf(delBtn);
       if (labelEl && labelEl.parentNode && labelEl.parentNode.removeChild) labelEl.parentNode.removeChild(labelEl);
       if (rowEl && rowEl.parentNode && rowEl.parentNode.removeChild) rowEl.parentNode.removeChild(rowEl);
+      setMeBusy(false);
+      var delsAfter = form && form.querySelectorAll ? Array.prototype.slice.call(form.querySelectorAll('.me-field-del')) : [];
+      var nextFocus = delsAfter[delIdx] || delsAfter[delIdx - 1] || document.getElementById('me-newk');
+      if (nextFocus && typeof nextFocus.focus === 'function') nextFocus.focus();
       say('deleted');
       loadShipAvatar();
     }).catch(function() {
-      if (delBtn) delBtn.disabled = false;
+      setMeBusy(false);
       say('not saved');
     });
   }
   function saveMe() {
+    if (meBusy) return;
+    setMeBusy(true);
     var prevPub = (meFacetsCache && meFacetsCache['/public']) || {};
     var payload = {};
     var assignKey = function(key, val) {
@@ -748,11 +772,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       body: JSON.stringify({ action: 'facet', group: '/public', profile: payload })
     }).then(function(r) {
       if (!r || !r.ok) {
+        setMeBusy(false);
         say('not saved' + (r && r.status ? (' (' + r.status + ')') : ''));
         return;
       }
       var nextFacets = Object.assign({}, meFacetsCache, { '/public': payload });
       meFacetsCache = nextFacets;
+      setMeBusy(false);
       say('saved');
       setTimeout(function() {
         fetch('/grubbery/contacts/api/facets')
@@ -761,6 +787,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           .then(function(f) { meRender(f || nextFacets); say('saved'); loadShipAvatar(); });
       }, 400);
     }).catch(function() {
+      setMeBusy(false);
       say('not saved');
     });
   }
@@ -4459,12 +4486,18 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
               '<a class="hdr-btn primary" href="/apps/grubbery/permits" target="_blank" rel="noopener">Review Armillary permissions</a>' +
               '<button type="button" class="hdr-btn" onclick="loadHelperStatus()">Refresh status</button>' +
             '</div>';
-        } else {
+        } else if (armInfo.installed) {
           uncfg.innerHTML = pendingHtml +
             '<div>Purchase prepaid Armillary AI credits or connect your own model provider to unlock AI search and chat.</div>' +
             '<div class="helper-error-actions">' +
               '<a class="hdr-btn primary" href="/apps/armillary" target="_blank" rel="noopener">Purchase or activate Armillary</a>' +
               '<button type="button" class="hdr-btn" onclick="loadHelperStatus()">Refresh status</button>' +
+            '</div>';
+        } else {
+          uncfg.innerHTML = pendingHtml +
+            '<div>Armillary is not installed on this ship yet. Install Armillary from your ship apps to purchase prepaid AI credits or connect your own model provider.</div>' +
+            '<div class="helper-error-actions">' +
+              '<button type="button" class="hdr-btn primary" onclick="loadHelperStatus()">Refresh status</button>' +
             '</div>';
         }
         wel.appendChild(uncfg);
@@ -5453,8 +5486,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
       if (url) {
         bellAck(item.id);
-        if (kind === 'permission') location.href = url;
-        else window.open(url, '_blank', 'noopener');
+        window.open(url, '_blank', 'noopener');
       } else {
         openBell(e);
       }
@@ -6199,7 +6231,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function openPinPicker(triggerEl) {
     var pop = document.getElementById('pin-picker-pop');
     if (!pop) return;
-    if (pinPickerOpen && (!triggerEl || triggerEl === pinPickerTrigger)) {
+    if (pinPickerOpen) {
       closePinPicker(true);
       return;
     }
