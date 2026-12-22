@@ -579,6 +579,17 @@
     background: var(--surface-hover);
     border-color: var(--border-strong);
   }
+  .call-icon-btn.is-in-call {
+    background: var(--green-soft);
+    border-color: var(--green);
+    color: var(--green);
+  }
+  .call-icon-btn.is-in-call.is-ringing {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+    animation: call-btn-pulse 1.8s ease-in-out infinite;
+  }
   @media (pointer: coarse) {
     .call-icon-btn { width: 42px; height: 42px; }
   }
@@ -1530,6 +1541,35 @@
     border-bottom: 1px solid var(--border);
   }
   #dialer-head > span { font-size: 15px; font-weight: 700; color: var(--text); }
+  .dialer-head-acts { display: inline-flex; align-items: center; gap: 6px; }
+  .dialer-mic-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+  }
+  .dialer-mic-label {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+  .dialer-mic-label select {
+    width: 100%;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text);
+    background: var(--surface-hover);
+    border: 1px solid var(--border-strong);
+    border-radius: 9px;
+    padding: 6px 9px;
+    outline: none;
+  }
+  .dialer-mic-label select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
   #dialer-body { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
   #dialer-form { display: flex; gap: 8px; }
   #dialer-input {
@@ -1660,7 +1700,46 @@
     background: var(--surface-hover);
     border: 1px solid var(--border);
   }
+  .call-peer-av-wrap {
+    position: relative;
+    width: 44px;
+    height: 44px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .call-ring-wave {
+    display: none;
+    position: absolute;
+    inset: -2px;
+    border-radius: 50%;
+    border: 2px solid var(--accent);
+    opacity: 0;
+    pointer-events: none;
+  }
+  .call-peer-av-wrap.is-ringing .call-ring-wave,
+  .call-peer-av-wrap.is-connecting .call-ring-wave {
+    display: block;
+    animation: call-ring-pulse 2s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
+  }
+  .call-peer-av-wrap.is-connecting .call-ring-wave {
+    animation-duration: 1.25s;
+  }
+  .call-peer-av-wrap.is-ringing .call-ring-wave.delay,
+  .call-peer-av-wrap.is-connecting .call-ring-wave.delay {
+    animation-delay: 0.9s;
+  }
+  .call-peer-av-wrap.is-connecting .call-ring-wave.delay {
+    animation-delay: 0.55s;
+  }
+  .call-peer-av-wrap.is-live .call-peer-av {
+    border-color: var(--green);
+    box-shadow: 0 0 0 3px var(--green-soft);
+  }
   .call-peer-av {
+    position: relative;
+    z-index: 1;
     width: 44px;
     height: 44px;
     border-radius: 50%;
@@ -1681,6 +1760,23 @@
   .call-peer-name { font-size: 14.5px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .call-peer-ship { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .call-status-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex-shrink: 0; }
+  .call-state-row { display: inline-flex; align-items: center; gap: 6px; }
+  .call-feedback-bars {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 12px;
+  }
+  .call-feedback-bars i {
+    display: block;
+    width: 2.5px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--accent);
+    animation: call-bar-wave 1.1s ease-in-out infinite;
+  }
+  .call-feedback-bars i:nth-child(2) { animation-delay: 0.18s; }
+  .call-feedback-bars i:nth-child(3) { animation-delay: 0.36s; }
   .call-state {
     font-size: 11px;
     font-weight: 650;
@@ -1691,10 +1787,166 @@
     border: 1px solid var(--accent-border);
     white-space: nowrap;
   }
+  .call-state.ringing { animation: call-state-glow 2s ease-in-out infinite; }
+  .call-state.connecting { animation: call-state-glow 1.2s ease-in-out infinite; }
   .call-state.live { background: var(--green-soft); color: var(--green); border-color: transparent; }
   .call-state.ended { background: var(--surface-muted); color: var(--text-muted); border-color: var(--border); }
   .call-state.bad { background: var(--red-soft); color: var(--red); border-color: var(--red-border); }
   .call-timer { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-secondary); }
+  @keyframes call-ring-pulse {
+    0% { transform: scale(1); opacity: 0.65; }
+    100% { transform: scale(1.48); opacity: 0; }
+  }
+  @keyframes call-bar-wave {
+    0%, 100% { height: 4px; opacity: 0.45; }
+    50% { height: 12px; opacity: 1; }
+  }
+  @keyframes call-state-glow {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.65; }
+  }
+  @keyframes call-btn-pulse {
+    0%, 100% { box-shadow: 0 0 0 0 var(--accent-soft); }
+    50% { box-shadow: 0 0 0 6px var(--accent-soft); }
+  }
+  .call-pill {
+    position: fixed;
+    right: 18px;
+    bottom: 18px;
+    z-index: 110;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: min(340px, calc(100vw - 24px));
+    padding: 7px 9px 7px 8px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  }
+  .call-pill.is-live { border-color: var(--green); }
+  .call-pill.is-ringing,
+  .call-pill.is-connecting { border-color: var(--accent); }
+  .call-pill-main {
+    appearance: none;
+    border: none;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    padding: 2px 4px 2px 2px;
+    border-radius: 999px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .call-pill-main:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .call-pill-av {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    overflow: hidden;
+    background: var(--surface-muted);
+    border: 1.5px solid var(--border-strong);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .call-pill.is-live .call-pill-av { border-color: var(--green); }
+  .call-pill.is-ringing .call-pill-av,
+  .call-pill.is-connecting .call-pill-av {
+    border-color: var(--accent);
+    animation: call-btn-pulse 1.8s ease-in-out infinite;
+  }
+  .call-pill-av img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .call-pill-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 1px;
+  }
+  .call-pill-name {
+    font-size: 12.5px;
+    font-weight: 650;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .call-pill-status {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .call-pill.is-live .call-pill-status { color: var(--green); font-weight: 600; }
+  .call-pill.is-ringing .call-pill-status,
+  .call-pill.is-connecting .call-pill-status { color: var(--accent); font-weight: 600; }
+  .call-pill-acts { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+  .call-pill-btn {
+    appearance: none;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-hover);
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+  .call-pill-btn:hover { background: var(--surface-muted); }
+  .call-pill-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .call-pill-btn.is-muted {
+    background: var(--amber-soft);
+    border-color: var(--amber-border);
+    color: var(--amber);
+  }
+  .call-pill-btn.danger {
+    background: var(--red);
+    border-color: var(--red);
+    color: var(--on-danger);
+  }
+  .call-pill-btn.danger:hover { opacity: 0.92; background: var(--red); }
+  @media (max-width: 640px) {
+    .call-pill {
+      right: 12px;
+      left: 12px;
+      bottom: 12px;
+      max-width: none;
+      justify-content: space-between;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .call-ring-wave,
+    .call-feedback-bars i,
+    .call-state.ringing,
+    .call-state.connecting,
+    .call-icon-btn.is-in-call.is-ringing,
+    .call-pill.is-ringing .call-pill-av,
+    .call-pill.is-connecting .call-pill-av {
+      animation: none !important;
+    }
+    .call-peer-av-wrap.is-ringing .call-ring-wave,
+    .call-peer-av-wrap.is-connecting .call-ring-wave {
+      display: none;
+    }
+    .call-peer-av-wrap.is-ringing .call-peer-av,
+    .call-peer-av-wrap.is-connecting .call-peer-av {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+  }
   .call-io { display: flex; flex-direction: column; gap: 8px; }
   .call-io-row {
     display: flex;

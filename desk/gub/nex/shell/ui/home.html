@@ -213,7 +213,10 @@
       <div id="dialer-panel" role="dialog" aria-modal="true" aria-labelledby="dialer-title" tabindex="-1">
         <div id="dialer-head">
           <span id="dialer-title">Call</span>
-          <button id="dialer-close-btn" class="hdr-btn" type="button" onclick="closeDialerNow(true)">close</button>
+          <div class="dialer-head-acts">
+            <button id="dialer-min-btn" class="hdr-btn" type="button" onclick="minimizeVoiceCall()" style="display:none" aria-label="Minimize call">minimize</button>
+            <button id="dialer-close-btn" class="hdr-btn" type="button" onclick="closeDialerNow(true)">close</button>
+          </div>
         </div>
         <div id="dialer-body">
           <div id="dialer-picker">
@@ -222,18 +225,32 @@
               <button class="hdr-btn primary" type="submit">Call</button>
             </form>
             <div id="dialer-status" class="dialer-status" role="status" aria-live="polite" style="display:none"></div>
+            <div id="dialer-mic-row" class="dialer-mic-row" style="display:none">
+              <label class="dialer-mic-label" for="dialer-mic-select">
+                <span>Microphone</span>
+                <select id="dialer-mic-select" aria-label="Microphone"></select>
+              </label>
+              <button id="dialer-mic-allow" class="hdr-btn" type="button" onclick="requestDialerMicPermission()" style="display:none">Allow mic</button>
+            </div>
             <div id="dialer-recents" class="dialer-recents" role="group" aria-label="Recent calls"></div>
             <div id="dialer-contacts" class="dialer-contacts" aria-live="polite"></div>
           </div>
           <div id="call-stage" class="call-stage" style="display:none">
             <div class="call-peer">
-              <div id="call-peer-av" class="call-peer-av">~</div>
+              <div id="call-peer-av-wrap" class="call-peer-av-wrap">
+                <span class="call-ring-wave" aria-hidden="true"></span>
+                <span class="call-ring-wave delay" aria-hidden="true"></span>
+                <div id="call-peer-av" class="call-peer-av">~</div>
+              </div>
               <div class="call-peer-meta">
                 <div id="call-peer-name" class="call-peer-name"></div>
                 <div id="call-peer-ship" class="call-peer-ship"></div>
               </div>
               <div class="call-status-wrap">
-                <span id="call-state" class="call-state">Calling…</span>
+                <div class="call-state-row">
+                  <span id="call-feedback-bars" class="call-feedback-bars" aria-hidden="true" style="display:none"><i></i><i></i><i></i></span>
+                  <span id="call-state" class="call-state">Calling…</span>
+                </div>
                 <span id="call-timer" class="call-timer" style="display:none">00:00</span>
               </div>
             </div>
@@ -257,11 +274,31 @@
               <button id="call-retry-btn" class="call-ctrl-btn primary" type="button" onclick="retryVoiceCall()" style="display:none">Call again</button>
               <button id="call-back-btn" class="call-ctrl-btn" type="button" onclick="returnToDialerPicker()" style="display:none">Contacts</button>
             </div>
-            <audio id="call-remote-audio" autoplay playsinline></audio>
           </div>
         </div>
       </div>
     </div>
+    <div id="call-pill" class="call-pill" role="region" aria-label="Active voice call" style="display:none">
+      <button id="call-pill-main" class="call-pill-main" type="button" onclick="restoreVoiceCall()" title="Expand call">
+        <span id="call-pill-av" class="call-pill-av">~</span>
+        <span class="call-pill-info">
+          <span id="call-pill-name" class="call-pill-name"></span>
+          <span id="call-pill-status" class="call-pill-status"></span>
+        </span>
+      </button>
+      <div class="call-pill-acts">
+        <button id="call-pill-mute" class="call-pill-btn" type="button" onclick="toggleCallMute()" aria-pressed="false" aria-label="Mute microphone" title="Mute">
+          <span id="call-pill-mute-ico" aria-hidden="true"></span>
+        </button>
+        <button id="call-pill-expand" class="call-pill-btn" type="button" onclick="restoreVoiceCall()" aria-label="Expand call" title="Expand">
+          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+        </button>
+        <button id="call-pill-hangup" class="call-pill-btn danger" type="button" onclick="hangupVoiceCall()" aria-label="Hang up" title="Hang up">
+          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/><line x1="23" y1="1" x2="1" y2="23"/></svg>
+        </button>
+      </div>
+    </div>
+    <audio id="call-remote-audio" autoplay playsinline></audio>
     <main id="home-main">
       <section id="home-hero" class="home-hero" aria-label="Search and AI">
         <div id="home-greeting" class="home-greeting">
