@@ -76,7 +76,7 @@
         ['channel_count' (numb:enjs:format (lent chan-json))]
     ==
   =?  fields  want-msgs
-    (weld fields ~[['messages' a+msgs.msg-res] ['message_count' (numb:enjs:format (lent msgs.msg-res))] ['hours' (numb:enjs:format hrs)]])
+    (weld fields `(list [@t json])`~[['messages' a+msgs.msg-res] ['message_count' (numb:enjs:format (lent msgs.msg-res))] ['hours' (numb:enjs:format hrs)]])
   =?  fields  !=('' warn.msg-res)
     (snoc fields ['messages_warning' s+warn.msg-res])
   (pure:m [%text (en:json:html (pairs:enjs:format fields))])
