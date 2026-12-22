@@ -272,6 +272,7 @@
       'var c;while((c=_gFirst(this))!=null)_rmChild(this,c);' +
       '_rawAppend(this,frag);' +
       '},configurable:false});}' +
+      'var _adjCtx=function(el){if(!el)return null;return(_gLocal&&_gLocal(el)==="html"&&_gNs&&_gNs(el)==="http://www.w3.org/1999/xhtml")?null:el;};' +
       'var _iah=typeof Element.prototype.insertAdjacentHTML==="function"?_U(Element.prototype.insertAdjacentHTML):null;' +
       'if(_iah){_def(Element.prototype,"insertAdjacentHTML",{value:function(pos,h){' +
       'var s=_Str(h);if(!_mayHaveFrame(s))return _iah(this,pos,s);' +
@@ -279,11 +280,11 @@
       'if(p==="beforebegin"||p==="afterend"){' +
       'var par=_gParent(this);if(!par)return _iah(this,pos,"");' +
       'var pt=_gType(par);if(pt===9)return _iah(this,pos,"");' +
-      'var ctx=pt===1?par:null;' +
+      'var ctx=_adjCtx(pt===1?par:null);' +
       '_rawInsertBefore(par,_parseIntoFrag(ctx,s),p==="beforebegin"?this:_gNext(this));return;' +
       '}' +
-      'if(p==="afterbegin"){_rawInsertBefore(this,_parseIntoFrag(this,s),_gFirst(this));return;}' +
-      'if(p==="beforeend"){_rawAppend(this,_parseIntoFrag(this,s));return;}' +
+      'if(p==="afterbegin"){_rawInsertBefore(this,_parseIntoFrag(_adjCtx(this),s),_gFirst(this));return;}' +
+      'if(p==="beforeend"){_rawAppend(this,_parseIntoFrag(_adjCtx(this),s));return;}' +
       'return _iah(this,pos,"");' +
       '},writable:false,configurable:false});}' +
       'var _wrapSetter=function(proto,name){var g=_g(proto,name);var s=_s(proto,name);if(!g||!s)return;_def(proto,name,{get:function(){return g(this);},set:function(v){if(v)_guardNode(v);s(this,v);},configurable:false});};' +
@@ -327,7 +328,14 @@
       '_scrub(sr);return sr;' +
       '},writable:false,configurable:false});' +
       '}' +
+      'if(typeof HTMLSelectElement!=="undefined")_wrap1(HTMLSelectElement.prototype,"add");' +
+      'if(typeof HTMLOptionsCollection!=="undefined")_wrap1(HTMLOptionsCollection.prototype,"add");' +
       'var _noUnsafe=function(){throw new Error("Unsafe HTML parsing disabled in sandbox");};' +
+      'if(typeof XSLTProcessor!=="undefined"){' +
+      'if("transformToFragment" in XSLTProcessor.prototype)_def(XSLTProcessor.prototype,"transformToFragment",{value:_noUnsafe,writable:false,configurable:false});' +
+      'if("transformToDocument" in XSLTProcessor.prototype)_def(XSLTProcessor.prototype,"transformToDocument",{value:_noUnsafe,writable:false,configurable:false});' +
+      '_def(window,"XSLTProcessor",{value:_noUnsafe,writable:false,configurable:false});' +
+      '}' +
       'if("setHTMLUnsafe" in Element.prototype)_def(Element.prototype,"setHTMLUnsafe",{value:_noUnsafe,writable:false,configurable:false});' +
       'if(typeof ShadowRoot!=="undefined"&&"setHTMLUnsafe" in ShadowRoot.prototype)_def(ShadowRoot.prototype,"setHTMLUnsafe",{value:_noUnsafe,writable:false,configurable:false});' +
       'if("parseHTMLUnsafe" in Document)_def(Document,"parseHTMLUnsafe",{value:_noUnsafe,writable:false,configurable:false});' +
