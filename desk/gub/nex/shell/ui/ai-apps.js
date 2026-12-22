@@ -164,7 +164,52 @@
       'var F=Object.freeze(D.files||{});' +
       'function post(kind,payload){try{if(window.parent&&window.parent!==window){window.parent.postMessage({grubberyAiApp:true,nonce:D.nonce,slug:D.slug,kind:kind,payload:payload},"*");}}catch(e){}}' +
       'try{var _noRtc=function(){throw new Error("WebRTC disabled in sandbox");};Object.defineProperty(window,"RTCPeerConnection",{value:_noRtc,writable:false,configurable:false});if("webkitRTCPeerConnection" in window)Object.defineProperty(window,"webkitRTCPeerConnection",{value:_noRtc,writable:false,configurable:false});}catch(e){}' +
-      'try{var _badTag=function(t){var n=String(t||"").toLowerCase().replace(/^.*:/,"");return n==="iframe"||n==="frame"||n==="object"||n==="embed";};var _ce=Document.prototype.createElement;Document.prototype.createElement=function(t,o){if(_badTag(t))throw new Error("Nested frames disabled in sandbox");return _ce.call(this,t,o);};var _cens=Document.prototype.createElementNS;Document.prototype.createElementNS=function(ns,t,o){if(_badTag(t))throw new Error("Nested frames disabled in sandbox");return _cens.call(this,ns,t,o);};var _killEl=function(el){try{if(el.contentWindow){el.contentWindow.RTCPeerConnection=function(){throw new Error("WebRTC disabled in sandbox");};}}catch(e){}try{if(el.parentNode)el.parentNode.removeChild(el);}catch(e){}};var _scrub=function(node){if(!node||node.nodeType!==1)return;if(_badTag(node.localName||node.tagName)){_killEl(node);return;}if(node.querySelectorAll){var list=node.querySelectorAll("iframe,frame,object,embed");for(var i=0;i<list.length;i++)_killEl(list[i]);}};if(typeof MutationObserver==="function"){new MutationObserver(function(muts){for(var i=0;i<muts.length;i++){var a=muts[i].addedNodes;for(var j=0;j<a.length;j++)_scrub(a[j]);}}).observe(document,{childList:true,subtree:true});}}catch(e){}' +
+      'try{' +
+      'var _call=Function.prototype.call;' +
+      'var _badTag=function(t){var n=String(t||"").toLowerCase().replace(/^.*:/,"");return n==="iframe"||n==="frame"||n==="object"||n==="embed";};' +
+      'var _ce=Document.prototype.createElement;' +
+      'Document.prototype.createElement=function(t,o){if(_badTag(t))throw new Error("Nested frames disabled in sandbox");return _call.call(_ce,this,t,o);};' +
+      'var _cens=Document.prototype.createElementNS;' +
+      'Document.prototype.createElementNS=function(ns,t,o){if(_badTag(t))throw new Error("Nested frames disabled in sandbox");return _call.call(_cens,this,ns,t,o);};' +
+      'var _rmChild=Node.prototype.removeChild;' +
+      'var _elQsa=Element.prototype.querySelectorAll;' +
+      'var _dfQsa=typeof DocumentFragment!=="undefined"?DocumentFragment.prototype.querySelectorAll:null;' +
+      'var _gParent=(Object.getOwnPropertyDescriptor(Node.prototype,"parentNode")||{}).get;' +
+      'var _gType=(Object.getOwnPropertyDescriptor(Node.prototype,"nodeType")||{}).get;' +
+      'var _gLocal=(Object.getOwnPropertyDescriptor(Element.prototype,"localName")||{}).get;' +
+      'var _gTag=(Object.getOwnPropertyDescriptor(Element.prototype,"tagName")||{}).get;' +
+      'var _gIcw=typeof HTMLIFrameElement!=="undefined"?(Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype,"contentWindow")||{}).get:null;' +
+      'var _gFcw=typeof HTMLFrameElement!=="undefined"?(Object.getOwnPropertyDescriptor(HTMLFrameElement.prototype,"contentWindow")||{}).get:null;' +
+      'var _killEl=function(el){' +
+      'try{var cw=_gIcw?_call.call(_gIcw,el):null;if(cw)cw.RTCPeerConnection=_noRtc;}catch(e){}' +
+      'try{var fcw=_gFcw?_call.call(_gFcw,el):null;if(fcw)fcw.RTCPeerConnection=_noRtc;}catch(e){}' +
+      'try{var p=_gParent?_call.call(_gParent,el):null;if(p)_call.call(_rmChild,p,el);}catch(e){}' +
+      '};' +
+      'var _scrub=function(node){' +
+      'if(!node)return;' +
+      'var nt=0;try{nt=_gType?_call.call(_gType,node):0;}catch(e){return;}' +
+      'if(nt===1){' +
+      'var nm="";try{nm=_gLocal?_call.call(_gLocal,node):(_gTag?_call.call(_gTag,node):"");}catch(e){}' +
+      'if(_badTag(nm)){_killEl(node);return;}' +
+      'try{var list=_call.call(_elQsa,node,"iframe,frame,object,embed");for(var i=0;i<list.length;i++)_killEl(list[i]);}catch(e){}' +
+      '}else if(nt===11&&_dfQsa){' +
+      'try{var fl=_call.call(_dfQsa,node,"iframe,frame,object,embed");for(var j=0;j<fl.length;j++)_killEl(fl[j]);}catch(e){}' +
+      '}' +
+      '};' +
+      'var _obs=null;var _obsObserve=typeof MutationObserver==="function"?MutationObserver.prototype.observe:null;' +
+      'if(typeof MutationObserver==="function"&&_obsObserve){' +
+      '_obs=new MutationObserver(function(muts){for(var i=0;i<muts.length;i++){var a=muts[i].addedNodes;for(var j=0;j<a.length;j++)_scrub(a[j]);}});' +
+      '_call.call(_obsObserve,_obs,document,{childList:true,subtree:true});' +
+      '}' +
+      'var _as=Element.prototype.attachShadow;' +
+      'if(typeof _as==="function"){' +
+      'Object.defineProperty(Element.prototype,"attachShadow",{value:function(init){var sr=_call.call(_as,this,init);if(_obs&&_obsObserve){try{_call.call(_obsObserve,_obs,sr,{childList:true,subtree:true});}catch(e){}}_scrub(sr);return sr;},writable:false,configurable:false});' +
+      '}' +
+      'var _noUnsafe=function(){throw new Error("Unsafe HTML parsing disabled in sandbox");};' +
+      'if("setHTMLUnsafe" in Element.prototype)Object.defineProperty(Element.prototype,"setHTMLUnsafe",{value:_noUnsafe,writable:false,configurable:false});' +
+      'if(typeof ShadowRoot!=="undefined"&&"setHTMLUnsafe" in ShadowRoot.prototype)Object.defineProperty(ShadowRoot.prototype,"setHTMLUnsafe",{value:_noUnsafe,writable:false,configurable:false});' +
+      'if("parseHTMLUnsafe" in Document)Object.defineProperty(Document,"parseHTMLUnsafe",{value:_noUnsafe,writable:false,configurable:false});' +
+      '}catch(e){}' +
       'try{Object.defineProperty(window,"grubberyApp",{value:Object.freeze({' +
       'slug:D.slug,' +
       'listFiles:function(){return Object.keys(F);},' +
@@ -297,11 +342,11 @@
       return tag;
     });
 
-    // Strip nested frame/plugin markup (<iframe, <frame, <object, <embed)
-    // including quoted attributes containing '>' (e.g. srcdoc="..."), so app
-    // HTML cannot spawn fresh child windows with unpatched globals.
-    html = html.replace(/<\s*(?:[a-z0-9_-]+:)?(iframe|frame|object|embed)\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\s*\/\s*(?:[a-z0-9_-]+:)?\1\s*>/gi, '<!-- blocked embedded frame -->');
-    html = html.replace(/<\s*\/?\s*(?:[a-z0-9_-]+:)?(?:iframe|frame|object|embed)\b(?:[^>"']|"[^"]*"|'[^']*')*\/?>/gi, '<!-- blocked embedded frame -->');
+    // Escape nested frame/plugin opening tags (<iframe, <frame, <object, <embed)
+    // and neutralize declarative shadowrootmode attributes regardless of quotes
+    // or XML prefixes, so app HTML cannot spawn unpatched child windows or shadow DOMs.
+    html = html.replace(/<(\s*\/?\s*(?:[a-z0-9_-]+:)?(?:iframe|frame|object|embed)\b)/gi, '&lt;$1');
+    html = html.replace(/\bshadowrootmode\s*=/gi, 'data-blocked-shadowrootmode=');
 
     if (/<html\b/i.test(html)) {
       return prologue + html;

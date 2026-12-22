@@ -4977,6 +4977,26 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
                 }
                 if (localActive && localActive.private_read) activeRemote.private_read = true;
                 helperTurns = activeRemote.turns;
+                askDraftFolderId = activeRemote.folder_id || '';
+                askSelectedModel = activeRemote.model || '';
+                askSelectedEffort = activeRemote.reasoning_effort || '';
+                helperLastModel = '';
+                for (var li = activeRemote.turns.length - 1; li >= 0; li--) {
+                  if (activeRemote.turns[li] && activeRemote.turns[li].role === 'assistant' && activeRemote.turns[li].model) {
+                    helperLastModel = activeRemote.turns[li].model;
+                    break;
+                  }
+                }
+                var ru = activeRemote.usage || {};
+                helperSessionUsage = {
+                  prompt: Number(ru.prompt) || 0,
+                  completion: Number(ru.completion) || 0,
+                  total: Number(ru.total) || 0,
+                  estimated: !!ru.estimated,
+                  turns: Number(ru.turns) || 0
+                };
+                updateHelperBalanceUI();
+                if (helperModalOpen()) renderHelperBody(false);
               }
             }
           }

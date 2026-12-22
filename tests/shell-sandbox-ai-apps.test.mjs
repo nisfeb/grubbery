@@ -616,17 +616,21 @@ test('Backend MCP tools, sandbox endpoint, shell routes, and prompt contracts ar
   assert.match(shellHoon, /is-private-read-tool:helper/);
   const srcdocSample = aiApps.buildSandboxedSrcdoc({
     slug: 'csp-check',
-    files: [{ path: 'index.html', content: '<h1>hi</h1><iframe srcdoc="<script>new RTCPeerConnection()</script>"></iframe><x:iframe src="about:blank"></x:iframe>' }],
+    files: [{ path: 'index.html', content: '<h1>hi</h1><iframe x\' srcdoc="<script>new RTCPeerConnection()</script>"></iframe><x:iframe src="about:blank"></x:iframe><template shadowrootmode="open"></template>' }],
   });
   assert.match(srcdocSample, /RTCPeerConnection/);
   assert.match(srcdocSample, /Nested frames disabled in sandbox/);
   assert.match(srcdocSample, /MutationObserver/);
+  assert.match(srcdocSample, /attachShadow/);
+  assert.match(srcdocSample, /setHTMLUnsafe/);
+  assert.match(srcdocSample, /parseHTMLUnsafe/);
   assert.match(srcdocSample, /worker-src blob: data:/);
   assert.doesNotMatch(srcdocSample, /child-src/);
   const bodyPart = srcdocSample.slice(srcdocSample.indexOf('<body>'));
   assert.doesNotMatch(bodyPart, /<iframe\b/i);
   assert.doesNotMatch(bodyPart, /<x:iframe\b/i);
-  assert.match(bodyPart, /blocked embedded frame/);
+  assert.match(bodyPart, /&lt;iframe\b/i);
+  assert.match(bodyPart, /data-blocked-shadowrootmode=/i);
 
   // Syntax check ai-apps.js
   new Function(fs.readFileSync(aiAppsJsPath, 'utf8'));
