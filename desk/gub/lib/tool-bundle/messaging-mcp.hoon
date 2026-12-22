@@ -60,7 +60,7 @@
   (crip ['~' t])
 ::
 ++  split-char
-  |=  [sep=@tD src=tape]
+  |=  [sep=@ src=tape]
   ^-  (list tape)
   =|  cur=tape
   =|  acc=(list tape)
@@ -175,29 +175,31 @@
   =/  sorted=(list [sent=@ud row=json])
     (sort rows |=([a=[sent=@ud *] b=[sent=@ud *]] (gth sent.a sent.b)))
   (turn (scag limit sorted) |=([* r=json] r))
-::  +scry-soft: soft /sys/scry call; returns ~ on veto, nack, or 15s timeout.
+::  +scry-soft: soft /sys/scry call; distinguishes refusal vs 15s timeout so
+::  callers never follow a timed-out scry with another same-mark scry that
+::  could consume the stale late reply.
 ::
 ++  scry-soft
   |=  [mark=@tas pax=path]
-  =/  m  (fiber:fiber:nexus ,(unit vase))
+  =/  m  (fiber:fiber:nexus ,(each vase ?(%refused %timeout)))
   ^-  form:m
   ;<  err=(unit tang)  bind:m
     (poke-soft:io [%& %& /sys/scry %'main.sig'] [[/ %scry-request] [mark pax]])
-  ?^  err  (pure:m ~)
+  ?^  err  (pure:m [%| %refused])
   ;<  now=@da  bind:m  get-time:io
   ;<  tw=wire  bind:m  (nonce:io /msg-scry)
   ;<  ~  bind:m  (set-timer:io tw (add now ~s15))
-  ;<  res=(unit vase)  bind:m
+  ;<  res=(each vase ?(%refused %timeout))  bind:m
     |=  input:fiber:nexus
     :+  ~  q.state
     ?+  in  [%skip ~]
         ~  [%wait ~]
         [~ %poke * *]
       ?:  &(=([/ mark] p.sage.u.in) =(/sys/scry path.q.from.u.in))
-        [%done `q.sage.u.in]
+        [%done [%& q.sage.u.in]]
       ?.  =([/ %timer-wake] p.sage.u.in)  [%skip ~]
       ?.  =(tw (fall (mole |.(!<(path q.sage.u.in))) /))  [%skip ~]
-      [%done ~]
+      [%done [%| %timeout]]
     ==
   ;<  ~  bind:m  (cancel-timer:io tw)
   (pure:m res)
@@ -206,17 +208,20 @@
   |=  pax=path
   =/  m  (fiber:fiber:nexus ,(unit ?))
   ^-  form:m
-  ;<  v=(unit vase)  bind:m  (scry-soft %loob pax)
-  ?~  v  (pure:m ~)
-  (pure:m (mole |.(!<(?(%.y %.n) u.v))))
+  ;<  v=(each vase ?(%refused %timeout))  bind:m  (scry-soft %loob pax)
+  ?:  ?=(%| -.v)  (pure:m ~)
+  (pure:m (mole |.(!<(?(%.y %.n) p.v))))
 ::
 ++  scry-json
   |=  pax=path
   =/  m  (fiber:fiber:nexus ,(each json @t))
   ^-  form:m
-  ;<  v=(unit vase)  bind:m  (scry-soft %json pax)
-  ?~  v  (pure:m [%| 'scry unavailable or refused by permissions'])
-  =/  j=(unit json)  (mole |.(!<(json u.v)))
+  ;<  v=(each vase ?(%refused %timeout))  bind:m  (scry-soft %json pax)
+  ?:  ?=(%| -.v)
+    ?:  =(%timeout p.v)
+      (pure:m [%| 'scry timed out after 15 seconds'])
+    (pure:m [%| 'scry unavailable or refused by permissions'])
+  =/  j=(unit json)  (mole |.(!<(json p.v)))
   ?~  j  (pure:m [%| 'scry returned non-JSON data'])
   ?~  u.j  (pure:m [%| 'agent returned empty result for this scry'])
   (pure:m [%& u.j])
@@ -249,7 +254,7 @@
         [~ %poke * *]
       ?.  =([/ %timer-wake] p.sage.u.in)  [%skip ~]
       ?.  =(tw (fall (mole |.(!<(path q.sage.u.in))) /))  [%skip ~]
-      [%done `'gall agent did not acknowledge within 20 seconds']
+      [%done `'Timed out waiting 20s for gall agent acknowledgement; delivery status is unknown (check messages before retrying)']
     ==
   ;<  ~  bind:m  (cancel-timer:io tw)
   (pure:m err)

@@ -471,6 +471,9 @@
             %+  send-dart:io  %node
             [/confirm-reply (from-road:fiber:nexus from) %poke [[/ %json] resp]]
           $
+        ;<  ~  bind:m
+          %+  send-dart:io  %node
+          [/confirm-reply (from-road:fiber:nexus from) %poke [[/ %json] (pairs:enjs:format ~[['error' s+'unknown command']])]]
         $
           ::  sweep.sig: on any poke, spawn followers for apps that lack
           ::  them and refresh the caches if anything new appeared.
@@ -5949,17 +5952,53 @@
     (gth (fall (parse-ud:helper (gj:helper a 'created_ms')) 0) (fall (parse-ud:helper (gj:helper b 'created_ms')) 0))
   =/  capped=(map @t json)  (~(gas by *(map @t json)) (scag 32 sorted))
   (put:io (nex-road:io rail [%& /cache %'helper-confirm.json']) [[/ %json] [%o capped]])
+::  +helper-confirm-rpc: send a command to helper-confirm.sig and await its
+::  reply with a 10s deadline so a crash or veto never hangs the caller fiber.
+::
+++  helper-confirm-rpc
+  |=  [rail=rail:tarball req=json]
+  =/  m  (fiber:fiber:nexus ,(unit json))
+  ^-  form:m
+  ;<  perr=(unit tang)  bind:m
+    (poke-soft:io (nex-road:io rail [%& / %'helper-confirm.sig']) [[/ %json] req])
+  ?^  perr  (pure:m ~)
+  ;<  now=@da  bind:m  get-time:io
+  ;<  tw=wire  bind:m  (nonce:io /confirm-rpc-t)
+  ;<  ~  bind:m  (set-timer:io tw (add now ~s10))
+  ;<  res=(unit json)  bind:m
+    |=  =input:fiber:nexus
+    :+  ~  q.state.input
+    ?+  in.input  [%skip ~]
+        ~  [%wait ~]
+        [~ %veto *]  [%done ~]
+        [~ %poke * *]
+      ?:  =([/ %timer-wake] p.sage.u.in.input)
+        ?.  =(tw (fall (mole |.(!<(path q.sage.u.in.input))) /))  [%skip ~]
+        [%done ~]
+      ?.  =([/ %json] p.sage.u.in.input)  [%skip ~]
+      =/  j=(unit json)  (mole |.(!<(json q.sage.u.in.input)))
+      [%done j]
+    ==
+  ;<  ~  bind:m  (cancel-timer:io tw)
+  (pure:m res)
 ::  +helper-save-confirm: mint and persist one single-use confirmation record
 ::  through the serialized helper-confirm.sig supervisor (deduped by target+args).
+::  Refuses oversized (>8KB) arguments or arguments containing secret fields so
+::  confirmed actions always execute the exact arguments displayed to the user.
 ::
 ++  helper-save-confirm
   |=  [rail=rail:tarball tool=@t args=(map @t json) cat=confirm-category:helper]
-  =/  m  (fiber:fiber:nexus ,json)
+  =/  m  (fiber:fiber:nexus ,(each json @t))
   ^-  form:m
   =/  eff=[target=@t target-args=(map @t json)]
     (effective-tool-target:helper tool args)
+  =/  raw-args=json  [%o target-args.eff]
+  ?:  (gth (met 3 (en:json:html raw-args)) 8.192)
+    (pure:m [%| 'Refused to stage confirmation: tool arguments exceed 8 KB limit.'])
+  =/  safe-args=json  (redact-json-secrets:helper raw-args)
+  ?.  =(raw-args safe-args)
+    (pure:m [%| 'Refused to stage confirmation: arguments contain sensitive or secret fields that cannot be staged or executed via AI confirmation.'])
   =/  sum=@t  (confirm-summary:helper tool args)
-  =/  safe-args=json  (redact-json-secrets:helper [%o target-args.eff])
   =/  req=json
     %-  pairs:enjs:format
     :~  ['cmd' s+'save']
@@ -5968,17 +6007,20 @@
         ['category' s+`@t`cat]
         ['summary' s+sum]
     ==
-  ;<  ~  bind:m
-    (poke:io (nex-road:io rail [%& / %'helper-confirm.sig']) [[/ %json] req])
-  ;<  =sage:tarball  bind:m  take-poke:io
-  =/  rec=json  (fall (mole |.(!<(json q.sage))) *json)
+  ;<  got=(unit json)  bind:m  (helper-confirm-rpc rail req)
+  ?~  got
+    (pure:m [%| 'Confirmation store timed out or was unavailable.'])
+  =/  cid=@t  (gs:helper u.got 'id')
+  ?:  =('' cid)
+    (pure:m [%| 'Confirmation store returned an invalid record.'])
   %-  pure:m
+  :-  %&
   %-  pairs:enjs:format
-  :~  ['id' s+(gs:helper rec 'id')]
-      ['tool' s+(gs:helper rec 'tool')]
-      ['category' s+(gs:helper rec 'category')]
-      ['summary' s+(gs:helper rec 'summary')]
-      ['args' (gj:helper rec 'args')]
+  :~  ['id' s+cid]
+      ['tool' s+(gs:helper u.got 'tool')]
+      ['category' s+(gs:helper u.got 'category')]
+      ['summary' s+(gs:helper u.got 'summary')]
+      ['args' (gj:helper u.got 'args')]
   ==
 ::  +helper-take-confirm: atomically pop one non-expired confirmation record
 ::  through the serialized helper-confirm.sig supervisor.
@@ -5988,12 +6030,10 @@
   =/  m  (fiber:fiber:nexus ,(unit json))
   ^-  form:m
   =/  req=json  (pairs:enjs:format ~[['cmd' s+'take'] ['id' s+cid]])
-  ;<  ~  bind:m
-    (poke:io (nex-road:io rail [%& / %'helper-confirm.sig']) [[/ %json] req])
-  ;<  =sage:tarball  bind:m  take-poke:io
-  =/  ans=json  (fall (mole |.(!<(json q.sage))) *json)
-  ?.  (gb:helper ans 'found')  (pure:m ~)
-  =/  rec=json  (gj:helper ans 'record')
+  ;<  got=(unit json)  bind:m  (helper-confirm-rpc rail req)
+  ?~  got  (pure:m ~)
+  ?.  (gb:helper u.got 'found')  (pure:m ~)
+  =/  rec=json  (gj:helper u.got 'record')
   ?.  ?=([%o *] rec)  (pure:m ~)
   (pure:m `rec)
 ::  +helper-list-mcp-tools: discover all AI-permitted MCP tools across
@@ -6025,7 +6065,7 @@
   %-  pairs:enjs:format
   :~  ['name' s+nm]
       ['app' s+ns]
-      ['description' s+description:t]
+      ['description' s+(trim-utf8:helper description:t 300)]
       ['requires_confirmation' b+!=(%none cat)]
       ['confirm_category' s+`@t`cat]
       ['required' a+(turn required:t |=(r=@t s+r))]
@@ -6163,11 +6203,10 @@
   ^-  form:m
   =/  raw=@t  (gs:helper [%o args] 'app')
   ?:  =('' raw)  (pure:m [%| 'Missing required argument: app'])
-  =/  rt=(unit path)
-    ?:  =('/' (end 3 raw))  (soft-path raw)
-    ?.  ((sane %ta) raw)  ~
-    =/  d=path  /apps/shell/desks/[(cat 3 `@ta`raw '.desk')]
-    `d
+  ::  Restrict AI uninstalls to bare desk names only (never arbitrary paths)
+  ?.  ((sane %tas) raw)
+    (pure:m [%| (cat 3 'Refused: app must be a bare desk name (not a path): ' raw)])
+  =/  rt=(unit path)  `/apps/shell/desks/[(cat 3 `@ta`raw '.desk')]
   =/  target=(unit path)  (uninstall-target:uninstall rt)
   ?~  target
     (pure:m [%| (cat 3 'Refused: cannot uninstall protected or invalid target: ' raw)])
@@ -6333,7 +6372,33 @@
         ==
       =/  cat=confirm-category:helper  (tool-confirm-category:helper name.c args.c)
       ?.  ?=(%none cat)
-        ;<  cf=json  bind:mt  (helper-save-confirm rail name.c args.c cat)
+        ?:  (gte (lent cur-cfs) 4)
+          =/  lmsg=@t  'Too many pending confirmations in one turn (max 4). Ask the user to confirm existing actions first.'
+          =/  ev=json
+            (pairs:enjs:format ~[['id' s+id.c] ['tool' s+target.eff] ['status' s+'error'] ['summary' s+lmsg]])
+          ;<  ~  bind:mt
+            ?.  emit-sse  (pure:(fiber:fiber:nexus ,~) ~)
+            (send-helper-sse eyre-id 'tool_result' ev)
+          %=  $
+            todo      t.todo
+            cur-msgs  (snoc cur-msgs (tool-result-msg:helper id.c name.c (en:json:html (pairs:enjs:format ~[['error' s+lmsg]]))))
+            cur-seq   +(cur-seq)
+            cur-evs   [ev cur-evs]
+          ==
+        ;<  cf-res=(each json @t)  bind:mt  (helper-save-confirm rail name.c args.c cat)
+        ?:  ?=(%| -.cf-res)
+          =/  ev=json
+            (pairs:enjs:format ~[['id' s+id.c] ['tool' s+target.eff] ['status' s+'blocked'] ['summary' s+p.cf-res]])
+          ;<  ~  bind:mt
+            ?.  emit-sse  (pure:(fiber:fiber:nexus ,~) ~)
+            (send-helper-sse eyre-id 'tool_result' ev)
+          %=  $
+            todo      t.todo
+            cur-msgs  (snoc cur-msgs (tool-result-msg:helper id.c name.c (en:json:html (pairs:enjs:format ~[['error' s+p.cf-res]]))))
+            cur-seq   +(cur-seq)
+            cur-evs   [ev cur-evs]
+          ==
+        =/  cf=json  p.cf-res
         =/  cid=@t  (gs:helper cf 'id')
         =/  sum=@t  (gs:helper cf 'summary')
         ;<  ~  bind:mt
@@ -6519,9 +6584,6 @@
   =/  hist=(list chat-turn:helper)  (parse-history:helper jon)
   ;<  ctx=ship-context:helper  bind:m  (gather-ship-context rail arm)
   =/  sys=@t  (build-system-prompt-named:helper q.q.helper-prompt aname ctx)
-  =/  fallback-sys=@t
-    (rap 3 sys `@t`10 `@t`10 'Note: Live tools are unavailable with this inference provider in this session. Answer as a read-only guide and never claim to have executed tools or modified state.' ~)
-  =/  nonstream-body=json  (build-chat-body:helper model.arm fallback-sys hist prompt)
   ;<  ~  bind:m  (send-header:http-res:io eyre-id helper-sse-header)
   ;<  ~  bind:m
     %^  send-helper-sse  eyre-id  'meta'
@@ -6536,6 +6598,9 @@
     bind:m
     (run-helper-agent-loop rail eyre-id arm sys hist prompt &)
   ?:  ?=(%fallback -.loop-res)
+    =/  fallback-sys=@t
+      (rap 3 sys `@t`10 `@t`10 'Note: Live tools are unavailable with this inference provider in this session. Answer as a read-only guide and never claim to have executed tools or modified state.' ~)
+    =/  nonstream-body=json  (build-chat-body:helper model.arm fallback-sys hist prompt)
     ?:  (supports-upstream-stream:helper arm)
       =/  stream-body=json  (build-stream-chat-body:helper model.arm fallback-sys hist prompt)
       (stream-via-upstream-sse eyre-id arm aname stream-body nonstream-body)

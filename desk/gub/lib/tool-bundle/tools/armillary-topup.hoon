@@ -7,9 +7,9 @@
 ++  description
   ^~  %-  crip
   ;:  weld
-    "Initiate an Armillary balance top-up checkout (Stripe card or BTCPay Bitcoin) "
-    "for a USD amount or plan id. Financial transaction: Grubbery AI ALWAYS requires "
-    "explicit user confirmation before invoking this tool."
+    "Queue an Armillary balance top-up checkout (Stripe card or BTCPay Bitcoin) "
+    "for a USD amount or plan id; the owner completes payment in /apps/armillary. "
+    "Financial transaction: Grubbery AI ALWAYS requires explicit user confirmation before invoking this tool."
   ==
 ++  parameters
   ^-  (map @t parameter-def:tools)
@@ -83,6 +83,7 @@
         ['nonce' s+nonce]
         ['status_endpoint' s+(cat 3 '/apps/armillary/api/checkout/' nonce)]
         ['billing_url' s+'/apps/armillary']
+        ['note' s+'Checkout request queued in Armillary. Open /apps/armillary (or poll status_endpoint) to complete payment.']
     ==
   =?  fields  =('' plan)
     %+  weld  fields

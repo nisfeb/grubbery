@@ -48,7 +48,7 @@
     (pure:m [%error (cat 3 'Ambiguous event id across multiple calendars; specify home calendar for: ' eid)])
   =/  cur=json  i.hits
   =/  cur-home=@t  (gs:cm cur 'home')
-  =/  cat=@t  (gs:cm cur 'cat')
+  =/  kind=@t  (gs:cm cur 'cat')
   =/  cur-meta=(map @t json)
     =/  mj=json  (gj:cm cur 'meta')
     ?.(?=([%o *] mj) ~ p.mj)
@@ -65,15 +65,15 @@
         ['id' s+eid]
         ['home' s+cur-home]
         ['cal' s+target-cal]
-        ['cat' s+cat]
+        ['cat' s+kind]
         ['meta' [%o cur-meta]]
     ==
-  =?  fields  =('date' cat)
+  =?  fields  =('date' kind)
     (weld fields ~[['month' (gj:cm cur 'month')] ['day' (gj:cm cur 'day')]])
-  =?  fields  =('todo' cat)
+  =?  fields  =('todo' kind)
     =/  d=json  (gj:cm cur 'due_ms')
     ?:(=(~ d) fields (snoc fields ['due_ms' d]))
-  =/  needs-recur=?  |(=('timed' cat) =('allday' cat))
+  =/  needs-recur=?  |(=('timed' kind) =('allday' kind))
   =/  start-iso=@t  (gs:cm a 'start_iso')
   =/  start-parsed=(unit @ud)  ?:(=('' start-iso) ~ (parse-iso-ms:cm start-iso))
   ?:  &(!=('' start-iso) ?=(~ start-parsed))
@@ -87,21 +87,23 @@
     ?^(d d start-parsed)
   =/  eff-start=(unit @ud)
     ?^(new-start new-start (gn:cm cur 'start_ms'))
-  ?:  &(=('timed' cat) ?=(^ end-ms) ?=(^ eff-start) (lth u.end-ms u.eff-start))
+  ?:  &(=('timed' kind) ?=(^ end-ms) ?=(^ eff-start) (lth u.end-ms u.eff-start))
     (pure:m [%error 'end_iso must not be earlier than start'])
+  =/  dur=(unit @ud)  (gn:cm a 'dur_min')
+  ?:  &(=('timed' kind) ?=(^ dur) |(=(0 u.dur) (gth u.dur 10.080)))
+    (pure:m [%error 'dur_min must be between 1 and 10080 minutes'])
   =?  fields  needs-recur
     =/  start-j=json
       ?^(new-start (numb:enjs:format u.new-start) (gj:cm cur 'start_ms'))
     =/  kind-j=json  (gj:cm cur 'kind')
     =/  args-j=json  (gj:cm cur 'args')
     (weld fields ~[['kind' kind-j] ['args' args-j] ['start_ms' start-j]])
-  =?  fields  =('allday' cat)
+  =?  fields  =('allday' kind)
     =/  sd=(unit @ud)  (gn:cm a 'span_days')
-    (snoc fields ['span_days' ?^(sd (numb:enjs:format (max 1 u.sd)) (gj:cm cur 'span_days'))])
-  =?  fields  =('timed' cat)
+    (snoc fields ['span_days' ?^(sd (numb:enjs:format (min 365 (max 1 u.sd))) (gj:cm cur 'span_days'))])
+  =?  fields  =('timed' kind)
     =/  z=@t  (gs:cm a 'zone')
     =/  z-j=json  ?:(=('' z) (gj:cm cur 'zone') s+z)
-    =/  dur=(unit @ud)  (gn:cm a 'dur_min')
     =/  fin-list=(list [@t json])
       ?^  end-ms  ~[['fin' s+'to'] ['end_ms' (numb:enjs:format u.end-ms)]]
       ?^  dur     ~[['fin' s+'dur'] ['dur_min' (numb:enjs:format u.dur)]]

@@ -917,22 +917,50 @@
   =/  cuts=(list @ud)  (fand "/" t)
   ?~  cuts  name
   (crip (slag +((rear cuts)) t))
+::  +split-tool-tokens: split a normalized tool name on '/' and '_' into tokens
+::
+++  split-tool-tokens
+  |=  name=@t
+  ^-  (list @t)
+  =/  t=tape  (trip (normalize-tool-key name))
+  =|  cur=tape
+  =|  acc=(list @t)
+  |-  ^-  (list @t)
+  ?~  t
+    (flop ?~(cur acc [(crip (flop cur)) acc]))
+  ?:  |(=('/' i.t) =('_' i.t))
+    $(t t.t, cur ~, acc ?~(cur acc [(crip (flop cur)) acc]))
+  $(t t.t, cur [i.t cur])
 ::  +is-wallet-or-secret-tool: block any wallet, seed phrase, private key,
 ::  signing, or secret-access tool from ever being exposed to or invoked by AI.
+::  Matches exact delimited tokens and multi-word secret phrases so benign
+::  names like design_review, assign_task, or wifi_status are not over-blocked.
 ::
 ++  is-wallet-or-secret-tool
   |=  name=@t
   ^-  ?
   =/  k=@t  (normalize-tool-key name)
+  =/  toks=(list @t)  (split-tool-tokens name)
+  =/  blocked-toks=(set @t)
+    %-  silt
+    ^-  (list @t)
+    :~  'wallet'      'wallets'     'seed'        'seeds'
+        'mnemonic'    'mnemonics'   'privkey'     'xprv'
+        'tprv'        'zprv'        'wif'         'secret'
+        'secrets'     'sign'        'signer'      'psbt'
+        'utxo'        'utxos'       'btc'         'bitcoin'
+        'bip32'       'bip39'       'taproot'     'gevulot'
+        'password'    'passwords'   'passphrase'  'credential'
+        'credentials' 'decrypt'     'nsec'        'keystore'
+        'keychain'    'recovery'
+    ==
+  ?:  (lien toks |=(tk=@t (~(has in blocked-toks) tk)))  &
   %+  lien
     ^-  (list @t)
-    :~  'wallet'       'seed'         'mnemonic'    'privkey'
-        'private_key'  'xprv'         'tprv'        'zprv'
-        'wif'          'secret'       'key_export'  'export_key'
-        'get_key'      'dump_key'     'sign'        'psbt'
-        'utxo'         'btc'          'bitcoin'     'bip32'
-        'taproot'      'gevulot'      'password'    'credential'
-        'decrypt'      'raw_key'      'nsec'        'access_code'
+    :~  'private_key'     'export_key'      'key_export'
+        'get_key'         'dump_key'        'master_key'
+        'raw_key'         'access_code'     'recovery_phrase'
+        'seed_phrase'     'get_secret'
     ==
   |=(pat=@t (has-substr-ci pat k))
 ::  +is-raw-kernel-tool: raw kernel/ball/Clay/Dojo/weir-editing or nested
@@ -1024,13 +1052,17 @@
   ?:  =('' name)  |
   =/  t=tape  (trip name)
   ?~  t  |
+  ::  Refuse control chars, whitespace, non-ASCII, and URL-encoded '%'
+  ?:  (lien t |=(c=@tD |((lte c 32) (gte c 127) =('%' c))))  |
   ?:  =('/' i.t)  |
   ?:  =('/' (rear t))  |
   ?:  ?=(^ (find ".." t))  |
+  ?:  ?=(^ (find "//" t))  |
+  =/  slashes=(list @ud)  (fand "/" t)
+  ?:  (gth (lent slashes) 1)  |
   ?:  (is-wallet-or-secret-tool name)  |
   ?:  (is-raw-kernel-tool name)  |
-  =/  has-slash=?  ?=(^ (find "/" t))
-  ?.  has-slash
+  ?:  ?=(~ slashes)
     (~(has in allowed-bare-ai-tools) (normalize-tool-key name))
   &
 ::  +is-ai-call-allowed: full call check that unwraps mcp_call_tool and
@@ -1143,6 +1175,16 @@
     %app
   ::  Fail-closed default: all writes, edits, and third-party app tools require confirmation
   %write
+::  +summarize-field: clean field for confirmation card and explicitly mark
+::  truncation (+N more chars) so hidden payload tail is never silent.
+::
+++  summarize-field
+  |=  [raw=@t lim=@ud]
+  ^-  @t
+  =/  cln=@t  (clean-field raw lim)
+  =/  raw-len=@ud  (met 3 raw)
+  ?.  (gth raw-len lim)  cln
+  (rap 3 cln ' (+' (crip (a-co:co (sub raw-len lim))) ' more bytes; inspect arguments below)' ~)
 ::  +confirm-summary: concise human-readable description for a confirmation card
 ::
 ++  confirm-summary
@@ -1157,23 +1199,23 @@
     =/  plan=@t  (gs aj 'plan_id')
     =/  amt=(unit @ud)  (parse-ud (gj aj 'amount_usd'))
     ?:  !=('' plan)
-      (rap 3 'Initiate Armillary top-up for plan "' (clean-field plan 48) '" via ' (clean-field rail 16) ~)
+      (rap 3 'Initiate Armillary top-up for plan "' (summarize-field plan 48) '" via ' (clean-field rail 16) ~)
     ?^  amt
       (rap 3 'Initiate Armillary top-up of $' (crip (a-co:co u.amt)) ' via ' (clean-field rail 16) ~)
     (rap 3 'Initiate Armillary balance top-up via ' (clean-field rail 16) ~)
   ?:  =('messages_send_dm' k)
     =/  to=@t   (clean-field (gs aj 'to') 48)
-    =/  txt=@t  (clean-field (gs aj 'text') 240)
+    =/  txt=@t  (summarize-field (gs aj 'text') 400)
     (rap 3 'Send direct message to ' to ': "' txt '"' ~)
   ?:  =('messages_send_group' k)
     =/  nest=@t  (clean-field (gs aj 'nest') 64)
-    =/  txt=@t   (clean-field (gs aj 'text') 240)
+    =/  txt=@t   (summarize-field (gs aj 'text') 400)
     (rap 3 'Send group message to ' nest ': "' txt '"' ~)
   ?:  |(=('push_notify' k) =('notifications/push_notify' k))
-    (rap 3 'Send push notification: "' (clean-field (gs aj 'title') 80) '"' ~)
+    (rap 3 'Send push notification: "' (summarize-field (gs aj 'title') 120) '"' ~)
   ?:  =('apps_install' k)
     =/  nm=@t  (clean-field (gs aj 'name') 48)
-    =/  cd=@t  (clean-field (gs aj 'code') 80)
+    =/  cd=@t  (summarize-field (gs aj 'code') 160)
     ?:  =('' cd)  (rap 3 'Install recommended app "' nm '"' ~)
     (rap 3 'Install app "' nm '" from ' cd ~)
   ?:  =('apps_uninstall' k)
@@ -1181,16 +1223,16 @@
   ?:  =('calendar_delete_event' k)
     (rap 3 'Delete calendar event ' (clean-field (gs aj 'id') 64) ~)
   ?:  =('calendar_create_event' k)
-    (rap 3 'Create calendar event "' (clean-field (gs aj 'name') 80) '"' ~)
+    (rap 3 'Create calendar event "' (summarize-field (gs aj 'name') 120) '"' ~)
   ?:  =('calendar_update_event' k)
     (rap 3 'Update calendar event ' (clean-field (gs aj 'id') 64) ~)
   ?:  =('lattice_page_create' k)
-    (rap 3 'Create Lattice document "' (clean-field (gs aj 'path') 80) '"' ~)
+    (rap 3 'Create Lattice document "' (summarize-field (gs aj 'path') 120) '"' ~)
   ?:  =('lattice_page_edit' k)
-    (rap 3 'Edit Lattice document "' (clean-field (gs aj 'path') 80) '"' ~)
+    (rap 3 'Edit Lattice document "' (summarize-field (gs aj 'path') 120) '"' ~)
   ?:  =('lattice_save' k)
-    (rap 3 'Save Lattice memory "' (clean-field (gs aj 'key') 80) '"' ~)
-  (rap 3 'Run tool ' (clean-field target.eff 64) ~)
+    (rap 3 'Save Lattice memory "' (summarize-field (gs aj 'key') 120) '"' ~)
+  (rap 3 'Run tool ' (clean-field target.eff 64) ' (review arguments below)' ~)
 ::  +has-suffix-ci: whether cord ends with suffix (case-insensitive)
 ::
 ++  has-suffix-ci
@@ -1237,12 +1279,24 @@
       (has-substr-ci 'mnemonic' n)
       (has-substr-ci 'privkey' n)
   ==
-::  +redact-json-secrets: recursively redact secret JSON fields
+::  +redact-json-secrets: recursively redact secret JSON fields, including
+::  embedded JSON strings inside string values.
 ::
 ++  redact-json-secrets
   |=  j=json
   ^-  json
   ?+  j  j
+      [%s *]
+    =/  tp=tape  (trip p.j)
+    |-
+    ?~  tp  j
+    ?:  (lte i.tp 32)  $(tp t.tp)
+    ?.  |(=('{' i.tp) =('[' i.tp))  j
+    =/  inner=(unit json)  (de:json:html p.j)
+    ?~  inner  j
+    =/  red=json  (redact-json-secrets u.inner)
+    ?:  =(u.inner red)  j
+    [%s (en:json:html red)]
       [%a *]
     [%a (turn p.j redact-json-secrets)]
       [%o *]
@@ -1284,17 +1338,87 @@
     src      rest
     low-src  rest-l
   ==
-::  +scrub-tool-output: pre-cap input to bound CPU, redact secrets from JSON
-::  or text tool output, and cap final output to 12,000 Unicode codepoints.
+::  +scrub-kv-secret: linear-time fallback redactor for plain-text or
+::  malformed-JSON secret key/value pairs like `"api_key":"..."` or `password=...`.
+::
+++  scrub-kv-secret
+  |=  [src=tape key=tape]
+  ^-  tape
+  ?~  key  src
+  =/  low-key=tape  (ascii-lower key)
+  =/  klen=@ud  (lent low-key)
+  =/  low-src=tape  (ascii-lower src)
+  =|  rev-acc=tape
+  |-  ^-  tape
+  =/  idx=(unit @ud)  (find low-key low-src)
+  ?~  idx  (weld (flop rev-acc) src)
+  =/  before=tape  (scag u.idx src)
+  =/  matched=tape  (scag klen (slag u.idx src))
+  =/  after=tape    (slag (add u.idx klen) src)
+  =/  after-l=tape  (slag (add u.idx klen) low-src)
+  ::  Skip optional closing quote, whitespace, ':' or '=', whitespace, optional opening quote
+  =/  sep-len=@ud
+    =/  cur=tape  after
+    =/  n=@ud  0
+    =/  saw-sep=?  |
+    |-  ^-  @ud
+    ?~  cur  0
+    ?:  &(!saw-sep |(=('"' i.cur) =('\'' i.cur) =(' ' i.cur) =(9 i.cur)))
+      $(cur t.cur, n +(n))
+    ?:  &(!saw-sep |(=(':' i.cur) =('=' i.cur)))
+      $(cur t.cur, n +(n), saw-sep &)
+    ?:  &(saw-sep |(=(' ' i.cur) =(9 i.cur) =('"' i.cur) =('\'' i.cur)))
+      $(cur t.cur, n +(n))
+    ?:(saw-sep n 0)
+  ?:  =(0 sep-len)
+    %=  $
+      rev-acc  (weld (flop matched) (weld (flop before) rev-acc))
+      src      after
+      low-src  after-l
+    ==
+  =/  sep-txt=tape  (scag sep-len after)
+  =/  val-start=tape    (slag sep-len after)
+  =/  val-start-l=tape  (slag sep-len after-l)
+  =/  val-len=@ud
+    =/  cur=tape  val-start
+    =/  n=@ud  0
+    |-  ^-  @ud
+    ?~  cur  n
+    ?:  |((lte i.cur 31) =('"' i.cur) =('\'' i.cur) =(',' i.cur) =('}' i.cur) =(']' i.cur))
+      n
+    $(cur t.cur, n +(n))
+  =/  rest=tape    (slag val-len val-start)
+  =/  rest-l=tape  (slag val-len val-start-l)
+  %=  $
+    rev-acc  (weld (flop "[REDACTED]") (weld (flop sep-txt) (weld (flop matched) (weld (flop before) rev-acc))))
+    src      rest
+    low-src  rest-l
+  ==
+::  +scrub-tool-output: parse & redact JSON BEFORE truncating (up to 256KB;
+::  refuses outputs >256KB so truncation can never bypass JSON redaction),
+::  also apply text KV + prefix scrubbing, then cap final output to 12,000 chars.
 ::
 ++  scrub-tool-output
   |=  raw=@t
   ^-  @t
-  =/  bounded=@t  (trim-utf8 raw 48.000)
-  =/  parsed=(unit json)  (de:json:html bounded)
+  ?:  (gth (met 3 raw) 262.144)
+    'Tool output exceeded 256 KB safety limit and was omitted to preserve secret redaction.'
+  =/  parsed=(unit json)  (de:json:html raw)
   =/  step1=@t
-    ?~  parsed  bounded
-    (en:json:html (redact-json-secrets u.parsed))
+    ?^  parsed
+      (en:json:html (redact-json-secrets u.parsed))
+    =/  kt=tape  (trip raw)
+    =.  kt  (scrub-kv-secret kt "api_key")
+    =.  kt  (scrub-kv-secret kt "apikey")
+    =.  kt  (scrub-kv-secret kt "private_key")
+    =.  kt  (scrub-kv-secret kt "privkey")
+    =.  kt  (scrub-kv-secret kt "access_token")
+    =.  kt  (scrub-kv-secret kt "secret")
+    =.  kt  (scrub-kv-secret kt "password")
+    =.  kt  (scrub-kv-secret kt "mnemonic")
+    =.  kt  (scrub-kv-secret kt "seed")
+    =.  kt  (scrub-kv-secret kt "authorization")
+    (crip kt)
   =/  t=tape  (trip step1)
   =.  t  (scrub-secret-prefix t "sk-or-")
   =.  t  (scrub-secret-prefix t "sk-ant-")

@@ -3385,7 +3385,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
     function safeToolStatus(st) {
       var s = String(st || '').toLowerCase();
-      return /^(running|ok|error|blocked|awaiting_confirmation|interrupted)$/.test(s) ? s : 'ok';
+      return /^(running|ok|error|blocked|awaiting_confirmation|interrupted|denied)$/.test(s) ? s : 'ok';
     }
     function formatConfirmResult(raw) {
       var s = String(raw == null ? '' : raw).trim();
@@ -3418,7 +3418,19 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         if (!t.content) continue;
         if (out.length && out[out.length - 1].role === t.role) continue;
         if (!out.length && t.role !== 'user') continue;
-        out.push({ role: t.role, content: t.content });
+        var content = t.content;
+        if (t.role === 'assistant' && Array.isArray(t.confirmations) && t.confirmations.length) {
+          var notes = [];
+          for (var ci = 0; ci < t.confirmations.length; ci++) {
+            var cf = t.confirmations[ci];
+            if (!cf || !cf.tool) continue;
+            if (cf.state === 'executed') notes.push('[User confirmed: ' + cf.tool + ' -> executed]');
+            else if (cf.state === 'denied') notes.push('[User cancelled: ' + cf.tool + ' -> denied]');
+            else if (cf.state === 'error') notes.push('[Confirmed action failed: ' + cf.tool + ']');
+          }
+          if (notes.length) content = content + '\n' + notes.join(' ');
+        }
+        out.push({ role: t.role, content: content });
       }
       if (out.length && out[out.length - 1].role === 'user') out.pop();
       return out.slice(-8);
@@ -4228,6 +4240,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             var label = helperUtil.formatToolLabel(ev && ev.tool);
             if (st === 'running') chip.textContent = 'Running ' + label + '\u2026';
             else if (st === 'awaiting_confirmation') chip.textContent = 'Needs confirmation: ' + label;
+            else if (st === 'denied') chip.textContent = 'Cancelled: ' + label;
             else if (st === 'blocked') chip.textContent = 'Blocked: ' + label;
             else if (st === 'error') chip.textContent = 'Error: ' + label;
             else if (st === 'interrupted') chip.textContent = 'Stopped: ' + label;
@@ -4265,6 +4278,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             var safeCat = helperUtil.safeConfirmCategory(cf.category);
             var card = document.createElement('div');
             card.className = 'ask-confirm-card ask-confirm-' + safeCat;
+            card.setAttribute('role', 'group');
+            card.setAttribute('aria-label', helperUtil.formatConfirmCategory(safeCat) + ' ' + helperUtil.formatToolLabel(cf.tool));
             card.setAttribute('data-confirm-id', String(cf.id || ''));
 
             var badge = document.createElement('div');
@@ -4604,54 +4619,87 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     }
   }
 
+  function updateConfirmToolChip(confirmId, newStatus) {
+    if (!confirmId) return;
+    for (var ti = helperTurns.length - 1; ti >= 0; ti--) {
+      var turn = helperTurns[ti];
+      if (!turn || !Array.isArray(turn.toolEvents)) continue;
+      for (var ei = 0; ei < turn.toolEvents.length; ei++) {
+        if (turn.toolEvents[ei] && turn.toolEvents[ei].confirm_id === confirmId) {
+          turn.toolEvents[ei].status = newStatus;
+        }
+      }
+    }
+  }
+
   function submitHelperConfirmation(cf, decision) {
     if (!cf || !cf.id || cf.busy || (cf.state && cf.state !== 'pending')) return;
     cf.busy = true;
     cf.netError = '';
     renderHelperBody(false);
+    var responseReceived = false;
     fetch('/apps/grubbery/helper/confirm', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: cf.id, decision: decision })
     })
       .then(function(r) {
+        responseReceived = true;
         return r.json().catch(function() { return null; }).then(function(data) {
           cf.busy = false;
           if (!data || typeof data !== 'object') {
             cf.state = 'error';
             cf.error = 'Unexpected response from ship (' + r.status + '). Check status before retrying.';
-            announceAskStatus(cf.error);
-            renderHelperBody(false);
+            updateConfirmToolChip(cf.id, 'error');
+            try { announceAskStatus(cf.error); } catch (e) {}
+            try { renderHelperBody(false); } catch (e) {}
             return;
           }
-          if (data.helper_status) applyHelperStatus(data.helper_status);
           if (decision === 'deny' && r.ok && data.status === 'denied') {
             cf.state = 'denied';
-            announceAskStatus('Action cancelled.');
+            updateConfirmToolChip(cf.id, 'denied');
           } else if (r.ok && data.status === 'executed' && !data.is_error) {
             cf.state = 'executed';
             cf.result = typeof data.result === 'string' ? data.result : '';
-            announceAskStatus('Action confirmed and completed.');
-            if (helperUtil.safeConfirmCategory(cf.category) === 'financial') {
-              refreshArmillaryBalanceLive();
-            }
+            updateConfirmToolChip(cf.id, 'ok');
           } else {
             cf.state = 'error';
             var rawErr = (typeof data.error === 'string' && data.error)
               || (typeof data.result === 'string' && data.result)
               || ('Confirmation failed (' + r.status + ').');
             cf.error = String(rawErr).slice(0, 240);
-            announceAskStatus(cf.error);
+            updateConfirmToolChip(cf.id, 'error');
           }
-          renderHelperBody(false);
+          try { if (data.helper_status) applyHelperStatus(data.helper_status); } catch (e) {}
+          try {
+            if (cf.state === 'denied') announceAskStatus('Action cancelled.');
+            else if (cf.state === 'executed') {
+              announceAskStatus('Action confirmed and completed.');
+              if (helperUtil.safeConfirmCategory(cf.category) === 'financial') {
+                refreshArmillaryBalanceLive();
+              }
+            } else {
+              announceAskStatus(cf.error);
+            }
+          } catch (e) {}
+          try { renderHelperBody(false); } catch (e) {}
         });
       })
       .catch(function() {
         cf.busy = false;
+        if (responseReceived) {
+          if (!cf.state || cf.state === 'pending') {
+            cf.state = 'error';
+            cf.error = 'Response received, but updating the confirmation display failed.';
+            updateConfirmToolChip(cf.id, 'error');
+          }
+          try { renderHelperBody(false); } catch (e) {}
+          return;
+        }
         cf.state = 'pending';
         cf.netError = 'Connection interrupted \u2014 status is unknown. Check your app or balance before retrying.';
-        announceAskStatus(cf.netError);
-        renderHelperBody(false);
+        try { announceAskStatus(cf.netError); } catch (e) {}
+        try { renderHelperBody(false); } catch (e) {}
       });
   }
 
@@ -4740,22 +4788,29 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           assistantTurn.toolEvents = data.tool_events.slice();
         }
         if (Array.isArray(data.pending_confirmations)) {
-          assistantTurn.confirmations = data.pending_confirmations.map(function(c) {
-            return {
-              id: c.id,
-              tool: c.tool,
-              category: c.category,
-              summary: c.summary,
-              args: c.args || {},
-              state: 'pending',
-              busy: false,
-              result: '',
-              error: ''
-            };
-          });
+          assistantTurn.confirmations = data.pending_confirmations
+            .filter(function(c) { return c && c.id; })
+            .map(function(c) {
+              return {
+                id: c.id,
+                tool: c.tool,
+                category: c.category,
+                summary: c.summary,
+                args: c.args || {},
+                state: 'pending',
+                busy: false,
+                result: '',
+                error: ''
+              };
+            });
         }
-        if (r.ok && data.answer) {
-          finishSuccess(data.answer, data.model || '', !!data.truncated, data.usage || null);
+        if (r.ok && (data.answer || assistantTurn.confirmations.length)) {
+          finishSuccess(
+            data.answer || 'Please review the pending confirmation below.',
+            data.model || '',
+            !!data.truncated,
+            data.usage || null
+          );
         } else {
           finishError(data.error || ('Request failed (' + r.status + ').'), r.status === 402);
         }

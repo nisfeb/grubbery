@@ -9,7 +9,8 @@
   ;:  weld
     "Retrieve calendars and calendar events from the Calendar app. "
     "Supports optional filtering by calendar id, category (timed, allday, date, todo), "
-    "substring query (matching name, note, location), date/time window (from_iso/to_iso), and limit."
+    "substring query (matching name, note, location), initial start/due timestamp window (from_iso/to_iso; "
+    "note recurring events starting before from_iso are not expanded and cat=\"date\" events always pass), and limit."
   ==
 ++  parameters
   ^-  (map @t parameter-def:tools)

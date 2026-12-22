@@ -2439,6 +2439,15 @@
     border-color: var(--accent, #2563eb);
     color: var(--text);
   }
+  .ask-tool-chip.ask-tool-ok {
+    border-color: var(--ok-text, var(--border));
+    color: var(--ok-text, var(--text));
+  }
+  .ask-tool-chip.ask-tool-denied {
+    border-color: var(--border);
+    color: var(--text-muted);
+    text-decoration: line-through;
+  }
   .ask-tool-chip.ask-tool-awaiting_confirmation {
     border-color: var(--warn, #d97706);
     color: var(--warn-text, var(--text));
@@ -2490,9 +2499,12 @@
     border-radius: 6px;
     background: var(--surface);
     border: 1px solid var(--border);
+    color: var(--text);
     font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
     overflow-x: auto;
-    max-height: 160px;
+    max-height: 180px;
   }
   .ask-confirm-actions {
     display: flex;
@@ -2504,6 +2516,7 @@
     color: var(--text-muted);
   }
   .ask-confirm-state-executed { color: var(--ok-text, var(--text)); font-weight: 550; }
+  .ask-confirm-state-denied { color: var(--text-muted); font-style: italic; }
   .ask-confirm-state-error { color: var(--danger-text, var(--text)); font-weight: 550; }
   .helper-loading {
     display: inline-flex;

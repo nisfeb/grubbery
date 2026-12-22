@@ -404,6 +404,96 @@ test('Cancelling a messaging confirmation POSTs deny and takes no action', async
   assert.match(bodyEl.textContent, /Cancelled\. No action was taken\./);
 });
 
+test('Post-response UI errors never revert executed confirmation; chips, history, and /ask empty-answer fallback work', async () => {
+  const { ctx, byId } = makeShellEnv({
+    fetch: async (url) => {
+      if (url === '/apps/grubbery/helper/stream') {
+        return { ok: false, status: 404, headers: { get: () => 'text/plain' }, json: async () => ({}) };
+      }
+      if (url === '/apps/grubbery/helper/ask') {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            answer: '',
+            model: 'anthropic/claude-sonnet',
+            tool_events: [{ id: 'c1', tool: 'armillary_topup', status: 'awaiting_confirmation', confirm_id: '0v1.fin2' }],
+            pending_confirmations: [
+              null,
+              {
+                id: '0v1.fin2',
+                tool: 'armillary_topup',
+                category: 'financial',
+                summary: 'Initiate Armillary top-up of $10 via stripe',
+                args: { amount_usd: 10, rail: 'stripe' }
+              }
+            ]
+          })
+        };
+      }
+      if (url === '/apps/grubbery/helper/confirm') {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            ok: true,
+            status: 'executed',
+            id: '0v1.fin2',
+            tool: 'armillary_topup',
+            result: JSON.stringify({ ok: true, amount_text: '$10.00', rail: 'stripe' }),
+            is_error: false
+          })
+        };
+      }
+      if (url === '/apps/grubbery/helper/status') {
+        throw new Error('simulated status refresh crash');
+      }
+      return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({}) };
+    }
+  });
+
+  // L7: empty answer + pending_confirmations + null entry renders confirm card cleanly without error
+  ctx.__testHooks.askHelper('Top up $10');
+  await flushAsync(14);
+  const bodyEl = byId.get('helper-body');
+  const cards = bodyEl.querySelectorAll('.ask-confirm-card');
+  assert.equal(cards.length, 1, 'Null entry filtered and valid confirm card rendered');
+  assert.equal(cards[0].getAttribute('role'), 'group');
+  assert.match(cards[0].getAttribute('aria-label') || '', /Financial action/);
+  assert.match(bodyEl.textContent, /Please review the pending confirmation below\./);
+
+  // M1 + L5: Approve executes, chip updates to ok (not stuck on Needs confirmation), and status refresh failure never reverts to pending
+  const okBtn = cards[0].querySelector('.ask-confirm-approve');
+  assert.ok(okBtn);
+  okBtn.onclick();
+  await flushAsync(12);
+
+  assert.match(bodyEl.textContent, /Confirmed and completed/);
+  assert.equal(bodyEl.querySelectorAll('.ask-confirm-approve').length, 0, 'Executed confirmation never reverts to pending');
+  const chips = bodyEl.querySelectorAll('.ask-tool-chip');
+  assert.equal(chips.length, 1);
+  assert.equal(chips[0].className, 'ask-tool-chip ask-tool-ok', 'Tool chip transitions from awaiting_confirmation to ok');
+  assert.match(chips[0].textContent, /Used armillary_topup/);
+
+  // L6: buildPriorHistory records settled confirmation outcomes for subsequent turns
+  const hist = ctx.__testHooks.helperUtil.buildPriorHistory([
+    { role: 'user', content: 'Top up $10' },
+    {
+      role: 'assistant',
+      content: 'Click Confirm below.',
+      confirmations: [
+        { tool: 'armillary_topup', state: 'executed' },
+        { tool: 'messages_send_dm', state: 'denied' }
+      ]
+    }
+  ]);
+  assert.equal(hist.length, 2);
+  assert.match(hist[1].content, /\[User confirmed: armillary_topup -> executed\]/);
+  assert.match(hist[1].content, /\[User cancelled: messages_send_dm -> denied\]/);
+});
+
 test('General MCP discovery, tool bundles, security policy, and confirmation endpoints are wired cleanly', () => {
   // General MCP discovery runs external tools strictly under mounted [/ %tools] nexuses (weir-respecting)
   assert.match(mcpHoon, /\+\+\s+find-tools-nexuses/);

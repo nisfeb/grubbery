@@ -471,6 +471,13 @@
   ;<  at=(unit path)  bind:m
     =/  n  (fiber:fiber:nexus ,(unit path))
     ?~  nexus.split  (pure:n ~)
+    ::  Pin shell's own notifications tools nexus so another app cannot shadow it
+    ?:  &(=('notifications' u.nexus.split) ?=(^ own))
+      =/  notif-path=path  (welp (snip own) /notifications/tools)
+      ;<  ok=?  bind:n  (peek-exists:io [%& %| notif-path])
+      ?:  ok  (pure:n `notif-path)
+      ;<  others=(list path)  bind:n  (find-tools-nexuses own)
+      (pure:n (~(get by (nexus-names others)) u.nexus.split))
     ;<  others=(list path)  bind:n  (find-tools-nexuses own)
     (pure:n (~(get by (nexus-names others)) u.nexus.split))
   ?:  &(?=(^ nexus.split) ?=(~ at))
@@ -498,11 +505,14 @@
   ?^  err
     ;<  ~  bind:m  (drop:io /watch run-road)
     (pure:m [%error (cat 3 'The tools nexus refused the call to ' tool-name)])
-  ;<  upd=json  bind:m  (await-done:mcp-await run-road /watch)
+  ;<  mupd=(unit json)  bind:m  (await-done-timed:mcp-await run-road /watch ~m1)
   ;<  ~  bind:m  (drop:io /watch run-road)
   ;<  *  bind:m
     %+  poke-soft:io  call-road
     [[/ %json] (pairs:enjs:format ~[['cmd' s+'cull'] ['id' s+tid]])]
+  ?~  mupd
+    (pure:m [%error (cat 3 'Tool execution timed out after 60s: ' tool-name)])
+  =/  upd=json  u.mupd
   =/  result-type=(unit json)  (~(get jo:json-utils upd) /type)
   ?:  ?=([~ %s %'error'] result-type)
     =/  msg=@t

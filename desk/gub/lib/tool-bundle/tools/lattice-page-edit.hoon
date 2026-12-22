@@ -31,6 +31,8 @@
     (pure:m [%error 'Missing required arguments: path and content'])
   ?:  =('' u.content)
     (pure:m [%error 'Document content cannot be empty'])
+  ?:  (gth (met 3 u.content) 262.144)
+    (pure:m [%error 'Document content exceeds 256 KB limit'])
   =/  rel=(unit path)  (parse-key:lm u.raw-path)
   ?~  rel  (pure:m [%error (cat 3 'Invalid page path: ' u.raw-path)])
   ;<  hd=(unit [rev=@ud src=@t])  bind:m  (read-page-head:lm u.rel)
@@ -48,12 +50,14 @@
   =/  un=(unit [builder=@tas body=@t])  (unwrap-page:lm src.u.hd)
   ?~  un
     (pure:m [%error 'Cannot plain-text edit executable Hoon page'])
-  ::  Refuse overwriting binary/rich structured editors (fodt, fods, geojson, scad)
-  ?:  ?=(?(%fodt %fods %geojson %scad) builder.u.un)
-    (pure:m [%error (cat 3 'Cannot plain-text edit structured document type: ' `@t`builder.u.un)])
+  ::  Allowlist only safe plain-text document builders (never html, binary, or custom builders)
+  ?.  ?=(?(%md %text %gmi) builder.u.un)
+    (pure:m [%error (cat 3 'Cannot plain-text edit document type: ' `@t`builder.u.un)])
   =/  new-body=@t
     ?.  =('append' mode)  u.content
     (rap 3 body.u.un `@t`10 u.content ~)
+  ?:  (gth (met 3 new-body) 262.144)
+    (pure:m [%error 'Resulting document exceeds 256 KB limit'])
   =/  new-src=@t  (wrap-page:lm builder.u.un new-body)
   ;<  err=(unit tang)  bind:m
     (poke-eval:lm [%make-by u.rel new-src 'ai-assistant' `rev.u.hd])

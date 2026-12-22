@@ -16,7 +16,7 @@
   %-  ~(gas by *(map @t parameter-def:tools))
   :~  ['path' [%string 'New document path in Lattice (e.g. "notes/meeting-summary")']]
       ['content' [%string 'Document body text (markdown by default)']]
-      ['type' [%string 'Optional document type: "md" (default), "text", "html", or "gmi"']]
+      ['type' [%string 'Optional document type: "md" (default), "text", or "gmi"']]
   ==
 ++  required  ~['path' 'content']
 ++  handler
@@ -30,6 +30,8 @@
     (pure:m [%error 'Missing required arguments: path and content'])
   ?:  =('' u.content)
     (pure:m [%error 'Document content cannot be empty'])
+  ?:  (gth (met 3 u.content) 262.144)
+    (pure:m [%error 'Document content exceeds 256 KB limit'])
   =/  rel=(unit path)  (parse-key:lm u.raw-path)
   ?~  rel  (pure:m [%error (cat 3 'Invalid page path: ' u.raw-path)])
   ;<  exists=(unit [rev=@ud src=@t])  bind:m  (read-page-head:lm u.rel)
@@ -41,11 +43,10 @@
     ?+  typ  %$
       %'md'    %md
       %'text'  %text
-      %'html'  %html
       %'gmi'   %gmi
     ==
   ?:  =(%$ kind)
-    (pure:m [%error (cat 3 'Unsupported document type (use md, text, html, or gmi): ' typ)])
+    (pure:m [%error (cat 3 'Unsupported document type (use md, text, or gmi): ' typ)])
   =/  src=@t  (wrap-page:lm kind u.content)
   ;<  err=(unit tang)  bind:m  (poke-eval:lm [%make-new u.rel src 'ai-assistant'])
   ?^  err

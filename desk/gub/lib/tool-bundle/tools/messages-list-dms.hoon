@@ -49,6 +49,10 @@
     ?.  (fall has-book %.n)
       (pure:(fiber:fiber:nexus ,(each json @t)) [%| 'no contacts'])
     (scry-json:msg /gx/contacts/v1/book/json)
+  ::  If contacts scry timed out, abort before issuing another %json scry so a
+  ::  late contacts reply can never be consumed as chat changes.
+  ?:  &(?=(%| -.book) =('scry timed out after 15 seconds' p.book))
+    (pure:m [%error 'Contacts scry timed out; please retry listing DMs'])
   =/  nick
     |=  s=@t
     ^-  @t

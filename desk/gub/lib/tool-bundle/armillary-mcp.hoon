@@ -117,7 +117,7 @@
   ;<  view=(unit json)    bind:m  (peek-json base %'view.json')
   ;<  vend=(unit json)    bind:m  (peek-json base %'vendor.json')
   ;<  our=@p              bind:m  get-our:io
-  =/  our-txt=@t  (scot %p our)
+  =/  our-txt=@ta  (scot %p our)
   =/  inf-j=json   (fall inf ~)
   =/  view-j=json  (fall view ~)
   =/  vend-j=json  (fall vend ~)
