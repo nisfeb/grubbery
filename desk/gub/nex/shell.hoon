@@ -252,9 +252,11 @@
           ::  +read-launcher supplies the defaults, so a setting nobody has
           ::  touched is not written down.
           [%fall %& [/ %'launcher.json'] [[/ %json] [%o ~]]]
-          ::  ask-conversations.json: persisted two-pane AI conversations and
-          ::  optional folders/projects, owned by this ship's shell.
+          ::  ask-conversations.json: folders for saved AI chats, and the
+          ::  chats saved before each had its own file. /ask/<id>.json holds
+          ::  one chat, so saving it does not rewrite the others.
           [%fall %& [/ %'ask-conversations.json'] [[/ %json] empty-conv-store:helper]]
+          [%fall %| /ask empty-dir:loader]
           ::  hidden-tiles.json: the user's launcher preference — the set of
           ::  tile names hidden from the home grid, toggled from the UI. This
           ::  replaces the old hardcoded hidden set (any tile can be hidden or
@@ -1219,8 +1221,14 @@
             ;<  ~  bind:m  (send-simple:http-res:io eyre-id [[404 ~] `(as-octs:mimes:html 'Not found')])
             (pure:m ~)
           =/  =mime  !<(mime (need-vase:tarball sang.fv))
+          =/  tag=@t  (rap 3 '"' (scot %uv (mug q.mime)) '"' ~)
           ;<  ~  bind:m
-            (send-simple:http-res:io eyre-id [[200 ~[['content-type' ctype]]] `q.mime])
+            %+  send-simple:http-res:io  eyre-id
+            ?:  =(`tag (get-header:http 'if-none-match' header-list.request.req))
+              (not-modified:http-utils tag)
+            %+  tagged:http-utils
+              [[200 ~[['content-type' ctype] ['cache-control' 'no-cache']]] `q.mime]
+            tag
           (pure:m ~)
         ::  /apps/grubbery/permits → the read-only permissions page
         ?:  ?=([%permits ~] suffix)
@@ -2967,8 +2975,9 @@
 ++  discover-desks
   =/  m  (fiber:fiber:nexus ,json)
   ^-  form:m
+  ::  names only: a full peek here reads every file of every app
   ;<  =view:nexus  bind:m
-    (peek:io [%& %| /apps/shell/desks] ~)
+    (peek-shallow:io [%& %| /apps/shell/desks] ~)
   ?.  ?=([%ball *] view)  (pure:m a+~)
   =/  apps=(list @ta)  ~(tap in ~(key by dir.ball.view))
   ;<  cards=(list json)  bind:m  (gather-desks apps)
@@ -3726,18 +3735,24 @@
     ?:  ?=([%apps @ %desk %data @ ~] root)
       `@ta`(crip "{(trip i.t.root)}/{(trip (app-slug leaf))}")
     (app-slug leaf)
-  ;<  kid-view=view:nexus  bind:m
-    (peek:io [%& %& [root %'tile.json']] `[/ %json])
-  ?.  ?=([%file *] kid-view)
-    $(roots t.roots)
-  =/  tiles=(list tile)  (tiles-from-sang slug sang.kid-view)
+  ::  one shallow peek gives the tile and the icon's name together
+  ;<  kid-root=view:nexus  bind:m  (peek-shallow:io [%& %| root] ~)
+  ?.  ?=([%ball *] kid-root)  $(roots t.roots)
+  =/  =lump:tarball  (fall fil.ball.kid-root *lump:tarball)
+  =/  own  (~(get by contents.lump) %'tile.json')
+  ?~  own  $(roots t.roots)
+  =/  s  (fiber:fiber:nexus ,(unit sang:tarball))
+  ;<  til=(unit sang:tarball)  bind:m
+    ?:  =([/ %json] p.sang.u.own)  (pure:s `sang.u.own)
+    ;<  kid-view=view:nexus  bind:s
+      (peek:io [%& %& [root %'tile.json']] `[/ %json])
+    (pure:s ?.(?=([%file *] kid-view) ~ `sang.kid-view))
+  ?~  til  $(roots t.roots)
+  =/  tiles=(list tile)  (tiles-from-sang slug u.til)
   ?~  tiles  $(roots t.roots)
   ::  an app that ships an icon file gets it as the tile image, addressed
   ::  by its full nexus-root path.
-  ;<  kid-root=view:nexus  bind:m  (peek-shallow:io [%& %| root] ~)
   =/  icon=(unit @ta)
-    ?.  ?=([%ball *] kid-root)  ~
-    =/  =lump:tarball  (fall fil.ball.kid-root *lump:tarball)
     %-  ~(rep by contents.lump)
     |=  [[n=@ta s=sang:tarball g=? b=(unit tang)] out=(unit @ta)]
     ?^  out  out
@@ -5651,7 +5666,10 @@
       arm
   ==
 ::  +helper-fetch-in / +take-helper-fetch / +helper-fetch-post:
-::  bounded outbound JSON POST through /sys/iris with nonce-keyed timer
+::  bounded outbound JSON POST through /sys/iris with nonce-keyed timer.
+::  When the body asks for a stream, text goes to the browser as it
+::  arrives and .sent counts its bytes. The answer comes back as a plain
+::  completion either way.
 ::
 +$  helper-fetch-in
   $%  [%cancel ~]
@@ -5681,7 +5699,7 @@
 ::
 ++  helper-fetch-post
   |=  [url=@t api-key=@t body=json span=@dr eyre-ping=(unit @ta)]
-  =/  m  (fiber:fiber:nexus ,[kind=?(%ok %cancel %timeout) status=@ud body=@t])
+  =/  m  (fiber:fiber:nexus ,[kind=?(%ok %cancel %timeout) status=@ud body=@t sent=@ud])
   ^-  form:m
   =/  heads=(list [@t @t])
     :~  ['content-type' 'application/json']
@@ -5706,6 +5724,13 @@
     ;<  ~  bind:u  (cancel-timer:io dead-wir)
     ?~  ping-wir  (pure:u ~)
     (cancel-timer:io u.ping-wir)
+  =/  hard-end=@da  (add now ~m4)
+  =/  buf=@t  ''
+  =/  consumed=@ud  0
+  =/  sent=@ud  0
+  =/  moved=?  |
+  =/  thought=?  |
+  =|  turn=sse-turn:helper
   |-  ^-  form:m
   ;<  got=helper-fetch-in  bind:m  (take-helper-fetch dead-wir ping-wir)
   ?:  ?=(%ping -.got)
@@ -5719,16 +5744,52 @@
     $
   ?:  ?=(%cancel -.got)
     ;<  ~  bind:m  cancel-both
-    (pure:m [%cancel 0 ''])
+    (pure:m [%cancel 0 '' sent])
   ?:  ?=(%timeout -.got)
+    ;<  t=@da  bind:m  get-time:io
+    ::  an answer still arriving gets more time, up to the hard end
+    ?:  &(moved (lth t hard-end))
+      ;<  ~  bind:m  (set-timer:io dead-wir (min hard-end (add t ~m1)))
+      $(moved |)
     ;<  ~  bind:m  cancel-both
-    (pure:m [%timeout 0 ''])
+    (pure:m [%timeout 0 '' sent])
   =/  r=client-response:iris  resp.got
-  ?:  ?=(%progress -.r)  $
+  ?:  ?=(%progress -.r)
+    =/  ok=?  =(2 (div status-code.response-header.r 100))
+    ?.  &(ok ?=(^ incremental.r) ?=(^ eyre-ping))  $(moved &)
+    =/  got=[rest=@t deltas=(list sse-delta:helper)]
+      (parse-sse-chunk:helper buf q.u.incremental.r)
+    =/  text=@t
+      %+  rap  3
+      %+  murn  deltas.got
+      |=(d=sse-delta:helper ?.(?=(%text -.d) ~ `text.d))
+    =/  think=?
+      &(!thought (lien deltas.got |=(d=sse-delta:helper ?=(%thinking -.d))))
+    ;<  ~  bind:m
+      ?.  think  (pure:u ~)
+      (send-helper-sse u.eyre-ping 'thinking' [%o ~])
+    ;<  ~  bind:m  (send-helper-text u.eyre-ping text)
+    %=  $
+      moved     &
+      buf       rest.got
+      consumed  (add consumed p.u.incremental.r)
+      sent      (add sent (met 3 text))
+      thought   |(thought think)
+      turn      (fold-sse:helper deltas.got turn)
+    ==
   ;<  ~  bind:m  cancel-both
-  ?.  ?=(%finished -.r)  (pure:m [%cancel 0 ''])
+  ?.  ?=(%finished -.r)  (pure:m [%cancel 0 '' sent])
+  =/  sc=@ud  status-code.response-header.r
   =/  txt=@t  ?~(full-file.r '' q.data.u.full-file.r)
-  (pure:m [%ok status-code.response-header.r txt])
+  =/  typ=@t
+    (fall (get-header:http 'content-type' headers.response-header.r) '')
+  ?.  &(=(2 (div sc 100)) =('text/event-stream' (end [3 17] typ)))
+    (pure:m [%ok sc txt sent])
+  ::  a runtime that waits for the whole answer gives it all here
+  =/  len=@ud  ?~(full-file.r 0 p.data.u.full-file.r)
+  =.  turn
+    (fold-sse:helper (sse-finished-deltas:helper buf consumed len txt) turn)
+  (pure:m [%ok sc (sse-completion:helper turn) sent])
 ::  +helper-fetch-get: bounded outbound authenticated GET through /sys/iris
 ::
 ++  helper-fetch-get
@@ -5800,17 +5861,14 @@
   ^-  form:m
   =/  ev=sse-event:http-utils  [~ `event ~[(en:json:html jon)]]
   (send-data:http-res:io eyre-id `(sse-encode:http-utils ~[ev]))
-::  +emit-helper-chunks: stream a list of UTF-8 text chunks as SSE deltas
+::  +send-helper-text: send answer text as one SSE delta, or nothing if empty
 ::
-++  emit-helper-chunks
-  |=  [eyre-id=@ta chunks=(list @t)]
+++  send-helper-text
+  |=  [eyre-id=@ta txt=@t]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
-  |-  ^-  form:m
-  ?~  chunks  (pure:m ~)
-  ;<  ~  bind:m
-    (send-helper-sse eyre-id 'delta' (pairs:enjs:format ~[['text' s+i.chunks]]))
-  $(chunks t.chunks)
+  ?:  =('' txt)  (pure:m ~)
+  (send-helper-sse eyre-id 'delta' (pairs:enjs:format ~[['text' s+txt]]))
 ::  +helper-upstream-error-msg: extract readable, length-capped error text
 ::  from an upstream HTTP error (uses generic copy on 401/403 so masked key
 ::  fragments from providers are never echoed to the browser).
@@ -5848,50 +5906,14 @@
   =?  fields  ?=(^ usage)
     (snoc fields ['usage' (usage-json:helper u.usage)])
   (pairs:enjs:format fields)
-::  +apply-sse-deltas: emit text deltas live and fold metadata/usage/errors
+::  +stream-without-tools: one answer from a provider that refused tools,
+::  streamed when the body asks for it.
 ::
-++  apply-sse-deltas
-  |=  $:  eyre-id=@ta
-          ds=(list sse-delta:helper)
-          sent=?
-          used-model=@t
-          truncated=?
-          usage=(unit chat-usage:helper)
-          stream-err=@t
-      ==
-  =/  m
-    (fiber:fiber:nexus ,[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t])
-  ^-  form:m
-  |-  ^-  form:m
-  ?~  ds  (pure:m [sent used-model truncated usage stream-err])
-  ?-    -.i.ds
-      %text
-    ;<  ~  bind:m
-      (send-helper-sse eyre-id 'delta' (pairs:enjs:format ~[['text' s+text.i.ds]]))
-    $(ds t.ds, sent &)
-      %thinking
-    ;<  ~  bind:m
-      (send-helper-sse eyre-id 'thinking' (pairs:enjs:format ~[['text' s+text.i.ds]]))
-    $(ds t.ds)
-      %model
-    $(ds t.ds, used-model model.i.ds)
-      %finish
-    $(ds t.ds, truncated |(truncated (is-truncated-finish:helper reason.i.ds)))
-      %usage
-    $(ds t.ds, usage `usage.i.ds)
-      %error
-    $(ds t.ds, stream-err (sanitize-upstream-error:helper msg.i.ds))
-      %done
-    $(ds t.ds)
-  ==
-::  +stream-via-nonstreaming: call non-streaming upstream (Armillary proxy
-::  mode or fallback) with SSE keepalive heartbeats and stream UTF-8 chunks.
-::
-++  stream-via-nonstreaming
+++  stream-without-tools
   |=  [eyre-id=@ta arm=armillary-state:helper aname=@t req-model=@t body=json]
   =/  m  (fiber:fiber:nexus ,~)
   ^-  form:m
-  ;<  res=[kind=?(%ok %cancel %timeout) status=@ud body=@t]  bind:m
+  ;<  res=[kind=?(%ok %cancel %timeout) status=@ud body=@t sent=@ud]  bind:m
     (helper-fetch-post (chat-url:helper base-url.arm) key.arm body ~m2 `eyre-id)
   ;<  after=armillary-state:helper  bind:m  read-armillary-state
   ?:  ?=(%timeout kind.res)
@@ -5933,172 +5955,12 @@
           ['status' (status-json-with-name:helper after aname)]
       ==
     (send-kick:http-res:io eyre-id)
-  =/  chunks=(list @t)  (chunk-text-utf8:helper answer.p.reply 32)
-  ;<  ~  bind:m  (emit-helper-chunks eyre-id chunks)
+  ;<  ~  bind:m  (send-helper-text eyre-id (rsh [3 sent.res] answer.p.reply))
   =/  used-model=@t
     ?:(=('' model.p.reply) req-model model.p.reply)
   ;<  ~  bind:m
     %^  send-helper-sse  eyre-id  'done'
     (helper-done-json used-model truncated.p.reply usage.p.reply after aname ~ |)
-  (send-kick:http-res:io eyre-id)
-::  +stream-via-upstream-sse: stream live tokens from a streaming-capable
-::  upstream (Armillary lease / OpenRouter) via /sys/iris %progress events,
-::  with 15s SSE keepalive heartbeats, a 60s idle timeout (3m overall cap),
-::  full %finished tail flushing, and non-streaming fallback on 400/422/501.
-::
-++  stream-via-upstream-sse
-  |=  $:  eyre-id=@ta
-          arm=armillary-state:helper
-          aname=@t
-          req-model=@t
-          stream-body=json
-          fallback-body=json
-      ==
-  =/  m  (fiber:fiber:nexus ,~)
-  ^-  form:m
-  =/  heads=(list [@t @t])
-    :~  ['content-type' 'application/json']
-        ['accept' 'text/event-stream']
-        ['authorization' (rap 3 'Bearer ' key.arm ~)]
-    ==
-  =/  req=request:http
-    [%'POST' (chat-url:helper base-url.arm) heads `(as-octs:mimes:html (en:json:html stream-body))]
-  ;<  dead-wir=wire  bind:m  (nonce:io /helper-stream)
-  ;<  ping-wir=wire  bind:m  (nonce:io /helper-stream-ping)
-  ;<  ~  bind:m  (send-request:io req)
-  ;<  start=@da  bind:m  get-time:io
-  =/  hard-end=@da  (add start ~m3)
-  ;<  ~  bind:m  (set-timer:io dead-wir (min hard-end (add start ~m1)))
-  ;<  ~  bind:m  (set-timer:io ping-wir (add start ~s15))
-  =/  cancel-both
-    =/  cm  (fiber:fiber:nexus ,~)
-    ^-  form:cm
-    ;<  ~  bind:cm  (cancel-timer:io dead-wir)
-    (cancel-timer:io ping-wir)
-  =/  buf=@t  ''
-  =/  consumed=@ud  0
-  =/  sent=?  |
-  =/  used-model=@t  req-model
-  =/  truncated=?  |
-  =/  usage=(unit chat-usage:helper)  ~
-  =/  stream-err=@t  ''
-  |-  ^-  form:m
-  ;<  got=helper-fetch-in  bind:m  (take-helper-fetch dead-wir `ping-wir)
-  ?:  ?=(%ping -.got)
-    ;<  ~  bind:m  (send-data:http-res:io eyre-id `sse-keep-alive:http-utils)
-    ;<  t=@da  bind:m  get-time:io
-    ;<  ~  bind:m  (set-timer:io ping-wir (add t ~s15))
-    $
-  ?:  ?=(%timeout -.got)
-    ;<  ~  bind:m  cancel-both
-    ;<  after=armillary-state:helper  bind:m  read-armillary-state
-    ;<  ~  bind:m
-      %^  send-helper-sse  eyre-id  'error'
-      %-  pairs:enjs:format
-      :~  ['error' s+'The inference provider stopped responding before finishing the reply.']
-          ['partial' b+sent]
-          ['code' (numb:enjs:format 504)]
-          ['status' (status-json-with-name:helper after aname)]
-      ==
-    (send-kick:http-res:io eyre-id)
-  ?:  ?=(%cancel -.got)
-    ;<  ~  bind:m  cancel-both
-    ;<  after=armillary-state:helper  bind:m  read-armillary-state
-    ;<  ~  bind:m
-      %^  send-helper-sse  eyre-id  'error'
-      %-  pairs:enjs:format
-      :~  ['error' s+'Could not reach the inference provider. Check Armillary\'s connection and public URL.']
-          ['partial' b+sent]
-          ['code' (numb:enjs:format 502)]
-          ['status' (status-json-with-name:helper after aname)]
-      ==
-    (send-kick:http-res:io eyre-id)
-  =/  r=client-response:iris  resp.got
-  ?:  ?=(%progress -.r)
-    ;<  t=@da  bind:m  get-time:io
-    ;<  ~  bind:m  (cancel-timer:io dead-wir)
-    ;<  ~  bind:m  (set-timer:io dead-wir (min hard-end (add t ~m1)))
-    =/  sc=@ud  status-code.response-header.r
-    ?.  &((gte sc 200) (lth sc 300) ?=(^ incremental.r))  $
-    =/  next-consumed=@ud  (add consumed p.u.incremental.r)
-    =/  parsed=[rest=@t deltas=(list sse-delta:helper)]
-      (parse-sse-chunk:helper buf q.u.incremental.r)
-    ;<  st=[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t]
-      bind:m
-      (apply-sse-deltas eyre-id deltas.parsed sent used-model truncated usage stream-err)
-    $(buf rest.parsed, consumed next-consumed, sent sent.st, used-model used-model.st, truncated truncated.st, usage usage.st, stream-err stream-err.st)
-  ;<  ~  bind:m  cancel-both
-  ?.  ?=(%finished -.r)
-    ;<  after=armillary-state:helper  bind:m  read-armillary-state
-    ;<  ~  bind:m
-      %^  send-helper-sse  eyre-id  'error'
-      %-  pairs:enjs:format
-      :~  ['error' s+'Could not reach the inference provider.']
-          ['partial' b+sent]
-          ['code' (numb:enjs:format 502)]
-          ['status' (status-json-with-name:helper after aname)]
-      ==
-    (send-kick:http-res:io eyre-id)
-  =/  sc=@ud  status-code.response-header.r
-  =/  full-len=@ud  ?~(full-file.r 0 p.data.u.full-file.r)
-  =/  full-txt=@t   ?~(full-file.r '' q.data.u.full-file.r)
-  ?.  &((gte sc 200) (lth sc 300))
-    ::  If upstream rejected stream=true before any token went out, fall back cleanly
-    ?:  &(!sent |(=(400 sc) =(422 sc) =(501 sc)))
-      (stream-via-nonstreaming eyre-id arm aname req-model fallback-body)
-    ;<  after=armillary-state:helper  bind:m  read-armillary-state
-    =/  [code=@ud msg=@t]  (helper-upstream-error-msg sc full-txt)
-    ;<  ~  bind:m
-      %^  send-helper-sse  eyre-id  'error'
-      %-  pairs:enjs:format
-      :~  ['error' s+msg]
-          ['partial' b+sent]
-          ['code' (numb:enjs:format code)]
-          ['status' (status-json-with-name:helper after aname)]
-      ==
-    (send-kick:http-res:io eyre-id)
-  ::  2xx finished: always flush any unconsumed tail bytes from full-file plus buf
-  =/  tail-ds=(list sse-delta:helper)
-    (sse-finished-deltas:helper buf consumed full-len full-txt)
-  ;<  st=[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t]
-    bind:m
-    ?^  tail-ds
-      (apply-sse-deltas eyre-id tail-ds sent used-model truncated usage stream-err)
-    ?:  |(sent !=('' stream-err))
-      (pure:(fiber:fiber:nexus ,[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t]) [sent used-model truncated usage stream-err])
-    ::  Upstream ignored stream=true and returned a plain JSON completion
-    =/  rep=(each [answer=@t model=@t truncated=? usage=(unit chat-usage:helper)] @t)
-      (parse-chat-reply-full:helper full-txt)
-    ?:  ?=(%| -.rep)
-      (pure:(fiber:fiber:nexus ,[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t]) [| used-model truncated usage p.rep])
-    ;<  ~  bind:(fiber:fiber:nexus ,[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t])
-      (emit-helper-chunks eyre-id (chunk-text-utf8:helper answer.p.rep 32))
-    =/  m-out=@t  ?:(=('' model.p.rep) used-model model.p.rep)
-    (pure:(fiber:fiber:nexus ,[sent=? used-model=@t truncated=? usage=(unit chat-usage:helper) stream-err=@t]) [& m-out truncated.p.rep usage.p.rep ''])
-  ;<  after=armillary-state:helper  bind:m  read-armillary-state
-  ?.  =('' stream-err.st)
-    ;<  ~  bind:m
-      %^  send-helper-sse  eyre-id  'error'
-      %-  pairs:enjs:format
-      :~  ['error' s+stream-err.st]
-          ['partial' b+sent.st]
-          ['code' (numb:enjs:format 502)]
-          ['status' (status-json-with-name:helper after aname)]
-      ==
-    (send-kick:http-res:io eyre-id)
-  ?.  sent.st
-    ;<  ~  bind:m
-      %^  send-helper-sse  eyre-id  'error'
-      %-  pairs:enjs:format
-      :~  ['error' s+'provider returned an empty answer']
-          ['code' (numb:enjs:format 502)]
-          ['status' (status-json-with-name:helper after aname)]
-      ==
-    (send-kick:http-res:io eyre-id)
-  =/  final-model=@t  ?:(=('' used-model.st) req-model used-model.st)
-  ;<  ~  bind:m
-    %^  send-helper-sse  eyre-id  'done'
-    (helper-done-json final-model truncated.st usage.st after aname ~ |)
   (send-kick:http-res:io eyre-id)
 ::  ── AI MCP Tool Discovery, Execution, Confirmations & Agentic Loop ──
 ::
@@ -6531,7 +6393,8 @@
     !(is-mutating-tool:sfs (gs:helper fn 'name'))
   =/  all-tools=json
     [%a (weld (turn builtin-specs openai-tool-json:helper) sandbox-list)]
-  =/  msgs=(list json)  (build-initial-messages:helper sys hist prompt)
+  =/  msgs=(list json)  %-  build-initial-messages:helper
+    [sys hist prompt &(or-style =('anthropic/' (end [3 10] req-model)))]
   =/  round=@ud         0
   =/  calls-used=@ud    0
   =/  step-seq=@ud      0
@@ -6542,14 +6405,22 @@
   =|  updated-set=(set @ta)
   =|  rev-events=(list json)
   =|  rev-confirms=(list json)
+  =/  say
+    |=  text=@t
+    =/  u  (fiber:fiber:nexus ,~)
+    ^-  form:u
+    ?.  emit-sse  (pure:u ~)
+    (send-helper-text eyre-id text)
   |-  ^-  form:m
   ;<  now=@da  bind:m  get-time:io
   ?:  &(!final-only (gth now deadline))
-    (pure:m [%ok 'Stopped because the turn reached the four-minute time limit. Ask a follow-up to continue.' used-model & total-usage (flop rev-events) (flop rev-confirms) (sort ~(tap in updated-set) aor) read-private])
+    =/  late=@t  'Stopped because the turn reached the four-minute time limit. Ask a follow-up to continue.'
+    ;<  ~  bind:m  (say late)
+    (pure:m [%ok late used-model & total-usage (flop rev-events) (flop rev-confirms) (sort ~(tap in updated-set) aor) read-private])
   =/  choice=@t  ?:(final-only 'none' 'auto')
   =/  body=json
-    (build-messages-body-choice-opts:helper used-model msgs `all-tools choice 8.192 eff or-style)
-  ;<  res=[kind=?(%ok %cancel %timeout) status=@ud body=@t]  bind:m
+    (build-messages-body-choice-opts:helper used-model msgs `all-tools choice 8.192 eff or-style &(emit-sse (supports-upstream-stream:helper arm)))
+  ;<  res=[kind=?(%ok %cancel %timeout) status=@ud body=@t sent=@ud]  bind:m
     (helper-fetch-post (chat-url:helper base-url.arm) key.arm body ~m2 ?:(emit-sse `eyre-id ~))
   ?:  ?=(%timeout kind.res)
     (pure:m [%err 504 'No answer from the inference provider within two minutes.'])
@@ -6572,6 +6443,7 @@
       ?:  &(=('' content.rep) ?=(^ rev-confirms))
         'Please review and confirm the action below.'
       content.rep
+    ;<  ~  bind:m  (say (rsh [3 sent.res] final-txt))
     (pure:m [%ok final-txt nm truncated.rep nu (flop rev-events) (flop rev-confirms) (sort ~(tap in updated-set) aor) read-private])
   =/  call-list=(list tool-call:helper)  calls.rep
   ::  Never execute partial/malformed JSON arguments
@@ -6585,8 +6457,12 @@
       %^  build-tool-result-msg:helper  id.c  name.c
       'Error: tool arguments were truncated or invalid JSON. Write smaller modular files or use sandbox_edit.'
     =/  merged=(list json)  (weld msgs1 err-msgs)
+    ::  text already shown is kept apart from the next try's
+    ;<  ~  bind:m  (say ?:(=(0 sent.res) '' '\0a\0a'))
     =/  hit-lim=?  |((gte +(round) max-rounds) (gth (estimate-msgs-bytes:helper merged) max-msg-bytes))
     $(round +(round), msgs merged, used-model nm, total-usage nu, final-only hit-lim)
+  ::  What the model says before its tools run, sent while they run
+  ;<  ~  bind:m  (say (rsh [3 sent.res] content.rep))
   =/  todo=(list tool-call:helper)  call-list
   =/  cur-msgs=(list json)  msgs1
   =/  cur-calls=@ud         calls-used
@@ -7030,15 +6906,50 @@
         ['x-content-type-options' 'nosniff']
     ==
   `bod
-::  +read-conv-store: read /ask-conversations.json with empty default
+::  +conv-road: where one saved chat lives
+::
+++  conv-road
+  |=  [rail=rail:tarball id=@t]
+  ^-  road:tarball
+  (nex-road:io rail [%& /ask (cat 3 id '.json')])
+::  +read-json-soft: a json grub, or ~ if it is missing or not json
+::
+++  read-json-soft
+  |=  =road:tarball
+  =/  m  (fiber:fiber:nexus ,(unit json))
+  ^-  form:m
+  ;<  got=view:nexus  bind:m  (peek:io road ~)
+  ?.  ?=([%file *] got)  (pure:m ~)
+  (pure:m (sang-json sang.got))
+::  +sang-json: json out of a grub, ~ if it is anything else
+::
+++  sang-json
+  |=  =sang:tarball
+  ^-  (unit json)
+  ?:  (is-boom:tarball sang)  ~
+  (mole |.(!<(json (need-vase:tarball sang))))
+::  +read-conv-base: folders, and chats from before each had its own file
+::
+++  read-conv-base
+  |=  rail=rail:tarball
+  =/  m  (fiber:fiber:nexus ,json)
+  ^-  form:m
+  ;<  cur=(unit json)  bind:m
+    (read-json-soft (nex-road:io rail [%& / %'ask-conversations.json']))
+  (pure:m ?:(?=([~ %o *] cur) u.cur empty-conv-store:helper))
+::  +read-conv-store: every saved chat and folder, newest first
 ::
 ++  read-conv-store
   |=  rail=rail:tarball
   =/  m  (fiber:fiber:nexus ,json)
   ^-  form:m
-  ;<  cur=(unit json)  bind:m
-    (peek-as:io (nex-road:io rail [%& / %'ask-conversations.json']) ,json)
-  (pure:m (fall cur empty-conv-store:helper))
+  ;<  base=json  bind:m  (read-conv-base rail)
+  ;<  got=view:nexus  bind:m  (peek:io (nex-road:io rail [%| /ask]) ~)
+  =/  files=(list json)
+    ?.  ?=([%ball *] got)  ~
+    %+  murn  ~(tap ba:tarball ball.got)
+    |=([* =sang:tarball] (sang-json sang))
+  (pure:m (merge-conv-store:helper base files))
 ::  +serve-helper-conversations-get: GET /apps/grubbery/helper/conversations
 ::
 ++  serve-helper-conversations-get
@@ -7061,8 +6972,15 @@
   =/  jon=json
     %+  fall  (de:json:html ?~(body.request.req '' q.u.body.request.req))
     *json
-  ;<  cur=json  bind:m  (read-conv-store rail)
-  =/  res=(each json @t)  (apply-conv-store-action:helper cur jon)
+  =/  id=@t
+    ?.  =('upsert-conversation' (gs:helper jon 'action'))  (gs:helper jon 'id')
+    (gs:helper (gj:helper jon 'conversation') 'id')
+  ;<  base=json  bind:m  (read-conv-base rail)
+  ;<  one=(unit json)  bind:m
+    ?.  (valid-store-id:helper id)  (pure:(fiber:fiber:nexus ,(unit json)) ~)
+    (read-json-soft (conv-road rail id))
+  =/  res=(each [base=(unit json) file=(unit json)] @t)
+    (plan-conv-store:helper base one jon)
   ?:  ?=(%| -.res)
     =/  code=@ud
       ?:  |(=('conversation not found' p.res) =('folder not found' p.res))  404
@@ -7070,9 +6988,43 @@
     %^  send-helper-json  eyre-id  code
     (pairs:enjs:format ~[['error' s+p.res]])
   ;<  ~  bind:m
+    ?~  base.p.res  (pure:(fiber:fiber:nexus ,~) ~)
     %+  over:io  (nex-road:io rail [%& / %'ask-conversations.json'])
-    [[/ %json] p.res]
-  (send-helper-json eyre-id 200 p.res)
+    [[/ %json] u.base.p.res]
+  ;<  ~  bind:m
+    ?~  file.p.res  (pure:(fiber:fiber:nexus ,~) ~)
+    (over:io (conv-road rail id) [[/ %json] u.file.p.res])
+  ;<  ~  bind:m
+    ?.  &(?=(^ one) =('delete-conversation' (gs:helper jon 'action')))
+      (pure:(fiber:fiber:nexus ,~) ~)
+    (cull:io (conv-road rail id))
+  ::  Only a new chat can push the store over its limit
+  ;<  ~  bind:m
+    ?.  &(?=(~ one) ?=(^ file.p.res))  (pure:(fiber:fiber:nexus ,~) ~)
+    (prune-convs rail id)
+  (send-helper-json eyre-id 200 (pairs:enjs:format ~[['ok' b+&]]))
+::  +prune-convs: keep the 100 newest chats, and always the one just saved
+::
+++  prune-convs
+  |=  [rail=rail:tarball keep=@t]
+  =/  m  (fiber:fiber:nexus ,~)
+  ^-  form:m
+  ;<  all=json  bind:m  (read-conv-store rail)
+  =/  ids=(list @t)  (skip (conv-ids:helper all) |=(i=@t =(i keep)))
+  =/  gone=(list @t)  (slag 99 ids)
+  ?:  =(~ gone)  (pure:m ~)
+  ;<  base=json  bind:m  (read-conv-base rail)
+  =/  left=(unit json)  (drop-convs:helper base (silt gone))
+  ;<  ~  bind:m
+    ?~  left  (pure:(fiber:fiber:nexus ,~) ~)
+    %+  over:io  (nex-road:io rail [%& / %'ask-conversations.json'])
+    [[/ %json] u.left]
+  |-  ^-  form:m
+  ?~  gone  (pure:m ~)
+  ?.  (valid-store-id:helper i.gone)  $(gone t.gone)
+  ::  soft: one still only in the base has no file to remove
+  ;<  *  bind:m  (cull-soft:io (conv-road rail i.gone))
+  $(gone t.gone)
 ::  +resolve-request-model: accept explicit validated model id (rejecting
 ::  disabled or transcription catalog rows) or Armillary default
 ::
@@ -7429,13 +7381,10 @@
   ?:  ?=(%fallback -.loop-res)
     =/  fallback-sys=@t
       (rap 3 sys `@t`10 `@t`10 'Note: Live tools are unavailable with this inference provider in this session. Answer as a read-only guide and never claim to have executed tools or modified state.' ~)
-    =/  nonstream-body=json
-      (build-chat-body-opts:helper req-model fallback-sys hist prompt | eff or-style)
-    ?:  (supports-upstream-stream:helper arm)
-      =/  stream-body=json
-        (build-chat-body-opts:helper req-model fallback-sys hist prompt & eff or-style)
-      (stream-via-upstream-sse eyre-id arm aname req-model stream-body nonstream-body)
-    (stream-via-nonstreaming eyre-id arm aname req-model nonstream-body)
+    %-  stream-without-tools
+    :*  eyre-id  arm  aname  req-model
+        (build-chat-body-opts:helper req-model fallback-sys hist prompt (supports-upstream-stream:helper arm) eff or-style)
+    ==
   ;<  after=armillary-state:helper  bind:m  read-armillary-state
   ?:  ?=(%err -.loop-res)
     ;<  ~  bind:m
@@ -7446,8 +7395,6 @@
           ['status' (status-json-with-name:helper after aname)]
       ==
     (send-kick:http-res:io eyre-id)
-  =/  chunks=(list @t)  (chunk-text-utf8:helper answer.loop-res 32)
-  ;<  ~  bind:m  (emit-helper-chunks eyre-id chunks)
   =/  used-model=@t
     ?:  !=('' model.loop-res)  model.loop-res
     ?:  !=('' req-model)  req-model
@@ -7543,7 +7490,7 @@
   =/  fallback-sys=@t
     (rap 3 sys `@t`10 `@t`10 'Note: Live tools are unavailable with this inference provider in this session. Answer as a read-only guide and never claim to have executed tools or modified state.' ~)
   =/  body=json  (build-chat-body-opts:helper req-model fallback-sys hist prompt | eff or-style)
-  ;<  res=[kind=?(%ok %cancel %timeout) status=@ud body=@t]  bind:m
+  ;<  res=[kind=?(%ok %cancel %timeout) status=@ud body=@t sent=@ud]  bind:m
     (helper-fetch-post (chat-url:helper base-url.arm) key.arm body ~m2 ~)
   ;<  after=armillary-state:helper  bind:m  read-armillary-state
   ?:  ?=(%timeout kind.res)

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { extendFakeNode } from './fake-dom-extras.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHELL_UI = path.join(ROOT, 'desk/gub/nex/shell/ui');
@@ -872,6 +873,7 @@ test('Home surface renders Pinned Apps above Today, wires App Drawer pin/unhide 
     querySelectorAll() { return []; }
     querySelector() { return null; }
   }
+  extendFakeNode(StubNode);
 
   const root = new StubNode('body');
   const reg = (id, tag = 'div') => {
@@ -1035,7 +1037,7 @@ test('Home surface renders Pinned Apps above Today, wires App Drawer pin/unhide 
     applyHelperStatus({ ready: true, configured: true, funded: true, free: true, balance_micro: 0, balance_text: 'Free (self-hosted)', mode: 'proxy', vendor: '~bus', model: 'qwen' });
   `, sandbox);
   assert.doesNotMatch(byId.get('helper-body').textContent, /Checking Armillary status/, 'async helperStatus re-renders open view out of loading spinner');
-  assert.match(byId.get('helper-body').textContent, /Ask AI/);
+  assert.match(byId.get('helper-body').textContent, /What can I help with/);
   vm.runInContext(`
     closeHelperNow();
     prefs.pinned = ['calendar', 'lattice'];
