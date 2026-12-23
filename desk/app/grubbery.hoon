@@ -5490,6 +5490,7 @@
     =.  pool  (~(lop of pool) dest-path)
     =.  this  (drop-bindings-of dest)
     =.  this  (drop-pages-of dest)
+    =.  this  (drop-requests-of dest)
     (load-ball-changes dest-path *bole:tarball %.y)
     ::
       %&
@@ -5500,6 +5501,7 @@
     =.  this  (nack-pool dest-path (~(dip of pool) dest-path) ~[leaf+"culled"])
     =.  this  (drop-bindings-of dest)
     =.  this  (drop-pages-of dest)
+    =.  this  (drop-requests-of dest)
     ::  Bump and remove from pool and ball
     (delete path.dest-rail name.dest-rail)
   ==
@@ -9819,6 +9821,33 @@
   |=  url=@t
   ^-  card
   [%pass /eyre-cache %arvo %e %set-response url ~]
+::  +drop-requests-of: cancel every outgoing HTTP request a culled grub
+::  still waits on, so the remote stops working (and billing) for an
+::  answer nobody will read. Lane %| names a subtree, %& one file.
+::
+++  drop-requests-of
+  |=  dest=lane:tarball
+  ^+  this
+  =/  st=iris-state:nexus  get-iris-state
+  =/  gone=(list wire)
+    %+  murn  ~(tap by requests.st)
+    |=  [=wire sender=rail:tarball url=@t]
+    ^-  (unit ^wire)
+    ?-  -.dest
+      %&  ?:(=(p.dest sender) `wire ~)
+      %|  ?:(=(p.dest (scag (lent p.dest) path.sender)) `wire ~)
+    ==
+  ?:  =(~ gone)  this
+  =.  requests.st
+    %+  roll  gone
+    |=  [=wire acc=_requests.st]
+    (~(del by acc) wire)
+  =.  this  (save-file iris-rail [[/ %iris-state] st])
+  %-  emit-cards
+  %+  turn  gone
+  |=  =wire
+  ^-  card
+  [%pass wire %arvo %i %cancel-request ~]
 ::  +refuse-page: why .sender may not cache a page at .url, or ~ if it
 ::  may. .have is the ledger's entry for .url.
 ::
@@ -10081,11 +10110,18 @@
   (enqu-take sender ~ ~ %pack orig-wire `err)
 ::  /sys/iris/ HTTP client service
 ::
+++  iris-rail  `rail:tarball`[/sys/iris %'main.iris-state']
+::
+++  get-iris-state
+  ^-  iris-state:nexus
+  =/  old=(unit sang:tarball)  (peek-grub-now iris-rail)
+  ?~  old  [%0 ~]
+  !<(iris-state:nexus (need-vase:tarball u.old))
+::
 ++  handle-iris-request
   |=  [sender=rail:tarball =wire vaz=vase]
   ^+  this
   =/  =request:http  !<(request:http vaz)
-  =/  iris-rail=rail:tarball  [/sys/iris %'main.iris-state']
   ::  Build iris wire: /iris/request/{path-len}/{path...}/{name}/{wire...}
   =/  iris-wire=path
     :-  %iris
@@ -10093,10 +10129,7 @@
     :-  (scot %ud (lent path.sender))
     (weld path.sender [name.sender wire])
   ::  Update state
-  =/  old=(unit sang:tarball)  (peek-grub-now iris-rail)
-  =/  st=iris-state:nexus
-    ?~  old  [%0 ~]
-    !<(iris-state:nexus (need-vase:tarball u.old))
+  =/  st=iris-state:nexus  get-iris-state
   =.  requests.st  (~(put by requests.st) iris-wire [sender url.request])
   =.  this  (save-file iris-rail [[/ %iris-state] st])
   (emit-card [%pass iris-wire %arvo %i %request request *outbound-config:iris])
@@ -10113,15 +10146,12 @@
   =/  from-name=@ta  i.rest
   =/  req-wire=wire  t.rest
   =/  sender=rail:tarball  [from-path from-name]
-  ::  Remove from state
-  =/  iris-rail=rail:tarball  [/sys/iris %'main.iris-state']
-  =/  iris-wire=path  [%iris %request segs]
-  =/  old=(unit sang:tarball)  (peek-grub-now iris-rail)
-  =/  st=iris-state:nexus
-    ?~  old  [%0 ~]
-    !<(iris-state:nexus (need-vase:tarball u.old))
-  =.  requests.st  (~(del by requests.st) iris-wire)
-  =.  this  (save-file iris-rail [[/ %iris-state] st])
+  ::  Remove from state once the request is over. A %progress is not the
+  ::  end: the entry stays, and nothing is written per piece.
+  =?  this  !?=(%progress -.client-response)
+    =/  st=iris-state:nexus  get-iris-state
+    =.  requests.st  (~(del by requests.st) [%iris %request segs])
+    (save-file iris-rail [[/ %iris-state] st])
   ::  Poke sender back with http-response
   =/  rel=from:fiber:nexus  (relativize-from:nexus sender iris-rail)
   (enqu-take sender ~ ~ %poke rel [[/ %http-response] client-response])
