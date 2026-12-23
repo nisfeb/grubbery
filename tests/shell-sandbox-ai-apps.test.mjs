@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
+import { extendFakeNode } from './fake-dom-extras.mjs';
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -92,6 +93,7 @@ function makeStudioEnv(opts = {}) {
     }
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   }
+  extendFakeNode(StubNode);
 
   const root = new StubNode('body');
   const reg = (id, tag = 'div') => {

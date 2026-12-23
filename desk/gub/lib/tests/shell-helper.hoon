@@ -270,19 +270,21 @@
     |=(n=@ud (jobj ~[['role' s+'user'] ['content' s+(crip (a-co:co n))]]))
   =/  hist9=(list chat-turn:helper)
     (parse-history:helper (jobj ~[['history' a+nine-turns]]))
-  =/  hist8=(list chat-turn:helper)
-    (parse-history:helper (jobj ~[['history' a+(scag 8 nine-turns)]]))
+  =/  long=json  (jobj ~[['role' s+'assistant'] ['content' s+(fil 3 11.000 'x')]])
+  =/  hist-long=(list chat-turn:helper)
+    (parse-history:helper (jobj ~[['history' a+(weld nine-turns (reap 5 long))]]))
   =/  body=json  (build-chat-body:helper 'stub/alpha' 'sys' hist 'how do I install apps?')
   =/  ok-raw=@t  '{"model":"stub/alpha","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Click Install (+)."}}]}'
   =/  cut-raw=@t  '{"model":"stub/alpha","choices":[{"finish_reason":"length","message":{"role":"assistant","content":"Partial..."}}]}'
   =/  arr-raw=@t  '{"model":"stub/alpha","choices":[{"message":{"content":[{"type":"text","text":"Line 1"},{"type":"text","text":"Line 2"}]}}]}'
   =/  err-raw=@t  '{"error":{"message":"balance: empty"}}'
   ;:  weld
-    ::  system role and empty content in history are stripped; max 8 turns kept
+    ::  system role and empty content are stripped; the newest turns that
+    ::  fit the byte budget stay whole
     (expect-eq:test !>(2) !>((lent hist)))
-    (expect-eq:test !>(8) !>((lent hist8)))
-    (expect-eq:test !>(8) !>((lent hist9)))
-    (expect-eq:test !>('2') !>(?~(hist9 '' content.i.hist9)))
+    (expect-eq:test !>(9) !>((lent hist9)))
+    (expect-eq:test !>(4) !>((lent hist-long)))
+    (expect-eq:test !>(11.000) !>((met 3 ?~(hist-long '' content.i.hist-long))))
     (expect-eq:test !>(`json`b+|) !>((gj:helper body 'stream')))
     (expect-eq:test !>(`json`~) !>((gj:helper body 'temperature')))
     (expect-eq:test !>(`json`s+'stub/alpha') !>((gj:helper body 'model')))
@@ -330,6 +332,39 @@
     (expect-eq:test !>(`json`~) !>((gj:helper sj 'base_url')))
     (expect:test !>(?=(^ (find "You are Nova. Ask Nova." named-prompt))))
   ==
+::  +test-sse-tool-calls: tool calls assembled from their pieces read the
+::  same as a plain completion, and a broken-off stream is cut short
+::
+++  test-sse-tool-calls
+  |.  ^-  tang
+  =/  nl=@t  `@t`10
+  =/  sse=@t
+    %+  rap  3
+    :~  'data: {"model":"m1","choices":[{"delta":{"content":"Let me "}}]}'  nl
+        'data: {"choices":[{"delta":{"content":"look."}}]}'  nl
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"apps_list","arguments":""}}]}}]}'  nl
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"b","function":{"name":"mcp_list_tools","arguments":"{\\"app\\":"}}]}}]}'  nl
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"\\"orrery\\"}"}}]}}]}'  nl
+    ==
+  =/  end=@t
+    %+  rap  3
+    :~  'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}'  nl
+        'data: [DONE]'  nl
+    ==
+  =/  read
+    |=  txt=@t
+    =/  ds=(list sse-delta:helper)
+      (sse-finished-deltas:helper '' 0 (met 3 txt) txt)
+    (parse-chat-turn:helper (sse-completion:helper (fold-sse:helper ds *sse-turn:helper)))
+  =/  calls=(list tool-call:helper)
+    :~  ['a' 'apps_list' '{}' ~ &]
+        ['b' 'mcp_list_tools' '{"app":"orrery"}' (my ~[['app' s+'orrery']]) &]
+    ==
+  ;:  weld
+    (expect-eq:test !>(`(each tool-turn-reply:helper @t)`[%& 'Let me look.' calls 'm1' | `[3 2 5]]) !>((read (cat 3 sse end))))
+    (expect-eq:test !>(`(each tool-turn-reply:helper @t)`[%& 'Let me look.' calls 'm1' & ~]) !>((read sse)))
+    (expect-eq:test !>(`(each tool-turn-reply:helper @t)`[%| 'boom']) !>((read (rap 3 sse 'data: {"error":{"message":"boom"}}' nl ~))))
+  ==
 ::  +test-streaming-sse-and-usage: incremental SSE parsing, usage, UTF-8 chunking
 ::
 ++  test-streaming-sse-and-usage
@@ -347,11 +382,6 @@
   =/  p1=[rest=@t deltas=(list sse-delta:helper)]  (parse-sse-chunk:helper '' c1)
   =/  p2=[rest=@t deltas=(list sse-delta:helper)]  (parse-sse-chunk:helper rest.p1 c2)
   =/  all-ds=(list sse-delta:helper)  (weld deltas.p1 deltas.p2)
-  ::  UTF-8 chunking preserves multibyte characters and reassembles identically
-  =/  em=@t  (crip (tufa ~[`@c`0x2014]))
-  =/  long-txt=@t
-    (rap 3 'Groundwire ships connect over Ames ' em ' add friends in Contacts and approve permissions in Permits.' ~)
-  =/  chunks=(list @t)  (chunk-text-utf8:helper long-txt 24)
   ::  CRLF split across chunks + lone CR + multibyte UTF-8 split across chunks
   =/  sp1=@t
     (rap 3 'data: {"choices":[{"delta":{"content":"a' `@t`0xe2 ~)
@@ -363,6 +393,7 @@
   =/  q2=[rest=@t deltas=(list sse-delta:helper)]  (parse-sse-chunk:helper rest.q1 sp2)
   =/  q3=[rest=@t deltas=(list sse-delta:helper)]  (parse-sse-chunk:helper rest.q2 sp3)
   =/  split-ds=(list sse-delta:helper)  :(weld deltas.q1 deltas.q2 deltas.q3)
+  =/  em=@t  (crip (tufa ~[`@c`0x2014]))
   =/  ab-em=@t  (rap 3 'a' em 'b' ~)
   ::  Iris %finished tail flushing (M1): progress consumed prefix, full-file has trailing delta + usage
   =/  prog-part=@t  (rap 3 'data: {"choices":[{"delta":{"content":"Hi"}}]}' `@t`10 'data: {"choices":[{"del' ~)
@@ -381,8 +412,6 @@
     (expect-eq:test !>(~) !>(deltas.p1))
     (expect-eq:test !>('') !>(rest.p2))
     (expect-eq:test !>(`(list sse-delta:helper)`~[[%model 'm1'] [%text 'Hello '] [%text 'world!'] [%finish 'stop'] [%usage [10 5 15]] [%done ~]]) !>(all-ds))
-    (expect:test !>((gth (lent chunks) 2)))
-    (expect-eq:test !>(long-txt) !>((rap 3 chunks)))
     (expect-eq:test !>(`(list sse-delta:helper)`~[[%text ab-em] [%error 'provider error'] [%finish 'content_filter']]) !>(split-ds))
     (expect-eq:test !>(`(list sse-delta:helper)`~[[%text 'Hi']]) !>(deltas.pr))
     (expect-eq:test !>(`(list sse-delta:helper)`~[[%text ' there'] [%usage [3 2 5]] [%done ~]]) !>(tail-ds))
@@ -393,10 +422,6 @@
     (expect-eq:test !>(`(unit chat-usage:helper)`[~ [1 0 0]]) !>((parse-usage:helper (jobj ~[['usage' (jobj ~[['prompt_tokens' n+'1'] ['completion_tokens' n+'0'] ['total_tokens' n+'0']])]]))))
     (expect-eq:test !>(`(unit chat-usage:helper)`[~ [0 1 0]]) !>((parse-usage:helper (jobj ~[['usage' (jobj ~[['prompt_tokens' n+'0'] ['completion_tokens' n+'1'] ['total_tokens' n+'0']])]]))))
     (expect-eq:test !>(`(unit chat-usage:helper)`[~ [0 0 1]]) !>((parse-usage:helper (jobj ~[['usage' (jobj ~[['prompt_tokens' n+'0'] ['completion_tokens' n+'0'] ['total_tokens' n+'1']])]]))))
-    (expect-eq:test !>(`(list @t)`~['abcd']) !>((chunk-text-utf8:helper 'abcd' 4)))
-    (expect-eq:test !>(`(list @t)`~[(crip "abcdef\0a") 'ghij']) !>((chunk-text-utf8:helper (crip "abcdef\0aghij") 4)))
-    (expect-eq:test !>(`(list @t)`~['abcd ' 'efgh']) !>((chunk-text-utf8:helper 'abcd efgh' 4)))
-    (expect-eq:test !>(`(list @t)`~[bad-utf8]) !>((chunk-text-utf8:helper bad-utf8 4)))
     (expect-eq:test !>(%.y) !>((is-truncated-finish:helper 'length')))
     (expect-eq:test !>(%.y) !>((is-truncated-finish:helper 'content_filter')))
     (expect-eq:test !>(%.y) !>((is-truncated-finish:helper 'error')))
@@ -618,6 +643,62 @@
     (expect-eq:test !>('Renamed chat') !>((gs:helper (snag 0 c4) 'title')))
     (expect-eq:test !>('') !>((gs:helper (snag 0 c4) 'folder_id')))
   ==
+::  +test-conv-files: one file per chat over an older all-in-one store
+::
+++  test-conv-files
+  |.  ^-  tang
+  =/  conv
+    |=  [id=@t title=@t at=@t folder=@t]
+    ^-  json
+    %-  jobj
+    :~  ['id' s+id]
+        ['title' s+title]
+        ['folder_id' s+folder]
+        ['updated_at' n+at]
+        ['turns' a+~[(jobj ~[['role' s+'user'] ['content' s+'hi']])]]
+    ==
+  =/  base=json
+    %-  jobj
+    :~  ['folders' a+~[(jobj ~[['id' s+'f1'] ['name' s+'Work']])]]
+        ['conversations' a+~[(conv 'a' 'old a' '10' 'f1') (conv 'b' 'old b' '20' 'gone')]]
+    ==
+  =/  new-a=json  (conv 'a' 'new a' '30' 'f1')
+  =/  seen=json  %+  merge-conv-store:helper  base
+    ~[new-a s+'junk' ~ (jobj ~[['id' s+'c'] ['turns' s+'x']])]
+  =/  rows=(list json)  (ga:helper seen 'conversations')
+  =/  plan
+    |=  [one=(unit json) req=json]
+    ^-  [base=(unit json) file=(unit json)]
+    =/  res  (plan-conv-store:helper base one req)
+    ?>(?=(%& -.res) p.res)
+  =/  up  (plan ~ (jobj ~[['action' s+'upsert-conversation'] ['conversation' new-a]]))
+  =/  ren-req=json
+    (jobj ~[['action' s+'rename-conversation'] ['id' s+'a'] ['title' s+'T']])
+  =/  ren  (plan `new-a ren-req)
+  =/  ren-old  (plan ~ ren-req)
+  =/  del  (plan `new-a (jobj ~[['action' s+'delete-conversation'] ['id' s+'a']]))
+  =/  del-new  (plan ~ (jobj ~[['action' s+'delete-conversation'] ['id' s+'z']]))
+  =/  mov  (plan-conv-store:helper base `new-a (jobj ~[['action' s+'move-conversation'] ['id' s+'a'] ['folder_id' s+'nope']]))
+  =/  fold  (plan ~ (jobj ~[['action' s+'delete-folder'] ['id' s+'f1']]))
+  ;:  weld
+    ::  the file wins, bad files are skipped, a lost folder reads as none
+    (expect-eq:test !>(`(list @t)`~['a' 'b']) !>((conv-ids:helper seen)))
+    (expect-eq:test !>('new a') !>((gs:helper (snag 0 rows) 'title')))
+    (expect-eq:test !>('f1') !>((gs:helper (snag 0 rows) 'folder_id')))
+    (expect-eq:test !>('') !>((gs:helper (snag 1 rows) 'folder_id')))
+    (expect-eq:test !>(0) !>((lent (conv-ids:helper (merge-conv-store:helper s+'junk' ~)))))
+    ::  saving or renaming a chat with a file leaves the base alone
+    (expect-eq:test !>(%.y) !>(&(?=(~ base.up) ?=(^ file.up))))
+    (expect-eq:test !>('T') !>((gs:helper (fall file.ren ~) 'title')))
+    (expect-eq:test !>(%.y) !>(?=(~ base.ren)))
+    ::  one still in the base is renamed there
+    (expect-eq:test !>(%.y) !>(&(?=(^ base.ren-old) ?=(~ file.ren-old))))
+    ::  deleting drops the base copy too, or it would come back
+    (expect-eq:test !>(`(list @t)`~['b']) !>((conv-ids:helper (fall base.del ~))))
+    (expect-eq:test !>(%.y) !>(&(?=(~ base.del-new) ?=(~ file.del-new))))
+    (expect-eq:test !>(%.n) !>(?=(%& -.mov)))
+    (expect-eq:test !>(0) !>((lent (ga:helper (fall base.fold ~) 'folders'))))
+  ==
 ::  +test-ai-tool-policy: block wallet/seed/secret, raw kernel, unknown bare
 ::  tools, wrapper bypasses, and nested mcp_call_tool; allow vetted tools.
 ::
@@ -809,7 +890,7 @@
 ::
 ++  test-tool-call-codecs
   |.  ^-  tang
-  =/  msgs=(list json)  (build-tool-messages:helper 'sys' ~ 'check my balance')
+  =/  msgs=(list json)  (build-initial-messages:helper 'sys' ~ 'check my balance' |)
   =/  body-t=json  (build-chat-body-msgs:helper 'stub/alpha' msgs builtin-ai-tools:helper |)
   =/  body-nt=json  (build-chat-body-msgs:helper 'stub/alpha' msgs ~ |)
   =/  tc-raw=@t
@@ -828,6 +909,22 @@
     (expect:test !>(?=(~ (find "secret-val" (trip (gs:helper tr-msg 'content'))))))
     (expect:test !>(?=(^ (find "$4.82" (trip (gs:helper tr-msg 'content'))))))
   ==
+::  +test-cached-system: the fixed guide is marked, the snapshot is not
+::
+++  test-cached-system
+  |.  ^-  tang
+  =/  sys=@t  (rap 3 'Guide.' `@t`10 `@t`10 '## Current Ship Snapshot' `@t`10 'balance $1' ~)
+  =/  parts=(list json)
+    =/  j=json  (cached-system:helper sys)
+    ?>(?=([%a *] j) p.j)
+  =/  whole=json  (cached-system:helper 'Guide.')
+  ;:  weld
+    (expect-eq:test !>(2) !>((lent parts)))
+    (expect-eq:test !>(sys) !>((rap 3 (turn parts |=(p=json (gs:helper p 'text'))))))
+    (expect-eq:test !>('ephemeral') !>((gs:helper (gj:helper (snag 0 parts) 'cache_control') 'type')))
+    (expect-eq:test !>(`json`~) !>((gj:helper (snag 1 parts) 'cache_control')))
+    (expect-eq:test !>(1) !>(?>(?=([%a *] whole) (lent p.whole))))
+  ==
 ::  +test-tool-calling-codecs: OpenAI tool_calls parsing, message building,
 ::  active-app context injection, and cumulative token usage
 ::
@@ -843,7 +940,7 @@
   =/  bad-rep=(each tool-turn-reply:helper @t)  (parse-chat-turn:helper bad-args-raw)
   =/  err-rep=(each tool-turn-reply:helper @t)  (parse-chat-turn:helper err-200-raw)
   =/  msgs=(list json)
-    (build-initial-messages:helper 'sys' ~[['user' 'hi'] ['assistant' 'yo']] 'build a todo app')
+    (build-initial-messages:helper 'sys' ~[['user' 'hi'] ['assistant' 'yo']] 'build a todo app' |)
   =/  body=json
     (build-messages-body:helper 'm1' msgs `[%a ~] 8.192)
   =/  final-body=json

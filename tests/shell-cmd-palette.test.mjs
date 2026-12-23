@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { extendFakeNode } from './fake-dom-extras.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -78,6 +79,7 @@ function createCmdHarness(opts = {}) {
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
     getBoundingClientRect() { return { top: 180, bottom: 234, left: 40, right: 640 }; }
   }
+  extendFakeNode(Node);
 
   const root = new Node('body');
   const docEl = new Node('html');

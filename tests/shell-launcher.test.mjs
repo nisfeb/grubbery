@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { extendFakeNode } from './fake-dom-extras.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHELL_UI = path.join(ROOT, 'desk/gub/nex/shell/ui');
@@ -125,6 +126,7 @@ function makeDom() {
       return out;
     }
   }
+  extendFakeNode(Node);
 
   function matches(node, sel) {
     if (sel === 'img') return node.tagName === 'img';

@@ -45,10 +45,23 @@
   $%  [%text text=@t]
       [%thinking text=@t]
       [%model model=@t]
+      [%call idx=@ud id=@t name=@t args=@t]
       [%finish reason=@t]
       [%usage usage=chat-usage]
       [%error msg=@t]
       [%done ~]
+  ==
+::  $sse-turn: a chat turn being put together from its deltas. Text and
+::  tool arguments are kept as pieces, newest first.
+::
++$  sse-turn
+  $:  text=(list @t)
+      calls=(map @ud [id=@t name=@t args=(list @t)])
+      model=@t
+      finish=@t
+      usage=(unit chat-usage)
+      err=@t
+      open=?
   ==
 ::
 +$  ship-tile
@@ -837,7 +850,13 @@
       `(list @t)`~['```']
     ==
   (rap 3 named-base `@t`10 (join-lines snap) ~)
-::  +parse-history: extract up to 8 valid prior turns from request JSON
+::  +max-prompt: codepoints of one user message; the composer allows as many
+::
+++  max-prompt  16.000
+::  +parse-history: the newest valid prior turns that fit a byte budget
+::
+::    The browser already sends whole exchanges within a budget. This holds
+::    any other caller to the same size.
 ::
 ++  parse-history
   |=  j=json
@@ -850,10 +869,15 @@
     =/  role=@t  (gs item 'role')
     =/  content=@t  (gs item 'content')
     ?.  &(|(=('user' role) =('assistant' role)) !=('' content))  ~
-    `[role (trim-utf8 content 2.000)]
-  =/  len=@ud  (lent clean)
-  ?:  (lte len 8)  clean
-  (slag (sub len 8) clean)
+    `[role (trim-utf8 content 12.000)]
+  =/  rev=(list chat-turn)  (flop clean)
+  =|  used=@ud
+  =|  kept=(list chat-turn)
+  |-  ^-  (list chat-turn)
+  ?~  rev  kept
+  =.  used  (add used (met 3 content.i.rev))
+  ?:  (gth used 48.000)  kept
+  $(rev t.rev, kept [i.rev kept])
 ::  +build-chat-body-opts: OpenAI/OpenRouter /chat/completions request body
 ::  with explicit stream flag, optional validated reasoning effort, and
 ::  provider reasoning wire format (OpenRouter unified `reasoning.effort` vs
@@ -870,7 +894,7 @@
           openrouter-style=?
       ==
   ^-  json
-  =/  capped-prompt=@t  (trim-utf8 prompt 4.000)
+  =/  capped-prompt=@t  (trim-utf8 prompt max-prompt)
   =/  msg
     |=  [r=@t c=@t]
     ^-  json
@@ -1021,12 +1045,85 @@
     =?  out  !=('' rsn)  [[%thinking rsn] out]
     =/  txt=@t  (content-text (gj d 'content'))
     =?  out  !=('' txt)  [[%text txt] out]
+    =.  out  (weld (flop (sse-calls (ga d 'tool_calls'))) out)
     =/  fin=@t  (gs i.choices 'finish_reason')
     =?  out  !=('' fin)  [[%finish fin] out]
     out
   =/  usg=(unit chat-usage)  (parse-usage u.parsed)
   =?  out  ?=(^ usg)  [[%usage u.usg] out]
   (flop out)
+::  +sse-calls: the pieces of tool calls in one delta. A provider that
+::  leaves out the index is taken to list them in order.
+::
+++  sse-calls
+  |=  raw=(list json)
+  ^-  (list sse-delta)
+  =|  pos=@ud
+  |-  ^-  (list sse-delta)
+  ?~  raw  ~
+  =/  fn=json  (gj i.raw 'function')
+  :-  :*  %call
+          (fall (parse-ud (gj i.raw 'index')) pos)
+          (gs i.raw 'id')
+          (gs fn 'name')
+          (gs fn 'arguments')
+      ==
+  $(raw t.raw, pos +(pos))
+::  +fold-sse: add deltas to a turn
+::
+++  fold-sse
+  |=  [ds=(list sse-delta) t=sse-turn]
+  ^-  sse-turn
+  ?~  ds  t
+  =*  d  i.ds
+  =.  t
+    ?-  -.d
+      %text      t(text [text.d text.t])
+      %thinking  t
+      %model     t(model model.d)
+      %finish    t(finish reason.d, open |)
+      %usage     t(usage `usage.d)
+      %error     t(err msg.d)
+      %done      t(open |)
+        %call
+      =/  c=[id=@t name=@t args=(list @t)]
+        (~(gut by calls.t) idx.d ['' '' ~])
+      =?  id.c    !=('' id.d)    id.d
+      =?  name.c  !=('' name.d)  name.d
+      =?  args.c  !=('' args.d)  [args.d args.c]
+      t(calls (~(put by calls.t) idx.d c))
+    ==
+  $(ds t.ds)
+::  +sse-completion: a finished turn as the body a plain completion would
+::  have had, so both are read by the same parsers. A stream that broke
+::  off without saying it was over counts as cut short: its tool calls
+::  may be incomplete and must not run.
+::
+++  sse-completion
+  |=  t=sse-turn
+  ^-  @t
+  %-  en:json:html
+  ?.  =('' err.t)
+    (pairs:enjs:format ~[['error' s+err.t]])
+  =/  calls=(list json)
+    %+  turn
+      %+  sort  ~(tap by calls.t)
+      |=([a=[k=@ud *] b=[k=@ud *]] (lth k.a k.b))
+    |=  [k=@ud id=@t name=@t args=(list @t)]
+    %-  pairs:enjs:format
+    :~  ['id' s+id]
+        :-  'function'
+        (pairs:enjs:format ~[['name' s+name] ['arguments' s+(rap 3 (flop args))]])
+    ==
+  =/  msg=json
+    %-  pairs:enjs:format
+    ~[['content' s+(rap 3 (flop text.t))] ['tool_calls' a+calls]]
+  =/  fin=@t  ?:(open.t 'length' finish.t)
+  %-  pairs:enjs:format
+  :~  ['model' s+model.t]
+      ['choices' a+~[(pairs:enjs:format ~[['message' msg] ['finish_reason' s+fin]])]]
+      ['usage' ?~(usage.t ~ (usage-json u.usage.t))]
+  ==
 ::  +take-sse-line: split off one LF, CRLF, or lone-CR line in O(line_len).
 ::  A trailing CR at end-of-chunk stays buffered in case LF arrives next.
 ::
@@ -1077,36 +1174,6 @@
   =/  tail-ds=(list sse-delta)
     ?:(=('' rest.p1) ~ (parse-sse-line (trip rest.p1)))
   (weld deltas.p1 tail-ds)
-::  +chunk-text-utf8: split a completed reply cord into clean UTF-8
-::  word-aligned chunks for incremental SSE delivery in proxy mode.
-::  Falls back to a single chunk if txt contains malformed UTF-8.
-::
-++  chunk-text-utf8
-  |=  [txt=@t target=@ud]
-  ^-  (list @t)
-  ?:  =('' txt)  ~
-  =/  step=@ud  ?:(=(0 target) 32 target)
-  =/  maybe=(unit (list @c))  (mole |.((tuba (trip txt))))
-  ?~  maybe  ~[txt]
-  =/  chars=(list @c)  u.maybe
-  =/  rem=@ud  (lent chars)
-  =|  out=(list @t)
-  |-
-  ?~  chars  (flop out)
-  =/  cs=(list @c)  chars
-  ?:  (lte rem step)
-    (flop [(crip (tufa cs)) out])
-  =/  hi=@ud  (min rem (add step 16))
-  =/  cut=@ud
-    =/  i=@ud  step
-    |-  ^-  @ud
-    ?:  (gte i hi)  step
-    =/  c=@c  (snag i cs)
-    ?:  |(=(32 c) =(10 c))  +(i)
-    $(i +(i))
-  =/  head=(list @c)  (scag cut cs)
-  =/  tail=(list @c)  (slag cut cs)
-  $(chars tail, rem (sub rem cut), out [(crip (tufa head)) out])
 ::  +add-model-role: append role label to a model's role map without dupes
 ::
 ++  add-model-role
@@ -1319,7 +1386,7 @@
   ?.  ?=([%o *] j)  ~
   =/  role=@t  (gs j 'role')
   ?.  |(=('user' role) =('assistant' role))  ~
-  =/  content=@t  (trim-utf8 (gs j 'content') 8.000)
+  =/  content=@t  (trim-utf8 (gs j 'content') 32.000)
   =/  err=?  (gb j 'error')
   =/  err-txt=@t  (clean-label (gs j 'errorText') 300)
   ?:  &(=('' content) !err)  ~
@@ -1345,7 +1412,7 @@
     (snoc fields ['failed' b+&])
   =?  fields  (gb j 'emptyBalance')
     (snoc fields ['emptyBalance' b+&])
-  =/  rpr=@t  (trim-utf8 (gs j 'retryPrompt') 2.000)
+  =/  rpr=@t  (trim-utf8 (gs j 'retryPrompt') max-prompt)
   =?  fields  !=('' rpr)
     (snoc fields ['retryPrompt' s+rpr])
   =/  usg=(unit chat-usage)  (parse-usage j)
@@ -1542,6 +1609,82 @@
       [%o (~(put by p.c) 'folder_id' s+'')]
     [%& (wrap next-f next-c)]
   [%| 'unknown conversation action']
+::  +conv-ids: ids of a store's conversations, in order
+::
+++  conv-ids
+  |=  store=json
+  ^-  (list @t)
+  (turn (ga store 'conversations') |=(c=json (gs c 'id')))
+::  +merge-conv-store: the store as the browser sees it
+::
+::    A conversation lives in its own file once it has been saved there.
+::    Older ones are still inside the base, and a file wins over a base copy
+::    with the same id. A folder that is gone reads as no folder.
+::
+++  merge-conv-store
+  |=  [base=json files=(list json)]
+  ^-  json
+  =/  folders=(list json)  (ga base 'folders')
+  =/  fids=(set @t)  (silt (turn folders |=(f=json (gs f 'id'))))
+  =/  is-chat
+    |=(c=json &((valid-store-id (gs c 'id')) ?=([%a *] (gj c 'turns'))))
+  =/  good=(list json)  (skim files is-chat)
+  =/  have=(set @t)  (silt (turn good |=(c=json (gs c 'id'))))
+  =/  old=(list json)
+    %+  skim  (ga base 'conversations')
+    |=(c=json &((is-chat c) !(~(has in have) (gs c 'id'))))
+  =/  convs=(list json)
+    %+  turn  (weld good old)
+    |=  c=json
+    ^-  json
+    ?.  ?=([%o *] c)  c
+    ?:  (~(has in fids) (gs c 'folder_id'))  c
+    [%o (~(put by p.c) 'folder_id' s+'')]
+  %-  pairs:enjs:format
+  :~  ['version' (numb:enjs:format 1)]
+      ['folders' a+folders]
+      ['conversations' a+(sort-conversations convs)]
+  ==
+::  +drop-convs: the base without these conversations, ~ if it held none
+::
+++  drop-convs
+  |=  [base=json ids=(set @t)]
+  ^-  (unit json)
+  =/  convs=(list json)  (ga base 'conversations')
+  =/  left=(list json)  (skip convs |=(c=json (~(has in ids) (gs c 'id'))))
+  ?:  =((lent left) (lent convs))  ~
+  ?.  ?=([%o *] base)  ~
+  `[%o (~(put by p.base) 'conversations' a+left)]
+::  +plan-conv-store: what one action writes: the base, one file, or both
+::
+::    .one is the file of the conversation the action names, if it has one.
+::    Saving a chat writes that chat and not the whole store.
+::
+++  plan-conv-store
+  |=  [base=json one=(unit json) req=json]
+  ^-  (each [base=(unit json) file=(unit json)] @t)
+  =/  act=@t  (gs req 'action')
+  ?:  =('delete-conversation' act)
+    =/  id=@t  (gs req 'id')
+    ?.  (valid-store-id id)  [%| 'invalid conversation id']
+    [%& (drop-convs base (sy id ~)) ~]
+  =/  to-file=?
+    ?|  =('upsert-conversation' act)
+        &(?=(^ one) |(=('rename-conversation' act) =('move-conversation' act)))
+    ==
+  =/  cur=json
+    ?.  &(to-file ?=([%o *] base))  base
+    [%o (~(put by p.base) 'conversations' a+(drop one))]
+  =/  res=(each json @t)  (apply-conv-store-action cur req)
+  ?:  ?=(%| -.res)  res
+  ?.  to-file  [%& `p.res ~]
+  =/  id=@t
+    ?.  =('upsert-conversation' act)  (gs req 'id')
+    (gs (gj req 'conversation') 'id')
+  =/  hit=(list json)
+    (skim (ga p.res 'conversations') |=(c=json =(id (gs c 'id'))))
+  ?~  hit  [%| 'conversation not found']
+  [%& ~ `i.hit]
 ::  ── AI Tool Security Policy, Secret Scrubbing & OpenAI Tool Codecs ──
 ::
 ++  has-substr-ci
@@ -2129,21 +2272,6 @@
           ['parameters' schema.t]
       ==
   ==
-::  +build-tool-messages: initial OpenAI message list from system, history, prompt
-::
-++  build-tool-messages
-  |=  [system=@t history=(list chat-turn) prompt=@t]
-  ^-  (list json)
-  =/  capped-prompt=@t  (trim-utf8 prompt 2.000)
-  =/  msg
-    |=  [r=@t c=@t]
-    ^-  json
-    (pairs:enjs:format ~[['role' s+r] ['content' s+c]])
-  ;:  weld
-    ~[(msg 'system' system)]
-    (turn history |=(t=chat-turn (msg role.t content.t)))
-    ~[(msg 'user' capped-prompt)]
-  ==
 ::  +add-usage: accumulate token counts across multi-turn tool calls
 ::
 ++  add-usage
@@ -2181,20 +2309,42 @@
       `(list @t)`~['```']
     ==
   (rap 3 sys `@t`10 (join-lines block) ~)
+::  +cached-system: the system prompt as two text parts, the first marked
+::  for the provider's prompt cache
+::
+::    Tools and the guide are the same on every request. The ship snapshot
+::    changes with the balance and the open app, so it goes after the mark.
+::
+++  cached-system
+  |=  system=@t
+  ^-  json
+  =/  t=tape  (trip system)
+  =/  cut=@ud  (fall (find "\0a## Current Ship Snapshot" t) (lent t))
+  =/  part
+    |=  [txt=tape mark=?]
+    ^-  json
+    =/  m=(map @t json)
+      (~(gas by *(map @t json)) ~[['type' s+'text'] ['text' s+(crip txt)]])
+    =?  m  mark
+      (~(put by m) 'cache_control' (pairs:enjs:format ~[['type' s+'ephemeral']]))
+    [%o m]
+  =/  tail=tape  (slag cut t)
+  :-  %a
+  ?~  tail  ~[(part t &)]
+  ~[(part (scag cut t) &) (part tail |)]
 ::  +build-initial-messages: [system, ...history, user] JSON message list
 ::
 ++  build-initial-messages
-  |=  [system=@t history=(list chat-turn) prompt=@t]
+  |=  [system=@t history=(list chat-turn) prompt=@t cache=?]
   ^-  (list json)
-  =/  capped-prompt=@t  (trim-utf8 prompt 4.000)
   =/  msg
-    |=  [r=@t c=@t]
+    |=  [r=@t c=json]
     ^-  json
-    (pairs:enjs:format ~[['role' s+r] ['content' s+c]])
+    (pairs:enjs:format ~[['role' s+r] ['content' c]])
   ;:  weld
-    ~[(msg 'system' system)]
-    (turn history |=(t=chat-turn (msg role.t content.t)))
-    ~[(msg 'user' capped-prompt)]
+    ~[(msg 'system' ?:(cache (cached-system system) s+system))]
+    (turn history |=(t=chat-turn (msg role.t s+content.t)))
+    ~[(msg 'user' s+(trim-utf8 prompt max-prompt))]
   ==
 ::  +build-assistant-tool-msg: OpenAI assistant message carrying tool_calls
 ::
@@ -2243,7 +2393,7 @@
 ++  build-messages-body-choice
   |=  [model=@t msgs=(list json) tools=(unit json) choice=@t max-tok=@ud]
   ^-  json
-  (build-messages-body-choice-opts model msgs tools choice max-tok ~ |)
+  (build-messages-body-choice-opts model msgs tools choice max-tok ~ | |)
 ::  +build-messages-body-choice-opts: full message-list request body with
 ::  optional tools, tool_choice, max_tokens, and reasoning effort.
 ::
@@ -2255,6 +2405,7 @@
           max-tok=@ud
           effort=(unit @t)
           openrouter-style=?
+          stream=?
       ==
   ^-  json
   =/  eff-tok=@ud  (effort-max-tokens effort)
@@ -2264,8 +2415,10 @@
     :~  ['model' s+model]
         ['messages' a+msgs]
         ['max_tokens' (numb:enjs:format final-tok)]
-        ['stream' b+|]
+        ['stream' b+stream]
     ==
+  =?  fields  stream
+    (snoc fields ['stream_options' (pairs:enjs:format ~[['include_usage' b+&]])])
   =?  fields  ?=(^ tools)
     ;:  weld
       fields

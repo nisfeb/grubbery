@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { extendFakeNode } from './fake-dom-extras.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const appJs = fs.readFileSync(path.join(ROOT, 'desk/gub/nex/shell/ui/app.js'), 'utf8');
@@ -87,6 +88,7 @@ function makeShellEnv(opts = {}) {
     }
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   }
+  extendFakeNode(StubNode);
 
   const root = new StubNode('body');
   const reg = (id, tag = 'div', parent = root) => {
@@ -263,9 +265,10 @@ test('Confirmation UI guards against double-click, non-JSON 200, XSS strings, an
   assert.equal(sumNode.textContent, '<script>alert(1)</script>');
 
   // Running chip with empty id is finalized on done (not stuck on Running...)
-  const chips = bodyEl.querySelectorAll('.ask-tool-chip');
-  assert.equal(chips.length, 1);
-  assert.ok(!/Running/.test(chips[0].textContent), 'running chip finalized on stream done');
+  assert.equal((bodyEl.innerHTML.match(/class="ask-step /g) || []).length, 1);
+  assert.doesNotMatch(bodyEl.innerHTML, /ask-step is-running/, 'running step finalized on stream done');
+  assert.doesNotMatch(bodyEl.innerHTML, /<img|<script/, 'tool names are escaped in the steps');
+  assert.match(bodyEl.innerHTML, /&lt;img src=x onerror=alert\(1\)&gt;/);
 
   // Double-click approve triggers only ONE POST, and non-JSON 200 must NOT claim executed
   const approveBtn = cards[0].querySelector('.ask-confirm-approve');
@@ -326,10 +329,8 @@ test('SSE tool_start, tool_result, and confirm events render chips and financial
   await flushAsync(14);
 
   const bodyEl = byId.get('helper-body');
-  const chips = bodyEl.querySelectorAll('.ask-tool-chip');
-  assert.equal(chips.length, 2);
-  assert.match(chips[0].textContent, /Used armillary_balance/);
-  assert.match(chips[1].textContent, /Needs confirmation: armillary_topup/);
+  assert.match(bodyEl.innerHTML, /ask-step is-ok">.*?<span>armillary_balance<\/span>/);
+  assert.match(bodyEl.innerHTML, /ask-step is-awaiting_confirmation">.*?<span>armillary_topup<\/span><small>needs your confirmation<\/small>/);
 
   const cards = bodyEl.querySelectorAll('.ask-confirm-card');
   assert.equal(cards.length, 1);
@@ -472,10 +473,8 @@ test('Post-response UI errors never revert executed confirmation; chips, history
 
   assert.match(bodyEl.textContent, /Confirmed and completed/);
   assert.equal(bodyEl.querySelectorAll('.ask-confirm-approve').length, 0, 'Executed confirmation never reverts to pending');
-  const chips = bodyEl.querySelectorAll('.ask-tool-chip');
-  assert.equal(chips.length, 1);
-  assert.equal(chips[0].className, 'ask-tool-chip ask-tool-ok', 'Tool chip transitions from awaiting_confirmation to ok');
-  assert.match(chips[0].textContent, /Used armillary_topup/);
+  assert.equal((bodyEl.innerHTML.match(/class="ask-step /g) || []).length, 1);
+  assert.match(bodyEl.innerHTML, /ask-step is-ok">.*?<span>armillary_topup<\/span><small><\/small>/, 'step moves from awaiting_confirmation to ok');
 
   // L6: buildPriorHistory records settled confirmation outcomes for subsequent turns
   const hist = ctx.__testHooks.helperUtil.buildPriorHistory([
@@ -492,6 +491,52 @@ test('Post-response UI errors never revert executed confirmation; chips, history
   assert.equal(hist.length, 2);
   assert.match(hist[1].content, /\[User confirmed: armillary_topup -> executed\]/);
   assert.match(hist[1].content, /\[User cancelled: messages_send_dm -> denied\]/);
+});
+
+test('Prior history keeps the newest whole exchanges that fit the ship request limit', () => {
+  const { ctx } = makeShellEnv({ fetch: async () => ({ ok: true, status: 200, headers: { get: () => '' }, json: async () => ({}) }) });
+  const { buildPriorHistory } = ctx.__testHooks.helperUtil;
+  const chat = (n, text) => Array.from({ length: n }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: i + ' ' + text }));
+  const size = (h, prompt) => new TextEncoder().encode(JSON.stringify({ prompt, history: h })).length;
+
+  assert.equal(buildPriorHistory(chat(20, 'short'), 'hi').length, 20, 'short chats are sent whole');
+
+  const long = buildPriorHistory(chat(40, 'x'.repeat(3000)), 'hi');
+  assert.ok(long.length >= 10 && long.length < 40);
+  assert.equal(long[0].role, 'user');
+  assert.match(long.at(-1).content, /^39 /);
+
+  // Worst case: a full-length question in a 3-byte script, with newlines to escape.
+  const prompt = '\u6f22'.repeat(15000) + '\n'.repeat(1000);
+  assert.ok(size(buildPriorHistory(chat(40, '\u6f22\n'.repeat(4000)), prompt), prompt) < 65536);
+
+  const emoji = buildPriorHistory([{ role: 'user', content: 'q' }, { role: 'assistant', content: 'a' + '\ud83d\ude00'.repeat(9000) }], '');
+  assert.doesNotMatch(emoji[1].content, /[\ud800-\udbff]$/, 'a cut never leaves half a character');
+});
+
+test('Text before a tool call becomes an escaped step, for both kinds of tool', async () => {
+  const evil = '<img src=x onerror=alert(1)> [x](javascript:alert(1))';
+  for (const start of [
+    { event: 'tool_start', data: { id: 'c1', tool: 'armillary_balance' } },
+    { event: 'tool_call', data: { id: 'c1', name: 'sandbox_write_file', arguments: { path: evil } } }
+  ]) {
+    const { ctx, byId } = makeShellEnv({
+      fetch: async (url) => url === '/apps/grubbery/helper/stream' ? makeSseResponse([
+        'event: delta\ndata: ' + JSON.stringify({ text: 'Let me look. ' + evil }) + '\n\n',
+        'event: ' + start.event + '\ndata: ' + JSON.stringify(start.data) + '\n\n',
+        'event: tool_result\ndata: ' + JSON.stringify({ id: 'c1', tool: start.data.tool, name: start.data.name, status: 'error', ok: false, summary: evil }) + '\n\n',
+        'event: delta\ndata: ' + JSON.stringify({ text: 'The answer. ' + evil }) + '\n\n',
+        'event: done\ndata: ' + JSON.stringify({ model: evil }) + '\n\n'
+      ]) : { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({}) }
+    });
+    ctx.__testHooks.askHelper('go');
+    await flushAsync(14);
+    const html = byId.get('helper-body').innerHTML;
+    assert.match(html, /Let me look\..*class="ask-step .*The answer\./s, 'commentary sits with the steps, above the answer');
+    const [, answer] = html.split('ask-step ');
+    assert.doesNotMatch(answer, /Let me look/);
+    assert.doesNotMatch(html, /<img|href="javascript:/i, start.event + ' paints no markup from the model');
+  }
 });
 
 test('General MCP discovery, tool bundles, security policy, and confirmation endpoints are wired cleanly', () => {
@@ -554,7 +599,7 @@ test('General MCP discovery, tool bundles, security policy, and confirmation end
   assert.match(shellHoon, /\+\+\s+serve-helper-confirm/);
   assert.match(shellHoon, /\+\+\s+helper-take-confirm/);
   assert.match(styleCss, /\.ask-confirm-card\b/);
-  assert.match(styleCss, /\.ask-tool-chip\b/);
+  assert.match(styleCss, /\.ask-step\b/);
 
   // Prompt covers MCP tools, confirmation rules, untrusted tool outputs, and wallet/seed secret boundaries
   assert.match(helperPrompt, /mcp_list_tools/);

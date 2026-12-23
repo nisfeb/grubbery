@@ -1811,6 +1811,8 @@
     =/  resp=client-response:iris  !<(client-response:iris q.sage.u.in)
     ?:  ?=(%cancel -.resp)
       [%fail leaf+"http-request-cancelled" ~]
+    ::  part of an answer: the finished one carries the whole body
+    ?:  ?=(%progress -.resp)  [%wait ~]
     [%done resp]
   ==
 ::  websocket client, at /sys/iris/ws.ws-state (a weir must allow the

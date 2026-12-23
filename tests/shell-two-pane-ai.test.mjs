@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { extendFakeNode } from './fake-dom-extras.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const askUtilJs = fs.readFileSync(path.join(ROOT, 'desk/gub/nex/shell/ui/ask-chat-util.js'), 'utf8');
@@ -91,6 +92,7 @@ function makeTwoPaneEnv(opts = {}) {
     }
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   }
+  extendFakeNode(StubNode);
 
   const root = new StubNode('body');
   const reg = (id, tag = 'div', parent = root) => {
@@ -535,11 +537,12 @@ test('Two-pane UI: conversations, folders, searchable Armillary+OpenRouter model
   });
 
   await flushAsync();
+  const homeTimers = env.intervals.length;
   vm.runInContext(`openAskJake('');`, env.sb);
   await flushAsync();
 
   // 1. Default model from Armillary shown with Default badge and full Opus reasoning bar
-  assert.equal(env.byId.get('ask-model-chip').textContent, 'anthropic/claude-opus-4.6');
+  assert.equal(env.byId.get('ask-model-chip').textContent, 'claude-opus-4.6');
   assert.equal(env.byId.get('ask-model-default-badge').style.display, '');
   assert.equal(env.byId.get('ask-reasoning-bar').style.display, '', 'reasoning effort bar visible for Claude Opus 4.6');
   const opusEffortLabels = env.byId.get('ask-reasoning-options').children.map((c) => c.textContent);
@@ -574,7 +577,7 @@ test('Two-pane UI: conversations, folders, searchable Armillary+OpenRouter model
 
   // Create a new conversation, select GPT-4o -> reasoning bar hides completely!
   vm.runInContext(`newAskChat(); selectAskModel('openai/gpt-4o');`, env.sb);
-  assert.equal(env.byId.get('ask-model-chip').textContent, 'openai/gpt-4o');
+  assert.equal(env.byId.get('ask-model-chip').textContent, 'OpenAI GPT-4o');
   assert.equal(env.byId.get('ask-model-default-badge').style.display, 'none');
   assert.equal(env.byId.get('ask-reasoning-bar').style.display, 'none', 'reasoning selector hidden for non-reasoning model');
 
@@ -608,7 +611,7 @@ test('Two-pane UI: conversations, folders, searchable Armillary+OpenRouter model
   // Switch back to first conversation -> restores its full history, model, and Ultra reasoning effort
   vm.runInContext(`selectAskConversation(${JSON.stringify(firstConvId)});`, env.sb);
   assert.match(env.byId.get('helper-body').textContent, /Answer for Plan my ship backup/);
-  assert.equal(env.byId.get('ask-model-chip').textContent, 'anthropic/claude-opus-4.6');
+  assert.equal(env.byId.get('ask-model-chip').textContent, 'Claude Opus 4.6');
   assert.equal(vm.runInContext(`askSelectedEffort`, env.sb), 'ultra');
 
   // Delete folder -> keeps conversation unfiled instead of deleting it
@@ -619,6 +622,7 @@ test('Two-pane UI: conversations, folders, searchable Armillary+OpenRouter model
 
   // 6. Armillary change beacon updates balance live while chat is open, and closes cleanly on exit
   assert.equal(env.beacons.length, 1, 'Armillary live beacon EventSource opened');
+  assert.equal(env.intervals.length, homeTimers, 'the beacon replaces polling');
   liveBalance = 3200000;
   env.beacons[0].emit('42');
   const debounceTimer = env.timers.find((t) => t.ms === 400 && !t.cleared);
@@ -718,9 +722,12 @@ test('Review hardening: Escape isolation, Browse-all click, persist serializatio
   vm.runInContext(`openAskJake('');`, env.sb);
   await flushAsync();
 
-  // 1. Upstream failure backs off (does NOT retry on every keystroke)
-  assert.equal(upstreamAttempts, 1, 'initial upstream fetch attempted once and failed');
-  vm.runInContext(`toggleAskModelPicker(true); onAskModelSearch('l'); onAskModelSearch('ll'); onAskModelSearch('lla');`, env.sb);
+  // 1. Nothing loads until the picker opens, then a failure backs off (no retry on every keystroke)
+  assert.equal(upstreamAttempts, 0, 'opening the chat loads no model catalog');
+  vm.runInContext(`toggleAskModelPicker(true);`, env.sb);
+  await flushAsync();
+  assert.equal(upstreamAttempts, 1, 'opening the picker fetches the catalog once');
+  vm.runInContext(`onAskModelSearch('l'); onAskModelSearch('ll'); onAskModelSearch('lla');`, env.sb);
   await flushAsync();
   assert.equal(upstreamAttempts, 1, 'keystrokes during failure backoff do not hammer upstream endpoint');
 
@@ -867,8 +874,11 @@ test('Round 2 hardening: malformed 200 upstream backoff, local active chat carry
   assert.equal(env.byId.get('ask-sidebar-toggle').getAttribute('aria-expanded'), 'false');
 
   // 2. Malformed 200 upstream response triggers error, Retry button, and backoff on subsequent keystrokes
+  assert.equal(upstreamCalls, 0);
+  vm.runInContext(`toggleAskModelPicker(true);`, env.sb);
+  await flushAsync();
   assert.equal(upstreamCalls, 1);
-  vm.runInContext(`toggleAskModelPicker(true); onAskModelSearch('claude'); onAskModelSearch('claude-4');`, env.sb);
+  vm.runInContext(`onAskModelSearch('claude'); onAskModelSearch('claude-4');`, env.sb);
   await flushAsync();
   assert.equal(upstreamCalls, 1, 'malformed 200 backed off instead of retrying on every keystroke');
   assert.match(env.byId.get('ask-model-status').textContent, /Retry/);

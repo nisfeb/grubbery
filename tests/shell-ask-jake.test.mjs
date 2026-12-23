@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { extendFakeNode } from './fake-dom-extras.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const appJs = fs.readFileSync(path.join(ROOT, 'desk/gub/nex/shell/ui/app.js'), 'utf8');
@@ -92,6 +93,7 @@ function makeShellEnv(opts = {}) {
     }
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   }
+  extendFakeNode(StubNode);
 
   const root = new StubNode('body');
   const reg = (id, tag = 'div', parent = root) => {
@@ -321,14 +323,14 @@ test('Incremental SSE streaming renders live tokens as chunks arrive, tracks usa
   assert.equal(env.byId.get('helper-followup').disabled, false, 'user can still draft next message while streaming');
   assert.equal(env.byId.get('helper-send').disabled, true, 'send button disabled while streaming');
   assert.match(env.byId.get('helper-body').innerHTML, /Add friends in/, 'first streamed delta painted immediately');
-  assert.match(env.byId.get('helper-body').innerHTML, /ask-cursor/, 'streaming cursor shown live');
+  assert.equal(env.byId.get('helper-body').querySelectorAll('.is-streaming').length, 1, 'streaming cursor shown live');
 
   // Release chunk 2 + done event
   resolveSecondChunk();
   await flushAsync();
 
   assert.equal(env.byId.get('ask-stop').style.display, 'none', 'Stop button hidden after stream completes');
-  assert.doesNotMatch(env.byId.get('helper-body').innerHTML, /ask-cursor/);
+  assert.equal(env.byId.get('helper-body').querySelectorAll('.is-streaming').length, 0);
   assert.match(env.byId.get('helper-body').innerHTML, /href="\/grubbery\/contacts"/);
   assert.equal(env.byId.get('ask-token-meter').textContent, '165 tok', 'exact server token usage displayed in bottom corner');
   assert.equal(env.byId.get('helper-balance').textContent, '$4.80', 'balance refreshed from done status');
@@ -384,7 +386,7 @@ test('Stop button aborts in-flight SSE stream via AbortController and preserves 
   vm.runInContext('stopHelperStream();', env.sb);
   assert.equal(aborted, true, 'AbortController aborted the active stream');
   assert.match(env.byId.get('helper-body').innerHTML, /Partial helpful answer/);
-  assert.match(env.byId.get('helper-body').innerHTML, /Stopped generating/);
+  assert.match(env.byId.get('helper-body').innerHTML, />Stopped\.</);
   assert.notEqual(env.byId.get('ask-token-meter').textContent, '0 tok', 'partial output counted in token meter');
 });
 

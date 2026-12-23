@@ -408,6 +408,40 @@
                 <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/></svg>
               </span>
               <span id="helper-title" class="ask-title">Ask AI</span>
+            </div>
+            <div class="ask-subbar-right">
+              <button id="ask-apps-btn" class="hdr-btn ask-apps-toggle" type="button" onclick="toggleArtifactPane()" aria-pressed="false" title="Open Sandboxed AI Apps Studio">
+                <span>AI Apps</span>
+                <span id="ask-apps-count" class="ask-apps-count" style="display:none">0</span>
+              </button>
+              <button id="ask-new-btn" class="hdr-btn" type="button" onclick="newAskChat()">New chat</button>
+            </div>
+          </div>
+          <div id="ask-workspace" class="ask-workspace">
+            <div id="ask-chat-pane" class="ask-chat-pane">
+              <div id="ask-scroll" class="ask-scroll">
+                <div id="ask-live-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+                <div id="helper-body" class="ask-thread" aria-busy="false"></div>
+              </div>
+              <div class="ask-composer-wrap">
+                <button id="ask-jump" type="button" onclick="scrollAskToBottom(true)" aria-label="Jump to latest" hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12l7 7 7-7"/></svg></button>
+                <div class="ask-composer-inner">
+                  <div id="artifact-active-bar" class="artifact-active-bar" style="display:none">
+                    <span class="artifact-active-dot" aria-hidden="true"></span>
+                    <span id="artifact-active-label" class="artifact-active-label"></span>
+                    <button type="button" class="artifact-active-btn" onclick="toggleArtifactPane(true)">Open preview</button>
+                    <button type="button" class="artifact-active-clear" onclick="detachActiveArtifact()" aria-label="Detach active app context" title="Stop targeting this app">&times;</button>
+                  </div>
+                  <div id="ask-reasoning-bar" class="ask-reasoning-bar" style="display:none">
+                    <div class="ask-reasoning-row">
+                      <span class="ask-reasoning-label">Reasoning effort</span>
+                      <div id="ask-reasoning-options" class="ask-reasoning-options" role="radiogroup" aria-label="Reasoning effort" aria-describedby="ask-reasoning-note"></div>
+                    </div>
+                    <div id="ask-reasoning-note" class="ask-reasoning-note"></div>
+                  </div>
+                  <form id="helper-form" class="ask-composer" onsubmit="submitHelperFollowup(event)">
+                    <textarea id="helper-followup" rows="1" placeholder="Message AI about your ship, apps, or describe an app to build…" autocomplete="off" spellcheck="true" maxlength="16000" aria-label="Message AI"></textarea>
+                    <div class="ask-composer-row">
               <div class="ask-model-wrap">
                 <button id="ask-model-btn" class="ask-model-btn" type="button" onclick="toggleAskModelPicker()" aria-haspopup="listbox" aria-expanded="false" aria-controls="ask-model-popover" title="Switch Armillary model">
                   <span id="ask-model-chip" class="ask-model-chip" style="display:none"></span>
@@ -426,38 +460,7 @@
                   </div>
                 </div>
               </div>
-            </div>
-            <div class="ask-subbar-right">
-              <button id="ask-apps-btn" class="hdr-btn ask-apps-toggle" type="button" onclick="toggleArtifactPane()" aria-pressed="false" title="Open Sandboxed AI Apps Studio">
-                <span>AI Apps</span>
-                <span id="ask-apps-count" class="ask-apps-count" style="display:none">0</span>
-              </button>
-              <button id="ask-new-btn" class="hdr-btn" type="button" onclick="newAskChat()">New chat</button>
-            </div>
-          </div>
-          <div id="ask-workspace" class="ask-workspace">
-            <div id="ask-chat-pane" class="ask-chat-pane">
-              <div id="ask-scroll" class="ask-scroll">
-                <div id="ask-live-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-                <div id="helper-body" class="ask-thread" aria-busy="false"></div>
-              </div>
-              <div class="ask-composer-wrap">
-                <div class="ask-composer-inner">
-                  <div id="artifact-active-bar" class="artifact-active-bar" style="display:none">
-                    <span class="artifact-active-dot" aria-hidden="true"></span>
-                    <span id="artifact-active-label" class="artifact-active-label"></span>
-                    <button type="button" class="artifact-active-btn" onclick="toggleArtifactPane(true)">Open preview</button>
-                    <button type="button" class="artifact-active-clear" onclick="detachActiveArtifact()" aria-label="Detach active app context" title="Stop targeting this app">&times;</button>
-                  </div>
-                  <div id="ask-reasoning-bar" class="ask-reasoning-bar" style="display:none">
-                    <div class="ask-reasoning-row">
-                      <span class="ask-reasoning-label">Reasoning effort</span>
-                      <div id="ask-reasoning-options" class="ask-reasoning-options" role="radiogroup" aria-label="Reasoning effort" aria-describedby="ask-reasoning-note"></div>
-                    </div>
-                    <div id="ask-reasoning-note" class="ask-reasoning-note"></div>
-                  </div>
-                  <form id="helper-form" class="ask-composer" onsubmit="submitHelperFollowup(event)">
-                    <textarea id="helper-followup" rows="1" placeholder="Message AI about your ship, apps, or describe an app to build…" autocomplete="off" spellcheck="true" maxlength="2000" aria-label="Message AI"></textarea>
+                    <select id="ask-effort" aria-label="Reasoning effort" onchange="selectAskEffort(this.value)" hidden></select>
                     <div class="ask-composer-actions">
                       <button id="ask-stop" class="ask-stop-btn" type="button" onclick="stopHelperStream()" style="display:none" title="Stop generating">
                         <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"></rect></svg>
@@ -466,6 +469,7 @@
                       <button id="helper-send" class="ask-send-btn" type="submit" aria-label="Send message" title="Send (Enter)">
                         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="5 12 12 5 19 12"></polyline></svg>
                       </button>
+                    </div>
                     </div>
                   </form>
                   <div id="helper-meta" class="ask-composer-meta"></div>

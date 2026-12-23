@@ -3121,6 +3121,8 @@
                     var ev = parsed.events[i];
                     var d = (ev.data && typeof ev.data === 'object') ? ev.data : {};
                     if (ev.event === 'meta' && d.model) modName = d.model;
+                    // Text before a tool call is commentary, not the answer.
+                    else if (/^(tool_|confirm$)/.test(ev.event)) aiTurn.content = '';
                     else if (ev.event === 'delta') {
                       var piece = typeof d.text === 'string'
                         ? d.text

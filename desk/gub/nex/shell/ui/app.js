@@ -3506,63 +3506,112 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       out = out.replace(/\u0000C(\d+)\u0000/g, function(_, i) { return codeSlots[+i] || ''; });
       return out;
     }
-    function renderBlocks(chunk) {
-      var lines = String(chunk || '').replace(/\r\n/g, '\n').split('\n');
-      var html = [];
-      var i = 0;
-      while (i < lines.length) {
-        var line = lines[i];
-        if (!line.trim()) { i++; continue; }
-        var hm = /^(#{1,4})\s+(.+)$/.exec(line);
-        if (hm) {
-          var tag = hm[1].length <= 2 ? 'h3' : 'h4';
-          html.push('<' + tag + '>' + renderInline(hm[2].trim()) + '</' + tag + '>');
-          i++;
+    // Block markdown. Finished blocks never change while an answer streams, so
+    // paintMarkdown only touches the block that is still growing.
+    function splitBlocks(md) {
+      var lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
+      var out = [], cur = [], fence = false, list = false;
+      function flush() { if (cur.length) out.push(cur.join('\n')); cur = []; list = false; }
+      for (var i = 0; i < lines.length; i++) {
+        var l = lines[i];
+        if (/^\s*```/.test(l)) {
+          if (!fence && !list) flush();
+          fence = !fence; cur.push(l);
+          if (!fence && !list) flush();
           continue;
         }
-        if (/^\s*[-*]\s+/.test(line)) {
-          var ul = [];
-          while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-            ul.push('<li>' + renderInline(lines[i].replace(/^\s*[-*]\s+/, '')) + '</li>');
-            i++;
-          }
-          html.push('<ul>' + ul.join('') + '</ul>');
-          continue;
+        if (fence) { cur.push(l); continue; }
+        if (!l.trim()) {
+          var n = i + 1;
+          while (n < lines.length && !lines[n].trim()) n++;
+          if (list && n < lines.length && /^(\s{2,}|\s*([-*]|\d+\.)\s)/.test(lines[n])) { cur.push(l); continue; }
+          flush(); continue;
         }
-        if (/^\s*\d+\.\s+/.test(line)) {
-          var ol = [];
-          while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-            ol.push('<li>' + renderInline(lines[i].replace(/^\s*\d+\.\s+/, '')) + '</li>');
-            i++;
-          }
-          html.push('<ol>' + ol.join('') + '</ol>');
-          continue;
-        }
-        var para = [];
-        while (i < lines.length && lines[i].trim() &&
-               !/^#{1,4}\s+/.test(lines[i]) &&
-               !/^\s*[-*]\s+/.test(lines[i]) &&
-               !/^\s*\d+\.\s+/.test(lines[i])) {
-          para.push(renderInline(lines[i].trim()));
-          i++;
-        }
-        html.push('<p>' + para.join('<br>') + '</p>');
+        if (!cur.length) list = /^\s*([-*]|\d+\.)\s/.test(l);
+        cur.push(l);
       }
-      return html.join('');
+      flush();
+      return out;
+    }
+    function renderList(lines) {
+      var re = /^(\s*)([-*]|\d+\.)\s+(.*)$/;
+      var first = re.exec(lines[0]), base = first[1].length, ordered = /\d/.test(first[2]);
+      var items = [], i = 0;
+      for (; i < lines.length; i++) {
+        var m = re.exec(lines[i]);
+        if (m && m[1].length <= base + 1) {
+          if (/\d/.test(m[2]) !== ordered) break;
+          items.push({ text: m[3], pad: m[1].length + m[2].length + 1, sub: [] });
+        } else {
+          var it = items[items.length - 1];
+          var lead = /^\s*/.exec(lines[i])[0].length;
+          it.sub.push(lines[i].slice(Math.min(lead, it.pad)));
+        }
+      }
+      var tag = ordered ? 'ol' : 'ul', start = ordered ? parseInt(first[2], 10) : 1;
+      var html = '<' + tag + (start > 1 ? ' start="' + start + '"' : '') + '>' + items.map(function(it) {
+        return '<li>' + renderInline(it.text) + (it.sub.join('').trim() ? renderLines(it.sub) : '') + '</li>';
+      }).join('') + '</' + tag + '>';
+      return html + (i < lines.length ? renderLines(lines.slice(i)) : '');
+    }
+    function splitRow(l) {
+      return l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(function(c) { return c.trim(); });
+    }
+    function renderLines(lines) {
+      var html = '', i = 0, isList = /^\s*([-*]|\d+\.)\s+/, isRule = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/;
+      while (i < lines.length) {
+        var l = lines[i], j = i + 1, m;
+        if (!l.trim()) { i++; continue; }
+        if ((m = /^\s*```([\w+-]*)/.exec(l))) {
+          while (j < lines.length && !/^\s*```\s*$/.test(lines[j])) j++;
+          html += '<div class="md-code"><div class="md-code-head"><span>' + escHtml(m[1] || 'text') +
+            '</span><button type="button" class="md-copy">Copy</button></div><pre><code>' +
+            escHtml(lines.slice(i + 1, j).join('\n')) + '</code></pre></div>';
+          i = j + 1; continue;
+        }
+        if ((m = /^(#{1,4})\s+(.+)$/.exec(l))) {
+          var tag = m[1].length <= 2 ? 'h3' : 'h4';
+          html += '<' + tag + '>' + renderInline(m[2].trim()) + '</' + tag + '>';
+          i++; continue;
+        }
+        if (/^\s*>/.test(l)) {
+          while (j < lines.length && /^\s*>/.test(lines[j])) j++;
+          html += '<blockquote>' + renderLines(lines.slice(i, j).map(function(q) { return q.replace(/^\s*>\s?/, ''); })) + '</blockquote>';
+          i = j; continue;
+        }
+        if (l.indexOf('|') >= 0 && j < lines.length && isRule.test(lines[j])) {
+          var end = j + 1;
+          while (end < lines.length && lines[end].indexOf('|') >= 0) end++;
+          html += '<div class="md-table"><table><thead><tr>' + splitRow(l).map(function(c) { return '<th>' + renderInline(c) + '</th>'; }).join('') +
+            '</tr></thead><tbody>' + lines.slice(j + 1, end).map(function(r) {
+              return '<tr>' + splitRow(r).map(function(c) { return '<td>' + renderInline(c) + '</td>'; }).join('') + '</tr>';
+            }).join('') + '</tbody></table></div>';
+          i = end; continue;
+        }
+        if (isList.test(l)) {
+          while (j < lines.length && (!lines[j].trim() || isList.test(lines[j]) || /^\s{2,}/.test(lines[j]))) j++;
+          html += renderList(lines.slice(i, j)); i = j; continue;
+        }
+        while (j < lines.length && lines[j].trim() && !isList.test(lines[j]) && !/^(\s*>|\s*```|#{1,4}\s)/.test(lines[j]) &&
+               !(j + 1 < lines.length && isRule.test(lines[j + 1]))) j++;
+        html += '<p>' + lines.slice(i, j).map(function(p) { return renderInline(p.trim()); }).join('<br>') + '</p>';
+        i = j;
+      }
+      return html;
     }
     function renderMarkdown(md) {
-      var text = String(md || '').replace(/\r\n/g, '\n');
-      var parts = text.split(/```/);
-      var out = [];
-      for (var i = 0; i < parts.length; i++) {
-        if (i % 2 === 1) {
-          var code = parts[i].replace(/^[a-z0-9_+-]*\n/i, '');
-          out.push('<pre><code>' + escHtml(code.replace(/\n$/, '')) + '</code></pre>');
-        } else if (parts[i].trim()) {
-          out.push(renderBlocks(parts[i]));
-        }
+      return splitBlocks(md).map(function(b) { return '<div class="md-b">' + renderLines(b.split('\n')) + '</div>'; }).join('');
+    }
+    function paintMarkdown(el, md) {
+      var blocks = splitBlocks(md), old = el._blocks || [];
+      for (var i = 0; i < blocks.length; i++) {
+        if (old[i] === blocks[i]) continue;
+        var kid = el.children[i];
+        if (!kid) { kid = document.createElement('div'); kid.className = 'md-b'; el.appendChild(kid); }
+        kid.innerHTML = renderLines(blocks[i].split('\n'));
       }
-      return out.join('');
+      while (el.children.length > blocks.length) el.removeChild(el.lastChild);
+      el._blocks = blocks;
     }
     function parseDollarsToMicro(text) {
       var n = parseFloat(String(text == null ? '' : text).replace(/[$,\s]/g, ''));
@@ -3617,7 +3666,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       if (!s) return 'tool';
       return s.replace(/\//g, ' / ');
     }
-    function buildPriorHistory(turns) {
+    // The ship refuses request bodies over 64 KB, so history is a byte budget
+    // that shrinks when the new question is long.
+    var MAX_TURN_CHARS = 12000;
+    var HISTORY_BYTES = 40000;
+    var BODY_BYTES = 60000;
+    // JSON size, counting every non-ASCII code unit as 3 bytes (never too low).
+    function wireBytes(v) { return JSON.stringify(v).replace(/[^\x00-\x7f]/g, 'xxx').length; }
+    function buildPriorHistory(turns, prompt) {
       var out = [];
       var list = Array.isArray(turns) ? turns : [];
       for (var i = 0; i < list.length; i++) {
@@ -3642,7 +3698,17 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         out.push({ role: t.role, content: content });
       }
       if (out.length && out[out.length - 1].role === 'user') out.pop();
-      return out.slice(-8);
+      var left = Math.min(HISTORY_BYTES, BODY_BYTES - wireBytes(String(prompt || '')));
+      var start = out.length;
+      while (start > 0) {
+        var h = out[start - 1];
+        if (h.content.length > MAX_TURN_CHARS) h.content = h.content.slice(0, MAX_TURN_CHARS).replace(/[\ud800-\udbff]$/, '');
+        left -= wireBytes(h);
+        if (left < 0) break;
+        start--;
+      }
+      while (start < out.length && out[start].role !== 'user') start++;
+      return out.slice(start);
     }
     return {
       LOW_BALANCE_MICRO: LOW_BALANCE_MICRO,
@@ -3659,6 +3725,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       safeCheckoutUrl: safeCheckoutUrl,
       safeLinkUrl: safeLinkUrl,
       renderMarkdown: renderMarkdown,
+      paintMarkdown: paintMarkdown,
       parseDollarsToMicro: parseDollarsToMicro,
       webUrl: webUrl,
       extractTopupPlans: extractTopupPlans,
@@ -3686,6 +3753,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var helperAbort = null;
   var helperStreamReader = null;
   var helperPaintRaf = null;
+  var helperShown = 0;
   var helperLastModel = '';
   var helperSessionUsage = { prompt: 0, completion: 0, total: 0, estimated: false, turns: 0 };
   var helperStreamingEl = null;
@@ -4272,7 +4340,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var title = getAssistantTitle();
     var msgTarget = name.toLowerCase() === 'assistant' ? 'AI' : name;
     var ttlEl = document.getElementById('helper-title');
-    if (ttlEl) ttlEl.textContent = title;
+    if (ttlEl) ttlEl.textContent = (findAskConversation(askActiveConvId) || {}).title || title;
     var view = document.getElementById('ask-view');
     if (view) view.setAttribute('aria-label', title);
     var fInp = document.getElementById('helper-followup');
@@ -4822,7 +4890,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   var askPersistChain = Promise.resolve();
   var askModelCatalog = askUtil.normalizeArmillaryCatalog(null, null, null, helperStatus);
   var askBeaconSource = null;
-  var askBalanceTimer = null;
   var askBeaconDebounce = null;
   var ASK_STORE_LS_KEY = 'grubbery-ask-store-v1';
   var ASK_BEACON_URL = '/grubbery/api/keep/apps/shell.shell/desks/armillary.desk/desk/data/armillary.armillary_app/beacon/rev';
@@ -5420,6 +5487,8 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var list = document.getElementById('ask-conv-list');
     if (!list) return;
     list.innerHTML = '';
+    var open = findAskConversation(askActiveConvId), bar = document.getElementById('helper-title');
+    if (bar) bar.textContent = open ? open.title : getAssistantTitle();
 
     var grouped = askUtil.groupConversationsByFolder(askStore, askConvQuery);
 
@@ -5540,9 +5609,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (grouped.unfiled.length) {
       var cHdr = document.createElement('div');
       cHdr.className = 'ask-conv-section-hdr';
-      cHdr.textContent = grouped.folders.length ? 'Recent' : 'Conversations';
-      list.appendChild(cHdr);
       grouped.unfiled.forEach(function(c) {
+        var day = dayBucket(c.updated_at || c.created_at);
+        if (cHdr.textContent !== day) {
+          cHdr = cHdr.cloneNode(false); cHdr.textContent = day; list.appendChild(cHdr);
+        }
         list.appendChild(buildConvRowEl(c));
       });
     }
@@ -5814,6 +5885,13 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (!bar || !optsEl) return;
 
     var caps = getActiveReasoningCaps();
+    var sel = document.getElementById('ask-effort');
+    if (sel) {
+      sel.hidden = !caps.supported || !caps.options.length;
+      var cur = askSelectedEffort ? askUtil.resolveEffortForRequest(askSelectedEffort, caps) : null;
+      sel.replaceChildren.apply(sel, [new Option('Default effort', '')].concat(caps.options.map(function(o) { return new Option(o.label + ' effort', o.id); })));
+      sel.value = cur ? cur.uiId : '';
+    }
     if (!caps.supported || !caps.options.length) {
       bar.style.display = 'none';
       optsEl.innerHTML = '';
@@ -5881,16 +5959,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             if (!helperModalOpen()) return;
             loadHelperStatus();
             refreshArmillaryBalanceLive();
-            loadArmillaryModels({ includeUpstream: false });
+            if (askModelsLocal) loadArmillaryModels({ includeUpstream: false });
           }, 400);
         };
       } catch (e) { askBeaconSource = null; }
     }
-    askBalanceTimer = setInterval(function() {
-      if (!helperModalOpen()) return;
-      if (typeof document !== 'undefined' && document.hidden) return;
-      refreshArmillaryBalanceLive();
-    }, 30000);
   }
 
   function stopAskLiveBalance() {
@@ -5901,10 +5974,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (askBeaconDebounce) {
       clearTimeout(askBeaconDebounce);
       askBeaconDebounce = null;
-    }
-    if (askBalanceTimer) {
-      clearInterval(askBalanceTimer);
-      askBalanceTimer = null;
     }
   }
 
@@ -5960,7 +6029,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var activeMod = getActiveModelId() || helperLastModel || '';
     if (chip) {
       if (activeMod) {
-        chip.textContent = activeMod;
+        chip.textContent = askUtil.shortModelLabel(getActiveModelEntry()) || activeMod;
         chip.style.display = '';
       } else {
         chip.style.display = 'none';
@@ -6064,7 +6133,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (!inp || !inp.style) return;
     inp.style.height = 'auto';
     if (typeof inp.scrollHeight === 'number' && inp.scrollHeight > 0) {
-      inp.style.height = Math.min(160, Math.max(24, inp.scrollHeight)) + 'px';
+      inp.style.height = Math.min(240, Math.max(24, inp.scrollHeight)) + 'px';
     }
   }
 
@@ -6082,6 +6151,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     if (body) body.setAttribute('aria-busy', helperBusy ? 'true' : 'false');
   }
 
+  var turnCache = new WeakMap();
   function cancelPendingPaint() {
     if (helperPaintRaf !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(helperPaintRaf);
@@ -6089,66 +6159,149 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     helperPaintRaf = null;
   }
 
-  function renderToolEventsHtml(toolEvents) {
-    if (!Array.isArray(toolEvents) || !toolEvents.length) return '';
-    var sandboxEvents = toolEvents.filter(function(ev) {
-      return ev && (ev.sandbox || (!ev.tool && ev.name));
+  var ICON = function(d) { return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + '</svg>'; };
+  var ICONS = {
+    copy: ICON('<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'),
+    edit: ICON('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
+    redo: ICON('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>'),
+    ok: ICON('<path d="M20 6 9 17l-5-5"/>'),
+    bad: ICON('<path d="M18 6 6 18M6 6l12 12"/>')
+  };
+  function turnButton(icon, label, fn) {
+    var b = document.createElement('button');
+    b.type = 'button'; b.className = 'ask-act'; b.title = label; b.setAttribute('aria-label', label);
+    b.innerHTML = ICONS[icon]; b.onclick = function() { fn(b); };
+    return b;
+  }
+  function copyText(text, done) {
+    if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text).then(done, function() {});
+    // A ship on plain http has no clipboard API.
+    var ta = document.createElement('textarea');
+    ta.value = text; ta.style.cssText = 'position:fixed;opacity:0';
+    document.body.appendChild(ta); ta.select();
+    if (document.execCommand('copy')) done();
+    ta.remove();
+  }
+  function copyButton(text) {
+    return turnButton('copy', 'Copy', function(b) {
+      copyText(text, function() { b.innerHTML = ICONS.ok; setTimeout(function() { b.innerHTML = ICONS.copy; }, 1400); });
     });
-    if (!sandboxEvents.length) return '';
-    var rows = sandboxEvents.map(function(ev) {
-      var label = aiAppsApi ? aiAppsApi.formatToolActivity(ev) : String(ev.name || 'tool');
-      var cls = ev.pending ? 'is-pending' : (ev.ok === false ? 'is-err' : 'is-ok');
-      var badge = ev.pending ? 'running' : (ev.ok === false ? 'denied' : 'ok');
-      return '<div class="ask-tool-row ' + cls + '"><span class="ask-tool-dot" aria-hidden="true"></span><span class="ask-tool-label">' + esc(label) + '</span><span class="ask-tool-state">' + esc(badge) + '</span></div>';
+  }
+  document.addEventListener('click', function(e) {
+    var b = e.target && e.target.closest && e.target.closest('.md-copy');
+    if (!b) return;
+    copyText(b.closest('.md-code').querySelector('code').textContent, function() { b.textContent = 'Copied'; setTimeout(function() { b.textContent = 'Copy'; }, 1400); });
+  });
+  // Drop everything from this turn on and ask again.
+  function askAgainFrom(idx, text) {
+    if (helperBusy || !helperStatus.ready || !text.trim()) return;
+    helperTurns.splice(idx);
+    askHelper(text.trim());
+  }
+  function editUserTurn(wrap, t, idx) {
+    var form = document.createElement('form');
+    form.className = 'ask-edit';
+    form.innerHTML = '<textarea aria-label="Edit message"></textarea><div><button type="button" class="hdr-btn">Cancel</button><button class="hdr-btn primary">Send</button></div>';
+    var ta = form.querySelector('textarea'), kids = [].slice.call(wrap.childNodes);
+    ta.value = t.content;
+    var close = function() { wrap.replaceChildren.apply(wrap, kids); };
+    form.querySelector('button').onclick = close;
+    form.onsubmit = function(e) { e.preventDefault(); askAgainFrom(idx, ta.value); };
+    ta.onkeydown = function(e) {
+      if (e.isComposing) return;
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+    };
+    wrap.replaceChildren(form); ta.focus();
+  }
+  function paintSteps(el, t) {
+    var evs = (t.toolEvents || []).filter(Boolean);
+    el.hidden = !evs.length;
+    if (!evs.length) return;
+    var tools = evs.filter(function(e) { return !e.said; }), last = tools[tools.length - 1];
+    var name = function(e) { return e.sandbox && aiAppsApi ? aiAppsApi.formatToolActivity(e) : helperUtil.formatToolLabel(e.tool || e.name); };
+    var state = function(e) { return e.sandbox ? (e.pending ? 'running' : (e.ok === false ? 'error' : 'ok')) : helperUtil.safeToolStatus(e.status); };
+    var words = { awaiting_confirmation: 'needs your confirmation', denied: 'cancelled', blocked: 'blocked', error: 'failed', interrupted: 'stopped' };
+    var working = t.streaming && !t.content;
+    if (el._working !== working) { el._working = working; el.open = working; }
+    el.firstChild.textContent = working && last ? (state(last) === 'running' ? 'Using ' + name(last) : 'Reading the results')
+      : (tools.every(function(e) { return state(e) === 'ok'; }) ? 'Used ' : 'Asked for ') + tools.length + (tools.length === 1 ? ' tool' : ' tools');
+    el.firstChild.className = working ? 'is-live' : '';
+    el.lastChild.innerHTML = evs.map(function(e) {
+      if (e.said) return '<p>' + esc(e.said) + '</p>';
+      var s = state(e);
+      return '<div class="ask-step is-' + s + '">' + (s === 'running' ? '<i class="spinner"></i>' : ICONS[s === 'ok' ? 'ok' : 'bad']) +
+        '<span>' + esc(name(e)) + '</span><small>' + esc(words[s] || e.summary || '') + '</small></div>';
     }).join('');
-    return '<div class="ask-tool-log">' + rows + '</div>';
+  }
+  // The one painter for assistant turns, used live and when finished, so the
+  // text does not shift when an answer completes.
+  function paintAnswer(ans, t) {
+    if (!ans._md) {
+      ans._steps = document.createElement('details');
+      ans._steps.className = 'ask-steps'; ans._steps.innerHTML = '<summary></summary><div></div>';
+      ans._md = document.createElement('div'); ans._md.className = 'ask-md';
+      ans._wait = document.createElement('div'); ans._wait.className = 'ask-wait'; ans._wait.textContent = 'Thinking';
+      ans.append(ans._steps, ans._md, ans._wait);
+    }
+    paintSteps(ans._steps, t);
+    helperUtil.paintMarkdown(ans._md, t.streaming ? t.content.slice(0, helperShown) : t.content);
+    ans._wait.hidden = !t.streaming || !!t.content || !ans._steps.hidden;
+    ans.classList.toggle('is-streaming', !!t.streaming);
+  }
+  function syncJump() {
+    var b = document.getElementById('ask-jump');
+    if (b) b.hidden = isAskNearBottom();
+  }
+  function dayBucket(ts) {
+    var d = new Date(); d.setHours(0, 0, 0, 0);
+    var days = (d.getTime() - ts) / 86400000;
+    return days <= 0 ? 'Today' : days <= 1 ? 'Yesterday' : days <= 7 ? 'Previous 7 days' : 'Older';
   }
 
   function paintStreamingTurnNow(turn) {
-    if (!helperStreamingEl) {
-      renderHelperBody();
-      return;
-    }
-    var wasNearBottom = isAskNearBottom();
-    var toolHtml = renderToolEventsHtml(turn.toolEvents);
-    if (turn.content) {
-      helperStreamingEl.innerHTML = toolHtml + helperUtil.renderMarkdown(turn.content) +
-        '<span class="ask-cursor" aria-hidden="true"></span>';
-    } else if (toolHtml) {
-      helperStreamingEl.innerHTML = toolHtml +
-        '<div class="helper-loading"><div class="spinner"></div><span>Working in /apps/ai-apps\u2026</span></div>';
-    } else {
-      var mod = turn.model || getActiveModelId() || '';
-      var label = turn.thinking
-        ? (mod ? ('Reasoning with ' + mod + '\u2026') : 'Reasoning\u2026')
-        : (mod ? ('Streaming from ' + mod + '\u2026') : 'Thinking\u2026');
-      helperStreamingEl.innerHTML = '<div class="helper-loading"><div class="spinner"></div><span>' + esc(label) + '</span></div>';
-    }
-    if (wasNearBottom) scrollAskToBottom(true);
+    if (!helperStreamingEl) { renderHelperBody(); return; }
+    var near = isAskNearBottom();
+    paintAnswer(helperStreamingEl, turn);
+    if (near) scrollAskToBottom(true); else syncJump();
   }
 
   function paintStreamingTurn(turn) {
     if (typeof requestAnimationFrame !== 'function') {
+      helperShown = turn.content.length;
       paintStreamingTurnNow(turn);
       return;
     }
     if (helperPaintRaf !== null) return;
     helperPaintRaf = requestAnimationFrame(function() {
       helperPaintRaf = null;
-      if (turn && turn.streaming) paintStreamingTurnNow(turn);
+      if (!turn || !turn.streaming) return;
+      // Text comes from the ship a few times a second; let it out evenly.
+      var left = turn.content.length - helperShown;
+      helperShown += (left < 0 || calmMotion()) ? left : Math.ceil(left / 12);
+      paintStreamingTurnNow(turn);
+      if (helperShown < turn.content.length) paintStreamingTurn(turn);
     });
+  }
+  function calmMotion() {
+    return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
   }
 
   function renderHelperBody(scrollForce) {
     cancelPendingPaint();
-    var body = document.getElementById('helper-body');
-    if (!body) return;
-    body.innerHTML = '';
+    var thread = document.getElementById('helper-body');
+    if (!thread) return;
     helperStreamingEl = null;
+    // Reuse the element of every turn that has not changed.
+    var nodes = [], turn = null, sig = '';
+    var body = { appendChild: function(el) { nodes.push(el); if (turn) turnCache.set(turn, { sig: sig, el: el }); } };
     var aName = getAssistantName();
     var aTitle = getAssistantTitle();
 
     helperTurns.forEach(function(t, idx) {
+      turn = t; sig = JSON.stringify([idx, idx === helperTurns.length - 1, !!t.error && helperBusy, t]);
+      var hit = turnCache.get(t);
+      if (hit && hit.sig === sig && !t.streaming) { nodes.push(hit.el); return; }
       if (t.role === 'user') {
         var uWrap = document.createElement('div');
         uWrap.className = 'ask-turn ask-turn-user';
@@ -6156,6 +6309,10 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         q.className = 'helper-turn-q';
         q.textContent = t.content;
         uWrap.appendChild(q);
+        var ua = document.createElement('div');
+        ua.className = 'ask-acts';
+        ua.append(turnButton('edit', 'Edit and send again', function() { editUserTurn(uWrap, t, idx); }), copyButton(t.content));
+        uWrap.appendChild(ua);
         body.appendChild(uWrap);
       } else if (t.error && !t.content) {
         var err = document.createElement('div');
@@ -6206,70 +6363,22 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
         var aRow = document.createElement('div');
         aRow.className = 'ask-turn ask-turn-assistant';
 
-        var av = document.createElement('span');
-        av.className = 'ask-avatar';
-        av.setAttribute('aria-hidden', 'true');
-        av.innerHTML = ASK_SPARKLE_SVG;
-        aRow.appendChild(av);
-
         var col = document.createElement('div');
         col.className = 'ask-turn-body';
-
-        var roleHdr = document.createElement('div');
-        roleHdr.className = 'ask-turn-role';
-        roleHdr.textContent = aName;
-        col.appendChild(roleHdr);
-
-        var mcpEvents = Array.isArray(t.toolEvents)
-          ? t.toolEvents.filter(function(ev) { return ev && ev.tool && !ev.sandbox; })
-          : [];
-        if (mcpEvents.length) {
-          var toolList = document.createElement('div');
-          toolList.className = 'ask-tool-list';
-          mcpEvents.forEach(function(ev) {
-            var chip = document.createElement('span');
-            var st = helperUtil.safeToolStatus(ev && ev.status);
-            chip.className = 'ask-tool-chip ask-tool-' + st;
-            var label = helperUtil.formatToolLabel(ev && ev.tool);
-            if (st === 'running') chip.textContent = 'Running ' + label + '\u2026';
-            else if (st === 'awaiting_confirmation') chip.textContent = 'Needs confirmation: ' + label;
-            else if (st === 'denied') chip.textContent = 'Cancelled: ' + label;
-            else if (st === 'blocked') chip.textContent = 'Blocked: ' + label;
-            else if (st === 'error') chip.textContent = 'Error: ' + label;
-            else if (st === 'interrupted') chip.textContent = 'Stopped: ' + label;
-            else chip.textContent = 'Used ' + label;
-            if (ev && (ev.summary || ev.preview)) {
-              chip.setAttribute('title', String(ev.summary || ev.preview));
-            }
-            toolList.appendChild(chip);
-          });
-          col.appendChild(toolList);
-        }
+        var who = document.createElement('span');
+        who.className = 'sr-only';
+        who.textContent = aName;
+        col.appendChild(who);
 
         var ans = document.createElement('div');
         ans.className = 'helper-turn-a';
-        var toolHtml = renderToolEventsHtml(t.toolEvents);
-        if (t.streaming) {
-          helperStreamingEl = ans;
-          if (t.content) {
-            ans.innerHTML = toolHtml + helperUtil.renderMarkdown(t.content) +
-              '<span class="ask-cursor" aria-hidden="true"></span>';
-          } else if (toolHtml) {
-            ans.innerHTML = toolHtml +
-              '<div class="helper-loading"><div class="spinner"></div><span>Working in /apps/ai-apps\u2026</span></div>';
-          } else {
-            var modLbl = t.model || getActiveModelId() || '';
-            var waitLbl = t.thinking
-              ? (modLbl ? ('Reasoning with ' + modLbl + '\u2026') : 'Reasoning\u2026')
-              : (modLbl ? ('Streaming from ' + modLbl + '\u2026') : 'Thinking\u2026');
-            ans.innerHTML = '<div class="helper-loading"><div class="spinner"></div><span>' +
-              esc(waitLbl) + '</span></div>';
-          }
-        } else {
-          ans.innerHTML = toolHtml + helperUtil.renderMarkdown(t.content) +
-            (t.truncated ? '<div class="helper-trunc-note">Response reached the length limit. Ask a follow-up to continue.</div>' : '') +
-            (t.stopped ? '<div class="helper-trunc-note">Stopped generating.</div>' : '') +
-            (t.errorText ? '<div class="helper-error" style="margin-top:8px"><div>' + esc(t.errorText) + '</div></div>' : '');
+        if (t.streaming) helperStreamingEl = ans;
+        paintAnswer(ans, t);
+        if (!t.streaming) {
+          ans.insertAdjacentHTML('beforeend',
+            (t.truncated ? '<div class="helper-trunc-note">This answer was cut short. Ask a follow-up to continue.</div>' : '') +
+            (t.stopped ? '<div class="helper-trunc-note">Stopped.</div>' : '') +
+            (t.errorText ? '<div class="helper-error" style="margin-top:8px"><div>' + esc(t.errorText) + '</div></div>' : ''));
         }
         col.appendChild(ans);
 
@@ -6358,37 +6467,17 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
         if (!t.streaming && t.content) {
           var foot = document.createElement('div');
-          foot.className = 'ask-turn-foot';
-          var copyBtn = document.createElement('button');
-          copyBtn.type = 'button';
-          copyBtn.className = 'ask-copy-btn';
-          copyBtn.textContent = 'Copy';
-          copyBtn.onclick = function() {
-            if (navigator && navigator.clipboard && navigator.clipboard.writeText) {
-              navigator.clipboard.writeText(t.content).then(function() {
-                copyBtn.textContent = 'Copied';
-                setTimeout(function() { copyBtn.textContent = 'Copy'; }, 1400);
-              }).catch(function() {});
-            }
-          };
-          foot.appendChild(copyBtn);
+          foot.className = 'ask-acts';
+          foot.appendChild(copyButton(t.content));
+          if (idx === helperTurns.length - 1 && idx > 0 && helperTurns[idx - 1].role === 'user') {
+            foot.appendChild(turnButton('redo', 'Try again', function() { askAgainFrom(idx - 1, helperTurns[idx - 1].content); }));
+          }
           if (t.model) {
-            var mSpan = document.createElement('span');
-            mSpan.textContent = t.model;
-            foot.appendChild(mSpan);
-          }
-          if (t.reasoning_effort && typeof t.reasoning_effort === 'string') {
-            var eSpan = document.createElement('span');
-            var effRaw = t.reasoning_effort.trim();
-            var effLbl = effRaw === 'ultra' ? 'Ultra (max)'
-              : (effRaw === 'xhigh' ? 'Extra High' : (effRaw.charAt(0).toUpperCase() + effRaw.slice(1)));
-            eSpan.textContent = 'Reasoning: ' + effLbl;
-            foot.appendChild(eSpan);
-          }
-          if (t.usage && t.usage.total_tokens) {
-            var uSpan = document.createElement('span');
-            uSpan.textContent = helperUtil.formatTokenCount(t.usage.total_tokens, false);
-            foot.appendChild(uSpan);
+            var info = document.createElement('span');
+            info.textContent = askUtil.shortModelLabel(t.model);
+            info.title = [t.model, t.reasoning_effort && ('reasoning ' + t.reasoning_effort),
+              t.usage && t.usage.total_tokens && helperUtil.formatTokenCount(t.usage.total_tokens, false)].filter(Boolean).join(', ');
+            foot.appendChild(info);
           }
           col.appendChild(foot);
         }
@@ -6398,6 +6487,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       }
     });
 
+    turn = null;
     if (!helperTurns.length && !helperBusy) {
       var wel = document.createElement('div');
       wel.className = 'ask-welcome';
@@ -6409,11 +6499,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       wel.appendChild(mark);
 
       var h2 = document.createElement('h2');
-      h2.textContent = aTitle;
+      h2.textContent = 'What can I help with?';
       wel.appendChild(h2);
 
       var wp = document.createElement('p');
-      wp.textContent = aTitle + ' how to use your Groundwire ship, find friends, manage permissions, or troubleshoot apps.';
+      wp.textContent = 'Ask about your ship, your friends, or your apps.';
       wel.appendChild(wp);
 
       if (!helperStatusLoaded) {
@@ -6486,8 +6576,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       body.appendChild(wel);
     }
 
+    nodes.forEach(function(el, i) { if (thread.children[i] !== el) thread.insertBefore(el, thread.children[i] || null); });
+    while (thread.children.length > nodes.length) thread.removeChild(thread.children[nodes.length]);
     syncComposerControls();
     if (scrollForce !== false) scrollAskToBottom(true);
+    syncJump();
   }
 
   function showAskView(syncUrl) {
@@ -6520,7 +6613,6 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     loadAiAppsList(artifactState.activeSlug);
     if (!wasOpen) {
       loadAskConversations();
-      loadArmillaryModels({ includeUpstream: true });
       startAskLiveBalance();
     }
   }
@@ -6651,6 +6743,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     askHelper(q);
   }
 
+  // cancel() rejects when the request was aborted first, which is not an error.
+  function cancelReader(reader) {
+    try { Promise.resolve(reader.cancel()).catch(function() {}); } catch (e) {}
+  }
+
   function stopHelperStream() {
     if (!helperBusy) return;
     helperReqSeq++;
@@ -6661,7 +6758,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       helperAbort = null;
     }
     if (helperStreamReader) {
-      try { helperStreamReader.cancel(); } catch (e) {}
+      cancelReader(helperStreamReader);
       helperStreamReader = null;
     }
     var last = helperTurns.length ? helperTurns[helperTurns.length - 1] : null;
@@ -6730,6 +6827,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
       for (var ei = 0; ei < turn.toolEvents.length; ei++) {
         if (turn.toolEvents[ei] && turn.toolEvents[ei].confirm_id === confirmId) {
           turn.toolEvents[ei].status = newStatus;
+          turn.toolEvents[ei].summary = '';
         }
       }
     }
@@ -6834,7 +6932,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
   function askHelper(question) {
     if (helperBusy) return;
     helperPendingQuery = '';
-    var prior = helperUtil.buildPriorHistory(helperTurns);
+    var prior = helperUtil.buildPriorHistory(helperTurns, question);
     var activeModelId = getActiveModelId();
     var effCaps = getActiveReasoningCaps();
     var effReq = askUtil.resolveEffortForRequest(askSelectedEffort, effCaps);
@@ -7016,7 +7114,14 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
 
       function closeReader() {
         if (helperStreamReader === reader) helperStreamReader = null;
-        try { reader.cancel(); } catch (e) {}
+        cancelReader(reader);
+      }
+
+      // Text before a tool call is commentary, so it joins the steps.
+      function contentToStep() {
+        var said = assistantTurn.content.trim();
+        assistantTurn.content = '';
+        if (said) assistantTurn.toolEvents.push({ said: said });
       }
 
       function handleEvent(ev) {
@@ -7041,10 +7146,12 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           }
         } else if (ev.event === 'tool_start') {
           if (d && d.tool) {
+            contentToStep();
             assistantTurn.toolEvents.push({ id: d.id || '', tool: d.tool, status: 'running' });
-            renderHelperBody(isAskNearBottom());
+            paintStreamingTurn(assistantTurn);
           }
         } else if (ev.event === 'tool_call') {
+          contentToStep();
           assistantTurn.toolEvents.push({
             id: String(d.id || ''),
             name: String(d.name || ''),
@@ -7055,6 +7162,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
           });
           paintStreamingTurn(assistantTurn);
         } else if (ev.event === 'tool_result') {
+          contentToStep();
           if (d && d.tool) {
             var matched = null;
             for (var ti = assistantTurn.toolEvents.length - 1; ti >= 0; ti--) {
@@ -7087,7 +7195,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
                 summary: d.summary || ''
               });
             }
-            renderHelperBody(isAskNearBottom());
+            paintStreamingTurn(assistantTurn);
           } else if (d && (d.name || d.id)) {
             var smatched = null;
             for (var si = assistantTurn.toolEvents.length - 1; si >= 0; si--) {
@@ -7115,6 +7223,7 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
             paintStreamingTurn(assistantTurn);
           }
         } else if (ev.event === 'confirm') {
+          contentToStep();
           if (d && d.id) {
             var exists = assistantTurn.confirmations.some(function(c) { return c.id === d.id; });
             if (!exists) {
@@ -12210,9 +12319,11 @@ var API='/grubbery/api';var BALL='apps/shell'; // local tiles live in the shell'
     var inp = document.getElementById('helper-followup');
     if (inp && inp.addEventListener) {
       inp.addEventListener('input', resizeAskInput);
+      var scr = document.getElementById('ask-scroll');
+      if (scr) scr.addEventListener('scroll', syncJump, { passive: true });
       inp.addEventListener('keydown', function(e) {
         if (e.isComposing || e.keyCode === 229) return;
-        if (e.key === 'Enter' && !e.shiftKey) {
+        if (e.key === 'Enter' && !e.shiftKey && !matchMedia('(pointer: coarse)').matches) {
           e.preventDefault();
           submitHelperFollowup(e);
         }
