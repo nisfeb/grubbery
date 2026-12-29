@@ -278,4 +278,158 @@
 ++  test-rekey-merge-is-stable
   =/  once=state-19:migrations  (state-18-to-19:migrations merge-state)
   (expect-eq !>(once) !>((state-18-to-19:migrations [%18 +.once])))
+::
+::  a richer %18 state, built by one set of builders from either the stale
+::  keys or the keys they must become, so the expected state is never read
+::  off the migration. Nested born and pool, a non-empty weir, tagged
+::  versions, two queued takes, a skip entry, a %peep, a staged peek.
+::
+++  rich-weir
+  ^-  (unit weir:nexus)
+  =/  w=weir:nexus  *weir:nexus
+  :-  ~
+  %=  w
+    make  (~(put in make.w) [%& %& /a %b])
+    peek  (~(put in peek.w) [%| 1 %| /x])
+  ==
+++  rich-leaf-b  ^-  ject:nexus  leaf-b
+++  rich-tree
+  |=  [a=jobe:nexus b=jobe:nexus]
+  ^-  ject:nexus
+  (mk-tree (my ~[a+a b+b]) ~)
+++  rich-root
+  |=  t=jobe:nexus
+  ^-  ject:nexus
+  (mk-tree ~ (my ~[sub+[t rich-weir]]))
+::  every key of a state, stale or fresh: [a b t r]
+::
++$  keys  [a=jobe:nexus b=jobe:nexus t=jobe:nexus r=jobe:nexus]
+++  stale-keys  ^-  keys  [(stale 1) (stale 2) (stale 3) (stale 4)]
+++  fresh-keys
+  ^-  keys
+  =/  a=jobe:nexus  `@uvI`(sham leaf-a)
+  =/  b=jobe:nexus  `@uvI`(sham leaf-b)
+  =/  t=jobe:nexus  `@uvI`(sham (rich-tree a b))
+  [a b t `@uvI`(sham (rich-root t))]
+++  tagged
+  |=  paces=(list pace:nexus)
+  =|  n=@ud
+  =|  h=hist:nexus
+  |-  ^-  hist:nexus
+  ?~  paces  h
+  =.  n  +(n)
+  %=  $
+    paces  t.paces
+    h      (put:hon:hist:nexus h [n (add ~2026.1.1 (mul n ~s1))] [i.paces (sy ~['keep' (crip (scow %ud n))])])
+  ==
+++  rich-silo
+  |=  k=keys
+  ^-  silo:nexus
+  %+  silo-of  ~[[noun-a 1] [noun-b 1]]
+  :~  [a.k 2 leaf-a]
+      [b.k 2 leaf-b]
+      [t.k 3 (rich-tree a.k b.k)]
+      [r.k 3 (rich-root t.k)]
+  ==
+++  rich-born
+  |=  k=keys
+  ^-  born:nexus
+  =/  deep=born:nexus  [`[(tagged ~[[%firm a.k]]) ~] ~]
+  =/  mid=born:nexus
+    [`[(hist-of ~[[%firm b.k]]) (my ~[x+(tagged ~[[%temp t.k] [%firm a.k]])])] (my ~[e+deep])]
+  :-  `[(tagged ~[[%firm r.k] [%temp r.k]]) (my ~[a+(hist-of ~[[%firm a.k]])])]
+  (my ~[d+mid])
+++  rich-takes
+  |=  k=keys
+  ^-  [next=(qeu take:fiber:nexus) skip=(qeu take:fiber:nexus)]
+  =/  i1=take:fiber:nexus  [~ `[%peek /w [%file [1 ~2026.1.1] b.k ~ /]]]
+  =/  i2=take:fiber:nexus
+    [~ `[%peep /p %& ~[[[2 ~2026.1.2] a.k] [[3 ~2026.1.3] t.k]]]]
+  =/  i3=take:fiber:nexus
+    [~ `[%news /w *wave:nexus `[%ball *wave:nexus t.k | /]]]
+  =/  i4=take:fiber:nexus  [~ `[%peek /v [%file [4 ~2026.1.4] a.k ~ /]]]
+  :-  (~(put to (~(put to *(qeu take:fiber:nexus)) i1)) i2)
+  (~(put to (~(put to *(qeu take:fiber:nexus)) i3)) i4)
+++  rich-pool
+  |=  k=keys
+  ^-  pool:nexus
+  =/  [n=(qeu take:fiber:nexus) s=(qeu take:fiber:nexus)]  (rich-takes k)
+  =/  pr=proc:fiber:nexus  [|+~[leaf+"x"] n s]
+  =/  low=pool:nexus  [`[~ (my ~[q+pr])] ~]
+  :-  `[~ (my ~[p+pr])]
+  (my ~[d+[`[~ (my ~[p+pr])] (my ~[e+low])]])
+++  rich-peeks
+  |=  k=keys
+  ^-  peeks:remo:nexus
+  %-  my
+  :~  :-  [[/ %f] /w]
+      [~zod |+/ | ~ `[[1 ~2026.1.1] [%firm a.k] [(sy ~[t.k b.k]) (sy ~[noun-a])]] `@uvJ`7]
+  ==
+++  rich-owed
+  |=  k=keys
+  ^-  (qeu take:nexus)
+  =/  [n=(qeu take:fiber:nexus) *]  (rich-takes k)
+  %-  ~(gas to *(qeu take:nexus))
+  (turn ~(tap to n) |=(t=take:fiber:nexus [[/ %x] t]))
+++  rich-state
+  |=  k=keys
+  ^-  state-18:migrations
+  (state-of (rich-born k) (rich-silo k) (rich-pool k) [(rich-peeks k) *snaps:remo:nexus] (rich-owed k))
+++  rich-out  ^-  state-19:migrations  (state-18-to-19:migrations (rich-state stale-keys))
+++  rich-want  ^-  state-18:migrations  (rich-state fresh-keys)
+++  test-rich-fixture-is-stale
+  (expect-eq !>(%.n) !>((keyed (rich-silo stale-keys))))
+++  test-rich-fixture-wants-fresh-keys
+  (expect-eq !>(%.y) !>((keyed (rich-silo fresh-keys))))
+++  test-rich-silo-exact
+  =/  out=state-19:migrations  rich-out
+  =/  want=state-18:migrations  rich-want
+  ;:  weld
+    (expect-eq !>(jects.silo.want) !>(jects.silo.out))
+    (expect-eq !>(nouns.silo.want) !>(nouns.silo.out))
+  ==
+++  test-rich-weir-survives
+  =/  out=state-19:migrations  rich-out
+  =/  want=state-18:migrations  rich-want
+  =/  r=jobe:nexus  r:fresh-keys
+  =/  j=ject:nexus  ject:(~(got by jects.silo.out) r)
+  ?>  ?=(%tree -.j)
+  (expect-eq !>(`(map @ta [jobe:nexus (unit weir:nexus)])`(my ~[sub+[t:fresh-keys rich-weir]])) !>(dir.tree.j))
+++  test-rich-born-exact
+  =/  out=state-19:migrations  rich-out
+  =/  want=state-18:migrations  rich-want
+  ;:  weld
+    (expect-eq !>(born.want) !>(born.out))
+    ::  the tags, the nested directories and the nested files
+    (expect-eq !>(2) !>((lent (tap:hon:hist:nexus fold:(need fil.born.out)))))
+    (expect-eq !>(~[(sy ~['keep' '1']) (sy ~['keep' '2'])]) !>((turn (tap:hon:hist:nexus fold:(need fil.born.out)) |=([* e=entry:hist:nexus] tags.e))))
+    (expect-eq !>(7) !>((hist-count born.out)))
+  ==
+++  test-rich-pool-exact
+  =/  out=state-19:migrations  rich-out
+  =/  want=state-18:migrations  rich-want
+  (expect-eq !>(pool.want) !>(pool.out))
+++  test-rich-queues-exact
+  =/  out=state-19:migrations  rich-out
+  =/  want=state-18:migrations  rich-want
+  =/  [n=(qeu take:fiber:nexus) s=(qeu take:fiber:nexus)]  (rich-takes fresh-keys)
+  =/  po=pool:nexus  pool.out
+  =/  p=proc:fiber:nexus  (~(got by proc:(need fil.po)) %p)
+  ;:  weld
+    (expect-eq !>(~(tap to n)) !>(~(tap to next.p)))
+    (expect-eq !>(~(tap to s)) !>(~(tap to skip.p)))
+    (expect-eq !>(2) !>(~(wyt in (sy ~(tap to next.p)))))
+  ==
+++  test-rich-owed-exact
+  =/  out=state-19:migrations  rich-out
+  =/  want=state-18:migrations  rich-want
+  (expect-eq !>(owed.want) !>(owed.out))
+++  test-rich-peeks-exact
+  =/  out=state-19:migrations  rich-out
+  =/  want=state-18:migrations  rich-want
+  (expect-eq !>(peeks.remo.want) !>(peeks.remo.out))
+++  test-rich-twice-changes-nothing
+  =/  out=state-19:migrations  rich-out
+  =/  want=state-18:migrations  rich-want
+  (expect-eq !>(out) !>((state-18-to-19:migrations [%18 +.out])))
 --
