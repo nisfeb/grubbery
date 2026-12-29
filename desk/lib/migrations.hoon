@@ -1314,8 +1314,8 @@
 ::  Each stored ject is rewritten to the new shape, dropping the compile
 ::  key and namespace from the leaf and the tree's neck. The jobe key is
 ::  kept as it stands -- it named the old-shape content and now names the
-::  new; born and every queued reference still resolve, and a rail
-::  re-hashes to its pure-content key on its next write. The only things
+::  new, so born and every queued reference still resolve. +rekey gives
+::  each its true name once the state is current. The only things
 ::  that do not survive are ephemeral: live fiber continuations are
 ::  rebuilt on load (as +pool-14-to-pool already does), and a queued
 ::  %ball peek, which carried no reader position, is given root.
@@ -1970,4 +1970,185 @@
   |=  c=code-4
   ^-  code:nexus
   (~(run by c) |=(l=lode-4 `lode:nexus`[keys.l deps.l]))
+::  +stale-jects: does any ject sit under a key that is not its hash?
+::
+::    +state-16-to-17 rewrote every ject and left the keys as they were.
+::    A ship that reads one of those over ames hashes what it got, finds
+::    another name on it, and drops it, so the read never settles.
+::
+++  stale-jects
+  |=  =silo:nexus
+  ^-  ?
+  %-  ~(rep by jects.silo)
+  |=  [[=jobe:nexus refs=@ud =ject:nexus] bad=_|]
+  ?:  bad  bad
+  !=(jobe `@uvI`(sham ject))
+::  +rekey: name every ject by its hash again, and follow the change
+::  into everything that holds a name.
+::
+::    Names live in the silo's trees, in born's histories, and in queued
+::    takes. Two more are the caller's: the pins in snaps.remo, which it
+::    releases first, and the staged peeks in peeks.remo, which hold the
+::    names another ship gave us and are left alone.
+::
+::    No stored type changes, so this is not a state version: it runs on
+::    every load that finds a stale key, and leaves none behind.
+::
+++  rekey
+  |=  [=born:nexus =silo:nexus =pool:nexus owed=(qeu take:nexus)]
+  ^-  [born:nexus silo:nexus pool:nexus (qeu take:nexus)]
+  =/  [names=(map jobe:nexus jobe:nexus) new=silo:nexus]
+    (rekey-silo silo)
+  =/  re  ~(. rename names)
+  :^    (born:re born)
+      new
+    (pool:re pool)
+  %-  ~(gas to *(qeu take:nexus))
+  (turn ~(tap to owed) |=(t=take:nexus t(+ (take:re +.t))))
+::  +rekey-silo: the silo under true names, and what each old name
+::  became. Children are named before the trees that hold them. A child
+::  that is absent keeps its name: there is no content to hash.
+::
+++  rekey-silo
+  |=  =silo:nexus
+  ^-  [names=(map jobe:nexus jobe:nexus) silo:nexus]
+  =/  old  jects.silo
+  =|  names=(map jobe:nexus jobe:nexus)
+  =.  jects.silo  *(map jobe:nexus [refs=@ud =ject:nexus])
+  =/  todo=(list jobe:nexus)  ~(tap in ~(key by old))
+  =<  =/  end  (each-of todo)
+      [names.end silo.end]
+  |%
+  ++  this  .
+  ++  each-of
+    |=  js=(list jobe:nexus)
+    ^+  this
+    ?~  js  this
+    =.  this  (one i.js)
+    $(js t.js)
+  ++  one
+    |=  j=jobe:nexus
+    ^+  this
+    ?:  (~(has by names) j)  this
+    =/  got  (~(get by old) j)
+    ?~  got  this
+    ?:  ?=(%leaf -.ject.u.got)  (land j u.got)
+    =/  =tree:nexus  tree.ject.u.got
+    =.  this  (each-of ~(val by fil.tree))
+    =.  this  (each-of (turn ~(val by dir.tree) |=([l=jobe:nexus *] l)))
+    =/  re  ~(. rename names)
+    =.  fil.tree  (~(run by fil.tree) name:re)
+    =.  dir.tree
+      %-  ~(run by dir.tree)
+      |=([l=jobe:nexus weir=(unit weir:nexus)] [(name:re l) weir])
+    (land j refs.u.got %tree tree)
+  ::  +land: store a ject under its hash. Two that differed only in what
+  ::  %17 dropped are one ject now: their refs add up, and the second's
+  ::  own hold on its children goes, since one ject holds them once.
+  ::
+  ++  land
+    |=  [j=jobe:nexus refs=@ud =ject:nexus]
+    ^+  this
+    =/  key=jobe:nexus  `@uvI`(sham ject)
+    =.  names  (~(put by names) j key)
+    =/  had  (~(get by jects.silo) key)
+    ?~  had
+      this(jects.silo (~(put by jects.silo) key [refs ject]))
+    =.  jects.silo
+      (~(put by jects.silo) key [(add refs refs.u.had) ject])
+    ?-    -.ject
+        %leaf
+      =.  this  (less-noun `lobe.leaf.ject)
+      (less-noun bang.leaf.ject)
+        %tree
+      =.  this  (less-noun bang.tree.ject)
+      =.  this  (less-jects ~(val by fil.tree.ject))
+      %-  less-jects
+      (turn ~(val by dir.tree.ject) |=([l=jobe:nexus *] l))
+    ==
+  ::  the floor is 1: whoever is left still holds it, and a ship whose
+  ::  counts an old bug left short must load all the same
+  ::
+  ++  less-noun
+    |=  n=(unit nobe:nexus)
+    ^+  this
+    ?~  n  this
+    =/  got  (~(get by nouns.silo) u.n)
+    ?~  got  this
+    ?:  (lte refs.u.got 1)  this
+    this(nouns.silo (~(put by nouns.silo) u.n u.got(refs (dec refs.u.got))))
+  ++  less-jects
+    |=  js=(list jobe:nexus)
+    ^+  this
+    ?~  js  this
+    =/  got  (~(get by jects.silo) i.js)
+    ?~  got  $(js t.js)
+    ?:  (lte refs.u.got 1)  $(js t.js)
+    %=  $
+      js  t.js
+      jects.silo  (~(put by jects.silo) i.js u.got(refs (dec refs.u.got)))
+    ==
+  --
+::  +rename: put new names where old ones are held
+::
+++  rename
+  |_  names=(map jobe:nexus jobe:nexus)
+  ++  name  |=(j=jobe:nexus ^-(jobe:nexus (~(gut by names) j j)))
+  ++  hist
+    |=  h=hist:hist:nexus
+    ^-  hist:hist:nexus
+    %+  run:hon:hist:nexus  h
+    |=  e=entry:hist:nexus
+    ^-  entry:hist:nexus
+    ?-  -.pace.e
+      %firm  e(pace [%firm (name lobe.pace.e)])
+      %temp  e(pace [%temp (name lobe.pace.e)])
+    ==
+  ++  born
+    |=  b=born:nexus
+    ^-  born:nexus
+    :-  ?~  fil.b  ~
+        `[(hist fold.u.fil.b) (~(run by file.u.fil.b) hist)]
+    (~(run by dir.b) born)
+  ++  cite
+    |=  c=cite:nexus
+    ^-  cite:nexus
+    ?+  -.c  c
+      %file  c(lobe (name lobe.c))
+      %ball  c(lobe (name lobe.c))
+    ==
+  ++  take
+    |=  t=take:fiber:nexus
+    ^-  take:fiber:nexus
+    ?~  in.t  t
+    :-  give.t
+    :-  ~
+    ^-  pend:fiber:nexus
+    =/  p=pend:fiber:nexus  u.in.t
+    ?+    -.p  p
+        %peek  p(cite (cite cite.p))
+        %news  ?~(read.p p p(read `(cite u.read.p)))
+        %peep
+      ?:  ?=(%| -.res.p)  p
+      :+  %peep  wire.p
+      :-  %&
+      %+  turn  p.res.p
+      |=([=cass:clay lobe=jobe:nexus] [cass (name lobe)])
+    ==
+  ++  takes
+    |=  q=(qeu take:fiber:nexus)
+    ^-  (qeu take:fiber:nexus)
+    (~(gas to *(qeu take:fiber:nexus)) (turn ~(tap to q) take))
+  ++  pool
+    |=  p=pool:nexus
+    ^-  pool:nexus
+    :-  ?~  fil.p  ~
+        %-  some
+        :-  bang.u.fil.p
+        %-  ~(run by proc.u.fil.p)
+        |=  c=proc:fiber:nexus
+        ^-  proc:fiber:nexus
+        [process.c (takes next.c) (takes skip.c)]
+    (~(run by dir.p) pool)
+  --
 --
