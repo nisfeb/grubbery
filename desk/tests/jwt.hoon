@@ -202,4 +202,49 @@
     (expect !>((validate-nbf:jwt payload 1.700.000.000)))
     %+  expect-eq  !>(%.n)  !>((validate-nbf:jwt payload 1.699.999.999))
   ==
+::
+++  test-validate-exp-unconstrained
+  ::  no usable exp means no constraint: absent, not a number, not parseable,
+  ::  or a payload that is not an object
+  =/  now  1.800.000.000
+  ;:  weld
+    (expect-eq !>(%.y) !>((validate-exp:jwt (pairs:enjs:format ~) now)))
+    (expect-eq !>(%.y) !>((validate-exp:jwt [%a ~] now)))
+    (expect-eq !>(%.y) !>((validate-exp:jwt [%s 'x'] now)))
+    %+  expect-eq  !>(%.y)
+    !>((validate-exp:jwt (pairs:enjs:format ~[['exp' [%s '1']]]) now))
+    %+  expect-eq  !>(%.y)
+    !>((validate-exp:jwt (pairs:enjs:format ~[['exp' [%n 'abc']]]) now))
+  ==
+::
+++  test-validate-nbf-unconstrained
+  =/  now  1.600.000.000
+  ;:  weld
+    (expect-eq !>(%.y) !>((validate-nbf:jwt (pairs:enjs:format ~) now)))
+    (expect-eq !>(%.y) !>((validate-nbf:jwt [%a ~] now)))
+    (expect-eq !>(%.y) !>((validate-nbf:jwt [%s 'x'] now)))
+    %+  expect-eq  !>(%.y)
+    !>((validate-nbf:jwt (pairs:enjs:format ~[['nbf' [%s '1.700.000.000']]]) now))
+    %+  expect-eq  !>(%.y)
+    !>((validate-nbf:jwt (pairs:enjs:format ~[['nbf' [%n 'abc']]]) now))
+  ==
+::
+++  test-ecdsa-verify-range
+  ::  r and s must lie in [1, n-1]. s + n would otherwise verify (the
+  ::  inverse works mod n), a malleable second signature for one message.
+  =/  priv  0xc9af.a9d8.45ba.75e6.b477.46a2.1ece.b8ec.
+              769e.4539.7ea6.e407.1537.7892.a0e3.a8f5
+  =/  pub  (priv-to-pub:jwt priv)
+  =/  hash  (rev 3 32 (shax 'example'))
+  =/  sig  (ecdsa-raw-sign:jwt hash priv)
+  =/  n  n.t:jwt
+  ;:  weld
+    (expect-eq !>(%.y) !>((ecdsa-raw-verify:jwt hash pub r.sig s.sig)))
+    (expect-eq !>(%.n) !>((ecdsa-raw-verify:jwt hash pub r.sig (add s.sig n))))
+    (expect-eq !>(%.n) !>((ecdsa-raw-verify:jwt hash pub (add r.sig n) s.sig)))
+    (expect-eq !>(%.n) !>((ecdsa-raw-verify:jwt hash pub r.sig 0)))
+    (expect-eq !>(%.n) !>((ecdsa-raw-verify:jwt hash pub 0 s.sig)))
+    (expect-eq !>(%.n) !>((ecdsa-raw-verify:jwt hash pub r.sig n)))
+    (expect-eq !>(%.n) !>((ecdsa-raw-verify:jwt hash pub n s.sig)))
+  ==
 --
