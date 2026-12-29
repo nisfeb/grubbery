@@ -183,4 +183,8 @@
     (expect-eq !>(r1) !>(r1b))
     (expect-eq !>(%'POST') !>(method.r1))
   ==
+::
+++  test-extract-origin-ip-host
+  (expect-eq !>('http://1.2.3.4:8080') !>((extract-origin:web-push 'http://1.2.3.4:8080/x')))
+::
 --
