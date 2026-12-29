@@ -322,4 +322,12 @@
       !>  `[[/ %ud] 0]
     !>  (~(get bo:tarball bole) [/ %'ver.ud'])
   ==
+::
+++  test-dir
+  ::  +dir holds exactly the kids it is given and no file of its own
+  =/  d  (dir:loader `(list [@ta bole:tarball])`~[[%a (mk-bole-1 %x 'one')] [%b (mk-bole-1 %y 'two')]])
+  ;:  weld
+    (expect-eq !>(`[~ ~ %.n ~]) !>(fil.d))
+    (expect-eq !>((silt `(list @ta)`~[%a %b])) !>(~(key by dir.d)))
+  ==
 --

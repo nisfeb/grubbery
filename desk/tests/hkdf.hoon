@@ -91,4 +91,14 @@
   %+  expect-eq
     !>(expected)
   !>((expand:hkdf prk info 42))
+::
+++  test-expand-length-cap
+  ::  255 blocks of 32 bytes: 8160 is the most, 8161 is refused
+  =/  prk=@  0x777.0936.2c2e.32df.0ddc.3f0d.c47b.ba63.
+               90b6.c73b.b50f.9c31.22ec.844a.d7c2.b3e5
+  =/  info=byts  [4 'info']
+  ;:  weld
+    (expect-eq !>(8.160) !>((met 3 (expand:hkdf prk info 8.160))))
+    (expect-fail |.((expand:hkdf prk info 8.161)))
+  ==
 --
