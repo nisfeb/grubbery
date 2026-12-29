@@ -64,4 +64,218 @@
   %+  expect-eq
     !>(`(list @ud)`~[200.000])
   !>((turn (tap:hon out) |=([k=cass:clay *] ud.k)))
+::
+::  the %18 -> %19 re-key: a state whose jects sit under stale keys
+::
+::  a key that is not (sham ject), as %16 -> %17 left them
+++  stale
+  |=  n=@ud
+  ^-  jobe:nexus
+  `@uvI`(sham [%stale n])
+++  noun-a  `nobe:nexus`(sham 'noun-a')
+++  noun-b  `nobe:nexus`(sham 'noun-b')
+++  leaf-a  ^-  ject:nexus  [%leaf noun-a [/ %txt] %.n ~]
+++  leaf-b  ^-  ject:nexus  [%leaf noun-b [/ %txt] %.n ~]
+++  mk-tree
+  |=  [fil=(map @ta jobe:nexus) dir=(map @ta [jobe:nexus (unit weir:nexus)])]
+  ^-  ject:nexus
+  [%tree ~ %.n ~ fil dir]
+++  hist-of
+  |=  paces=(list pace:nexus)
+  =|  n=@ud
+  =|  h=hist:nexus
+  |-  ^-  hist:nexus
+  ?~  paces  h
+  =.  n  +(n)
+  %=  $
+    paces  t.paces
+    h      (put:hon:hist:nexus h [n (add ~2026.1.1 (mul n ~s1))] [i.paces ~])
+  ==
+++  silo-of
+  |=  [nouns=(list [nobe:nexus @ud]) jects=(list [jobe:nexus @ud ject:nexus])]
+  ^-  silo:nexus
+  :-  (~(gas by *(map nobe:nexus [refs=@ud =noun])) (turn nouns |=([k=nobe:nexus r=@ud] [k [r k]])))
+  (~(gas by *(map jobe:nexus [refs=@ud =ject:nexus])) (turn jects |=([k=jobe:nexus r=@ud j=ject:nexus] [k [r j]])))
+++  state-of
+  |=  [=born:nexus =silo:nexus =pool:nexus =remo:nexus owed=(qeu take:nexus)]
+  ^-  state-18:migrations
+  [%18 born *peak:nexus silo *subs:nexus pool *code:nexus *bins:nexus *vale:nexus remo *upki:nexus *last:nexus ~ owed |]
+++  proc-of
+  |=  =pend:fiber:nexus
+  ^-  proc:fiber:nexus
+  :+  |+~[leaf+"x"]
+    (~(put to *(qeu take:fiber:nexus)) [~ `pend])
+  *(qeu take:fiber:nexus)
+::  no collisions: la, lb leaves under tree t1 under root; every kind of
+::  holder names a stale key
+++  stale-state
+  ^-  state-18:migrations
+  =/  sla=jobe:nexus  (stale 1)
+  =/  slb=jobe:nexus  (stale 2)
+  =/  st1=jobe:nexus  (stale 3)
+  =/  sr=jobe:nexus   (stale 4)
+  =/  silo=silo:nexus
+    %+  silo-of  ~[[noun-a 1] [noun-b 1]]
+    :~  [sla 2 leaf-a]
+        [slb 2 leaf-b]
+        [st1 3 (mk-tree (my ~[a+sla b+slb]) ~)]
+        [sr 3 (mk-tree ~ (my ~[sub+[st1 ~]]))]
+    ==
+  =/  born=born:nexus
+    :-  `[(hist-of ~[[%firm sr] [%temp sr]]) (my ~[a+(hist-of ~[[%firm sla]])])]
+    ~
+  =/  pool=pool:nexus
+    :-  `[~ (my ~[p+(proc-of [%news /w *wave:nexus `[%ball *wave:nexus st1 | /]])])]
+    ~
+  =/  owed=(qeu take:nexus)
+    (~(put to *(qeu take:nexus)) [[/ %x] ~ `[%peek /w [%file [1 ~2026.1.1] slb ~ /]]])
+  =/  snaps=snaps:remo:nexus
+    (my ~[[[`@uvJ`1 ~zod] [|+/ [(sy ~[sr st1]) ~] ~2026.1.2]]])
+  (state-of born silo pool [*peeks:remo:nexus snaps] owed)
+::  collisions: t1 and t2 differ only in the stale keys of their leaf,
+::  and the leaves differ only in their keys
+++  merge-state
+  ^-  state-18:migrations
+  =/  sla=jobe:nexus  (stale 1)
+  =/  sla2=jobe:nexus  (stale 2)
+  =/  st1=jobe:nexus  (stale 3)
+  =/  st2=jobe:nexus  (stale 4)
+  =/  sr=jobe:nexus   (stale 5)
+  =/  silo=silo:nexus
+    %+  silo-of  ~[[noun-a 2]]
+    :~  [sla 1 leaf-a]
+        [sla2 1 leaf-a]
+        [st1 2 (mk-tree (my ~[a+sla]) ~)]
+        [st2 2 (mk-tree (my ~[a+sla2]) ~)]
+        [sr 1 (mk-tree ~ (my ~[x+[st1 ~] y+[st2 ~]]))]
+    ==
+  =/  born=born:nexus  [`[(hist-of ~[[%firm sr]]) ~] ~]
+  =/  snaps=snaps:remo:nexus
+    (my ~[[[`@uvJ`1 ~zod] [|+/ [(sy ~[st1 st2]) ~] ~2026.1.2]]])
+  (state-of born silo *pool:nexus [*peeks:remo:nexus snaps] ~)
+::  every lobe a state names, with how often
+++  hists-of
+  |=  b=born:nexus
+  ^-  (list hist:nexus)
+  =/  here=(list hist:nexus)
+    ?~(fil.b ~ [fold.u.fil.b ~(val by file.u.fil.b)])
+  =/  kids=(list born:nexus)  ~(val by dir.b)
+  |-  ^-  (list hist:nexus)
+  ?~  kids  here
+  $(kids t.kids, here (weld here (hists-of i.kids)))
+++  cite-lobes
+  |=  c=cite:nexus
+  ^-  (list jobe:nexus)
+  ?.  ?=(?(%file %ball) -.c)  ~
+  ~[lobe.c]
+++  pend-lobes
+  |=  in=(unit pend:fiber:nexus)
+  ^-  (list jobe:nexus)
+  ?~  in  ~
+  ?:  ?=(%peek -.u.in)  (cite-lobes cite.u.in)
+  ?.  ?=(%news -.u.in)  ~
+  ?~(read.u.in ~ (cite-lobes u.read.u.in))
+++  takes-lobes
+  |=  q=(qeu take:fiber:nexus)
+  ^-  (list jobe:nexus)
+  (zing (turn ~(tap to q) |=(t=take:fiber:nexus (pend-lobes in.t))))
+++  names
+  |=  s=state-19:migrations
+  ^-  (list jobe:nexus)
+  =/  hists=(list hist:nexus)  (hists-of born.s)
+  =/  paces=(list jobe:nexus)
+    %-  zing
+    %+  turn  hists
+    |=  h=hist:nexus
+    (turn (tap:hon:hist:nexus h) |=([* e=entry:hist:nexus] lobe.pace.e))
+  =/  kids=(list jobe:nexus)
+    %-  zing
+    %+  turn  ~(val by jects.silo.s)
+    |=  [* j=ject:nexus]
+    (ject-kids:migrations j)
+  =/  queued=(list jobe:nexus)
+    (zing (turn ~(tap to owed.s) |=(t=take:nexus (pend-lobes in.t))))
+  =/  pooled=(list jobe:nexus)
+    ?~  fil.pool.s  ~
+    %-  zing
+    %+  turn  ~(val by proc.u.fil.pool.s)
+    |=(p=proc:fiber:nexus (takes-lobes next.p))
+  =/  snapped=(list jobe:nexus)
+    (zing (turn ~(val by snaps.remo.s) |=([* r=lobes:nexus *] ~(tap in jects.r))))
+  ;:(weld paces kids queued pooled snapped)
+++  total-refs
+  |=  s=silo:nexus
+  ^-  @ud
+  (roll ~(val by jects.s) |=([[r=@ud *] a=@ud] (add r a)))
+++  hist-count
+  |=  b=born:nexus
+  ^-  @ud
+  =/  here=@ud
+    ?~  fil.b  0
+    %+  add  (lent (tap:hon:hist:nexus fold.u.fil.b))
+    (roll ~(val by file.u.fil.b) |=([h=hist:nexus a=@ud] (add a (lent (tap:hon:hist:nexus h)))))
+  %-  add
+  :-  here
+  %+  roll  ~(val by dir.b)
+  |=([c=born:nexus a=@ud] (add a (hist-count c)))
+
+++  keyed
+  |=  s=silo:nexus
+  ^-  ?
+  %+  levy  ~(tap by jects.s)
+  |=  [k=jobe:nexus [* j=ject:nexus]]
+  =(k `@uvI`(sham j))
+++  resolves
+  |=  s=state-19:migrations
+  ^-  ?
+  (levy (names s) |=(k=jobe:nexus (~(has by jects.silo.s) k)))
+++  test-rekey-state-is-keyed-and-resolves
+  =/  old=state-18:migrations  stale-state
+  =/  out=state-19:migrations  (state-18-to-19:migrations stale-state)
+  ;:  weld
+    (expect-eq !>(%.n) !>((keyed silo.old)))
+    (expect-eq !>(%.y) !>((keyed silo.out)))
+    (expect-eq !>(%.y) !>((resolves out)))
+    ::  nothing is merged or lost
+    (expect-eq !>(4) !>(~(wyt by jects.silo.out)))
+  ==
+++  test-rekey-keeps-refcounts-and-history
+  =/  old=state-18:migrations  stale-state
+  =/  out=state-19:migrations  (state-18-to-19:migrations stale-state)
+  ;:  weld
+    (expect-eq !>((total-refs silo.old)) !>((total-refs silo.out)))
+    (expect-eq !>(~(wyt by jects.silo.old)) !>(~(wyt by jects.silo.out)))
+    (expect-eq !>((hist-count born.old)) !>((hist-count born.out)))
+    (expect-eq !>(3) !>((hist-count born.out)))
+    (expect-eq !>(nouns.silo.old) !>(nouns.silo.out))
+    (expect-eq !>(1) !>(~(wyt by snaps.remo.out)))
+    (expect-eq !>(~[2 2 3 3]) !>(`(list @ud)`(sort (turn ~(val by jects.silo.out) |=([r=@ud *] r)) lth)))
+  ==
+++  test-rekey-twice-changes-nothing
+  =/  once=state-19:migrations  (state-18-to-19:migrations stale-state)
+  =/  twice=state-19:migrations  (state-18-to-19:migrations [%18 +.once])
+  (expect-eq !>(once) !>(twice))
+++  test-rekey-merges-colliding-jects
+  =/  out=state-19:migrations  (state-18-to-19:migrations merge-state)
+  =/  la=jobe:nexus  `@uvI`(sham leaf-a)
+  =/  tr=jobe:nexus  `@uvI`(sham (mk-tree (my ~[a+la]) ~))
+  =/  root=jobe:nexus
+    `@uvI`(sham (mk-tree ~ (my ~[x+[tr ~] y+[tr ~]])))
+  ;:  weld
+    (expect-eq !>(%.y) !>((keyed silo.out)))
+    (expect-eq !>(%.y) !>((resolves out)))
+    ::  five stored jects are three
+    (expect-eq !>(3) !>(~(wyt by jects.silo.out)))
+    ::  the leaf is held once, by the one tree
+    (expect-eq !>(1) !>(refs:(~(got by jects.silo.out) la)))
+    (expect-eq !>(1) !>(refs:(~(got by jects.silo.out) root)))
+    (expect-eq !>(1) !>(refs:(~(got by nouns.silo.out) noun-a)))
+    ::  the tree: held twice by root and once by the snap, which held both
+    ::  of them and now holds one name
+    (expect-eq !>(3) !>(refs:(~(got by jects.silo.out) tr)))
+    (expect-eq !>(1) !>((hist-count born.out)))
+  ==
+++  test-rekey-merge-is-stable
+  =/  once=state-19:migrations  (state-18-to-19:migrations merge-state)
+  (expect-eq !>(once) !>((state-18-to-19:migrations [%18 +.once])))
 --
