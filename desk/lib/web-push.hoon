@@ -22,7 +22,7 @@
   =/  host=@t
     ?-  -.hob
       %&  (en-turf:html p.hob)
-      %|  (scot %if p.hob)
+      %|  (rsh [3 1] (scot %if p.hob))  ::  scot gives ".1.2.3.4"
     ==
   =/  port-text=@t
     ?~  q.p.ux  ''
