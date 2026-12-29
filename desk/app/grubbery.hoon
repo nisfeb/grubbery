@@ -930,6 +930,23 @@
       [tk(in `[%peek wire.u.in.tk [%none ~]]) sil]
     ==
   ==
+::  +rekey-jects: put every ject back under its own hash (+rekey). Our
+::  pins for other ships go first: they name content the old way, and a
+::  ship that asks after one is told %miss and reads again.
+::  ponytail: hashes every ject on every load; make it a state version
+::  once this line is past develop's %20
+::
+++  rekey-jects
+  ^+  this
+  ?.  (stale-jects:migrations silo)  this
+  ~>  %slog.[0 leaf+"grubbery: giving stored content its true hashes"]
+  =.  silo
+    %-  ~(rep by snaps.remo)
+    |=  [[* dest=lane:tarball refs=lobes:nexus expiry=@da] sil=_silo]
+    (release-snap-refs(silo sil) refs)
+  =.  snaps.remo  ~
+  =/  new  (rekey:migrations born silo pool owed)
+  this(born -.new, silo +<.new, pool +>-.new, owed +>+.new)
 ::  +migrate-shell: the shell lives at /apps/shell. A ship that still
 ::  holds it at /apps/shell.shell (the old spelling; nexus extensions are
 ::  being retired) gets it moved, once, before the root rows run: the
@@ -1195,6 +1212,7 @@
   ^-  _this
   ::  every step is gauged: under +mem each prints the loom on the way in,
   ::  so the last line before a %meme names what could not finish.
+  =.  this  (gage %rekey-jects |.(rekey-jects))
   =.  this  (gage %bootstrap-marcs |.(bootstrap-marcs))
   ::  /code source is mirrored and built here without a reload cascade;
   ::  the single reload from root below makes every other code
