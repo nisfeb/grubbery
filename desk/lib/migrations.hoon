@@ -1315,7 +1315,9 @@
 ::  key and namespace from the leaf and the tree's neck. The jobe key is
 ::  kept as it stands -- it named the old-shape content and now names the
 ::  new; born and every queued reference still resolve, and a rail
-::  re-hashes to its pure-content key on its next write. The only things
+::  re-hashes to its pure-content key on its next write. That left every
+::  unwritten ject under a key that is not its hash; state-18-to-19 re-keys
+::  them. The only things
 ::  that do not survive are ephemeral: live fiber continuations are
 ::  rebuilt on load (as +pool-14-to-pool already does), and a queued
 ::  %ball peek, which carried no reader position, is given root.
@@ -1440,21 +1442,324 @@
       (otakes-17-to-otakes owed.old)
       halt.old
   ==
-::  state-live: the state as the agent runs it -- %18's, and the code
+::  state-19: every ject is keyed by its own hash again. %16 -> %17
+::  rewrote each ject to the new shape and kept its old key, so a peer
+::  that checks key == (sham ject) -- +merge-transfer-data does -- refused
+::  every file the upgrade had not rewritten since. The shape is %18's;
+::  only the keys differ.
+::
++$  state-19
+  $:  %19
+      =born:nexus
+      =peak:nexus
+      =silo:nexus
+      =subs:nexus
+      =pool:nexus
+      =code:nexus
+      =bins:nexus
+      =vale:nexus
+      =remo:nexus
+      =upki:nexus
+      =last:nexus
+      conns=(map @ta binding:eyre)
+      owed=(qeu take:nexus)
+      halt=_|
+  ==
+::  state-18-to-19: re-key every ject to (sham ject), in place.
+::
+::  A jobe is stored in: born (the pace of every version, of files and of
+::  folds), the silo (the key of each ject, and the fil and dir children
+::  of each tree), pool and owed (a queued %peek's cite, a %news's read
+::  cite, a %peep's list), and remo (the pace and refs of a staged peek,
+::  the refs of a pinned snap). Nothing else holds one: peak holds cass,
+::  subs rails, vale and the nouns nobes (a noun's key was never touched),
+::  bins and code build keys.
+::
+::  A tree's key hashes its children's keys, so the silo is re-keyed
+::  bottom up: a ject's new key is known only once its children's are.
+::  Then every reference above is rewritten through the same map.
+::
+::  Jects that now share a key are one ject: refs add, and the merged
+::  copy's hold on its children is released, since the survivor holds
+::  them once. A pinned snap held each of its members once, so a snap
+::  whose members merged releases the surplus. No version is dropped:
+::  born keeps every entry, only its pace's key changes. A key that is
+::  not in the silo has nothing to re-key to and is left as it stands.
+::
+::  Idempotent: a ject that is already keyed by its hash maps to itself.
+::
+++  state-18-to-19
+  |=  old=state-18
+  ^-  state-19
+  ~>  %slog.[0 leaf+"grubbery: migrating state %18 -> %19"]
+  =/  rek=(map jobe:nexus jobe:nexus)  (rekey-map jects.silo.old)
+  =/  sil=silo:nexus  (rekey-silo rek silo.old)
+  =/  [snaps=snaps:remo:nexus extra=(list jobe:nexus)]
+    (rekey-snaps rek snaps.remo.old)
+  :*  %19
+      (rekey-born rek born.old)
+      peak.old
+      (shed-jects sil extra)
+      subs.old
+      (rekey-pool rek pool.old)
+      code.old  bins.old  vale.old
+      [(rekey-peeks rek peeks.remo.old) snaps]
+      upki.old  last.old  conns.old
+      (rekey-owed rek owed.old)
+      halt.old
+  ==
+::  +rekey-map: old key -> (sham ject), for every ject in the silo.
+::
+++  rekey-map
+  |=  jects=(map jobe:nexus [refs=@ud =ject:nexus])
+  ^-  (map jobe:nexus jobe:nexus)
+  =/  todo=(list jobe:nexus)  ~(tap in ~(key by jects))
+  =|  rek=(map jobe:nexus jobe:nexus)
+  |-  ^+  rek
+  ?~  todo  rek
+  $(todo t.todo, rek (rekey-one jects rek i.todo))
+::  +rekey-one: key one ject, its children first.
+::
+++  rekey-one
+  |=  [jects=(map jobe:nexus [refs=@ud =ject:nexus]) rek=(map jobe:nexus jobe:nexus) old=jobe:nexus]
+  ^+  rek
+  ?:  (~(has by rek) old)  rek
+  =/  got  (~(get by jects) old)
+  ?~  got  rek
+  =.  rek
+    %+  roll  (ject-kids ject.u.got)
+    |=  [kid=jobe:nexus r=_rek]
+    (rekey-one jects r kid)
+  (~(put by rek) old `@uvI`(sham (rekey-ject rek ject.u.got)))
+::  +ject-kids: the jects a ject points at, once per reference.
+::
+++  ject-kids
+  |=  j=ject:nexus
+  ^-  (list jobe:nexus)
+  ?-  -.j
+    %leaf  ~
+    %tree  %+  weld  ~(val by fil.tree.j)
+           (turn ~(val by dir.tree.j) |=([k=jobe:nexus *] k))
+  ==
+::  +ject-nouns: the nouns a ject points at, once per reference.
+::
+++  ject-nouns
+  |=  j=ject:nexus
+  ^-  (list nobe:nexus)
+  ?-  -.j
+    %leaf  [lobe.leaf.j (drop bang.leaf.j)]
+    %tree  (drop bang.tree.j)
+  ==
+++  rekey-jobe
+  |=  [rek=(map jobe:nexus jobe:nexus) k=jobe:nexus]
+  ^-  jobe:nexus
+  (~(gut by rek) k k)
+++  rekey-ject
+  |=  [rek=(map jobe:nexus jobe:nexus) j=ject:nexus]
+  ^-  ject:nexus
+  ?-  -.j
+    %leaf  j
+    %tree
+      :-  %tree
+      %=  tree.j
+        fil  (~(run by fil.tree.j) |=(k=jobe:nexus (rekey-jobe rek k)))
+        dir  %-  ~(run by dir.tree.j)
+             |=  [k=jobe:nexus w=(unit weir:nexus)]
+             [(rekey-jobe rek k) w]
+      ==
+  ==
+::  +rekey-silo: move each ject to its new key. Where several land on one,
+::  the refs add and the later copies release their hold on the children.
+::
+++  rekey-silo
+  |=  [rek=(map jobe:nexus jobe:nexus) =silo:nexus]
+  ^-  silo:nexus
+  =/  olds  ~(tap by jects.silo)
+  =|  jects=(map jobe:nexus [refs=@ud =ject:nexus])
+  =|  merged=(list ject:nexus)
+  |-  ^-  silo:nexus
+  ?^  olds
+    =/  [old=jobe:nexus [refs=@ud j=ject:nexus]]  i.olds
+    =/  new=jobe:nexus  (rekey-jobe rek old)
+    =/  nj=ject:nexus  (rekey-ject rek j)
+    =/  got  (~(get by jects) new)
+    ?~  got
+      $(olds t.olds, jects (~(put by jects) new [refs nj]))
+    %=  $
+      olds    t.olds
+      merged  [nj merged]
+      jects   (~(put by jects) new [(add refs refs.u.got) nj])
+    ==
+  =/  out=silo:nexus  [nouns.silo jects]
+  %+  roll  merged
+  |=  [j=ject:nexus s=_out]
+  (shed-nouns (shed-jects s (ject-kids j)) (ject-nouns j))
+::  +shed: release one reference. A count is never taken to zero here:
+::  a migration that collects, or crashes, is worse than one that leaks.
+::
+++  shed
+  |=  refs=@ud
+  ^-  @ud
+  ?:((lte refs 1) refs (dec refs))
+++  shed-jects
+  |=  [=silo:nexus ks=(list jobe:nexus)]
+  ^-  silo:nexus
+  %+  roll  ks
+  |=  [k=jobe:nexus s=_silo]
+  =/  got  (~(get by jects.s) k)
+  ?~  got  s
+  s(jects (~(put by jects.s) k [(shed refs.u.got) ject.u.got]))
+++  shed-nouns
+  |=  [=silo:nexus ks=(list nobe:nexus)]
+  ^-  silo:nexus
+  %+  roll  ks
+  |=  [k=nobe:nexus s=_silo]
+  =/  got  (~(get by nouns.s) k)
+  ?~  got  s
+  s(nouns (~(put by nouns.s) k [(shed refs.u.got) noun.u.got]))
+::  +rekey-pace: a version's pace, pointing at the new key.
+::
+++  rekey-pace
+  |=  [rek=(map jobe:nexus jobe:nexus) p=pace:nexus]
+  ^-  pace:nexus
+  ?-  -.p
+    %firm  p(lobe (rekey-jobe rek lobe.p))
+    %temp  p(lobe (rekey-jobe rek lobe.p))
+  ==
+::  +rekey-hist: every version stays, at its own cass, with its tags.
+::
+++  rekey-hist
+  |=  [rek=(map jobe:nexus jobe:nexus) h=hist:nexus]
+  ^-  hist:nexus
+  %+  gas:hon:hist:nexus  *hist:nexus
+  %+  turn  (tap:hon:hist:nexus h)
+  |=  [k=cass:clay e=entry:hist:nexus]
+  [k e(pace (rekey-pace rek pace.e))]
+++  rekey-born
+  |=  [rek=(map jobe:nexus jobe:nexus) b=born:nexus]
+  ^-  born:nexus
+  :-  ?~  fil.b  ~
+      :-  ~
+      :-  (rekey-hist rek fold.u.fil.b)
+      (~(run by file.u.fil.b) |=(h=hist:nexus (rekey-hist rek h)))
+  (~(run by dir.b) |=(a=born:nexus (rekey-born rek a)))
+::  +rekey-cite: a queued read's cite, pointing at the new key.
+::
+++  rekey-cite
+  |=  [rek=(map jobe:nexus jobe:nexus) c=cite:nexus]
+  ^-  cite:nexus
+  ?+  -.c  c
+    %file  c(lobe (rekey-jobe rek lobe.c))
+    %ball  c(lobe (rekey-jobe rek lobe.c))
+  ==
+++  rekey-pend
+  |=  [rek=(map jobe:nexus jobe:nexus) p=pend:fiber:nexus]
+  ^-  pend:fiber:nexus
+  ?+  -.p  p
+    %peek  p(cite (rekey-cite rek cite.p))
+    %news  p(read (bind read.p |=(c=cite:nexus (rekey-cite rek c))))
+  ::
+      %peep
+    ?:  ?=(%| -.res.p)  p
+    :+  %peep  wire.p
+    :-  %&
+    %+  turn  p.res.p
+    |=  [=cass:clay lobe=jobe:nexus]
+    [cass (rekey-jobe rek lobe)]
+  ==
+++  rekey-take
+  |=  [rek=(map jobe:nexus jobe:nexus) t=take:fiber:nexus]
+  ^-  take:fiber:nexus
+  [give.t (bind in.t |=(p=pend:fiber:nexus (rekey-pend rek p)))]
+++  rekey-takes
+  |=  [rek=(map jobe:nexus jobe:nexus) q=(qeu take:fiber:nexus)]
+  ^-  (qeu take:fiber:nexus)
+  %-  ~(gas to *(qeu take:fiber:nexus))
+  (turn ~(tap to q) |=(t=take:fiber:nexus (rekey-take rek t)))
+++  rekey-owed
+  |=  [rek=(map jobe:nexus jobe:nexus) q=(qeu take:nexus)]
+  ^-  (qeu take:nexus)
+  %-  ~(gas to *(qeu take:nexus))
+  %+  turn  ~(tap to q)
+  |=  t=take:nexus
+  [here.t (rekey-take rek +.t)]
+++  rekey-proc
+  |=  [rek=(map jobe:nexus jobe:nexus) p=proc:fiber:nexus]
+  ^-  proc:fiber:nexus
+  p(next (rekey-takes rek next.p), skip (rekey-takes rek skip.p))
+++  rekey-pool
+  |=  [rek=(map jobe:nexus jobe:nexus) p=pool:nexus]
+  ^-  pool:nexus
+  :-  ?~  fil.p  ~
+      `[bang.u.fil.p (~(run by proc.u.fil.p) |=(r=proc:fiber:nexus (rekey-proc rek r)))]
+  (~(run by dir.p) |=(a=pool:nexus (rekey-pool rek a)))
+::  +rekey-lobes: a set of refs. Members that merge become one.
+::
+++  rekey-lobes
+  |=  [rek=(map jobe:nexus jobe:nexus) l=lobes:nexus]
+  ^-  lobes:nexus
+  [(~(run in jects.l) |=(k=jobe:nexus (rekey-jobe rek k))) nouns.l]
+::  +rekey-peeks: a staged peek holds no refcount until it is discharged,
+::  so only its names change.
+::
+++  rekey-peeks
+  |=  [rek=(map jobe:nexus jobe:nexus) p=peeks:remo:nexus]
+  ^-  peeks:remo:nexus
+  %-  ~(run by p)
+  |=  k=peek:remo:nexus
+  %=  k
+    snap  %+  bind  snap.k
+          |=  s=snap:remo:nexus
+          s(pace (rekey-pace rek pace.s), refs (rekey-lobes rek refs.s))
+  ==
+::  +rekey-snaps: a pinned snap holds one refcount per member. Where
+::  members merged into one key, the extra counts are returned to be
+::  released, or the snap's own release would leave them behind.
+::
+++  rekey-snaps
+  |=  [rek=(map jobe:nexus jobe:nexus) p=snaps:remo:nexus]
+  ^-  [snaps:remo:nexus (list jobe:nexus)]
+  =/  olds  ~(tap by p)
+  =|  out=snaps:remo:nexus
+  =|  extra=(list jobe:nexus)
+  |-  ^-  [snaps:remo:nexus (list jobe:nexus)]
+  ?~  olds  [out extra]
+  =/  [key=[@uvJ @p] [dest=lane:tarball refs=lobes:nexus expiry=@da]]  i.olds
+  =/  new=lobes:nexus  (rekey-lobes rek refs)
+  %=  $
+    olds   t.olds
+    out    (~(put by out) key [dest new expiry])
+    extra  (weld (surplus rek ~(tap in jects.refs)) extra)
+  ==
+::  +surplus: the keys a list of old members lands on more than once, one
+::  entry for each time past the first.
+::
+++  surplus
+  |=  [rek=(map jobe:nexus jobe:nexus) ks=(list jobe:nexus)]
+  ^-  (list jobe:nexus)
+  =|  seen=(set jobe:nexus)
+  =|  out=(list jobe:nexus)
+  |-  ^-  (list jobe:nexus)
+  ?~  ks  out
+  =/  new=jobe:nexus  (rekey-jobe rek i.ks)
+  ?:  (~(has in seen) new)
+    $(ks t.ks, out [new out])
+  $(ks t.ks, seen (~(put in seen) new))
+::  state-live: the state as the agent runs it -- %19's, and the code
 ::  namespaces whose build is held open across events.
 ::
 ::  A hold is half of a compile: artifacts and a changed set made by the
 ::  compiler and the source as they stood. Carrying that across an
 ::  upgrade would resume a build against code that has moved, which is
 ::  the one thing +on-save already refuses for the pool. So it never
-::  reaches disk: +on-save writes a $state-18 without it, +on-load
-::  starts it empty, and the stored version stays %18.
+::  reaches disk: +on-save writes a $state-19 without it, +on-load
+::  starts it empty, and the stored version stays %19.
 ::
 ::  Nothing is lost by dropping it. An empty hold is a build not yet
 ::  begun, and the next write to the namespace begins it.
 ::
 +$  state-live
-  $:  %18
+  $:  %19
       =born:nexus
       =peak:nexus
       =silo:nexus
@@ -1474,9 +1779,9 @@
 ::  +stored-to-live: what was saved, with no build under way.
 ::
 ++  stored-to-live
-  |=  old=state-18
+  |=  old=state-19
   ^-  state-live
-  :*  %18
+  :*  %19
       born.old  peak.old  silo.old  subs.old  pool.old
       code.old  bins.old  vale.old  remo.old
       upki.old  last.old  conns.old  owed.old  halt.old
@@ -1486,8 +1791,8 @@
 ::
 ++  live-to-stored
   |=  liv=state-live
-  ^-  state-18
-  :*  %18
+  ^-  state-19
+  :*  %19
       born.liv  peak.liv  silo.liv  subs.liv  pool.liv
       code.liv  bins.liv  vale.liv  remo.liv
       upki.liv  last.liv  conns.liv  owed.liv  halt.liv
